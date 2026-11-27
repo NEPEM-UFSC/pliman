@@ -69,7 +69,7 @@
 #'    - `poly_circularity_norm()` computes the normalized circularity (Cn), which
 #' is unity for a circle. This measure is invariant under translation,
 #' rotation, scaling transformations, and is dimensionless. It is given by:
-#' `Cn = P^2 / 4*pi*A`.
+#' `Cn = 4*pi*A / P^2`.
 #'
 #'    - `poly_circularity_haralick()` computes Haralick's circularity (CH). The
 #' method is based on computing all Euclidean distances from the object

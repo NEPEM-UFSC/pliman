@@ -215,7 +215,7 @@ where P is the perimeter and A is the area of the object.
 \item \code{poly_circularity_norm()} computes the normalized circularity (Cn), which
 is unity for a circle. This measure is invariant under translation,
 rotation, scaling transformations, and is dimensionless. It is given by:
-\code{Cn = P^2 / 4*pi*A}.
+\code{Cn = 4*pi*A / P^2}.
 \item \code{poly_circularity_haralick()} computes Haralick's circularity (CH). The
 method is based on computing all Euclidean distances from the object
 centroid to each boundary pixel. With this set of distances, the mean (\code{m})
