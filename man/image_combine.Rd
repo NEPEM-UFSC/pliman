@@ -23,7 +23,10 @@ image_combine(
   strip_col = NULL,
   strip_bg = NULL,
   strip_cex = 0.95,
-  strip_size = NULL
+  strip_size = NULL,
+  tag_levels = NULL,
+  tag_prefix = "",
+  tag_suffix = ""
 )
 }
 \arguments{
@@ -76,6 +79,16 @@ compared to an image panel (\code{1}). Defaults to \code{NULL}, which automatica
 computes strip dimensions from the current graphics device aspect ratio so
 panels align edge-to-edge without gaps. Can also be set explicitly as a
 scalar or length-2 vector \code{c(row_width, col_height)}.}
+
+\item{tag_levels}{Automatic panel tags, as in \code{patchwork::plot_annotation()}:
+\code{"a"} (a, b, c, ...), \code{"A"} (A, B, C, ...), \code{"1"} (1, 2, 3, ...), \code{"i"}
+(i, ii, iii, ...) or \code{"I"} (I, II, III, ...). A character vector with one tag
+per image can also be given. Ignored when \code{labels} is given. Defaults to \code{NULL}
+(no automatic tags).}
+
+\item{tag_prefix, tag_suffix}{Text added before and after each automatic tag,
+e.g. \code{tag_prefix = "("} and \code{tag_suffix = ")"} give \code{(a)}, \code{(b)}, ...
+Defaults to \code{""}.}
 }
 \value{
 A grid with the images in \code{...}
@@ -96,7 +109,10 @@ image_combine(img1, img2, mar = 0)
 # Combine an image with a deep learning result drawn with custom arguments
 farm <- image_pliman("farm.jpg")
 det <- image_detect_dl(farm, model = "yolo26n", plot = FALSE)
-image_combine(farm, plot(det, cex = 0.8, lwd = 0.5), mar = 0, labels = c("a", "b"), ncol = 1)
+image_combine(farm, plot(det, cex = 0.8, lwd = 0.5), mar = 0, tag_levels = "a", ncol = 1)
+
+# Automatic tags as in patchwork: (A), (B)
+image_combine(img1, img2, tag_levels = "A", tag_prefix = "(", tag_suffix = ")")
 \dontshow{\}) # examplesIf}
 }
 \author{

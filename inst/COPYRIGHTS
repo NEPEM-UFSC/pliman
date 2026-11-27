@@ -27,12 +27,6 @@ src/font8x8_basic.h, src/font8x16.h
   8x8 / 8x16 bitmap fonts by Daniel Hepper, based on work by Marcel Sondaar
   and the IBM public domain VGA fonts. Public domain.
 
-Removed in pliman 4.0.0
-  The Line Segment Detector (LSD, src/lsd.c) and the sub-pixel contour
-  detector (src/smooth_contours.c) by Rafael Grompone von Gioi, both
-  distributed under the GNU Affero General Public License, were removed.
-  image_line_segment() and image_contour_line() are defunct.
-
 Pre-trained models (not distributed with pliman)
   The deep learning models used by pliman are downloaded at run time from
   third-party sources and keep their own licenses, which are not the GPL.

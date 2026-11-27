@@ -2203,6 +2203,7 @@ struct DinoBox {
   double x1, y1, x2, y2;
   double score;
   int token_idx;
+  int q = -1;  // query index, used to return the box's logits for every prompt token
 };
 
 // [[Rcpp::export]]
@@ -2412,6 +2413,7 @@ Rcpp::List run_grounding_dino_cpp(Rcpp::NumericVector pixel_values,
     b.y2 = std::min(1.0, (double)(cy + h / 2.0));
     b.score = max_prob;
     b.token_idx = best_t;
+    b.q = q;
     candidates.push_back(b);
   }
 
@@ -2449,6 +2451,14 @@ Rcpp::List run_grounding_dino_cpp(Rcpp::NumericVector pixel_values,
   Rcpp::NumericVector res_scores(num_kept);
   Rcpp::IntegerVector res_tokens(num_kept);
 
+  // Logits of every token for each kept box (rows = boxes, columns = tokens 0..t_end-1,
+  // 0-based like token_indices). With several concepts in one prompt, R compares whole
+  // phrases with them instead of relying on the single strongest token, which is often a
+  // word shared by all concepts (e.g. "tomato" in "red tomato, green tomato").
+  // Filled here because logits_data belongs to an output tensor released below.
+  const int n_tok_cols = std::max(0, t_end);
+  Rcpp::NumericMatrix res_token_logits(num_kept, n_tok_cols);
+
   for (int i = 0; i < num_kept; ++i) {
     res_boxes(i, 0) = kept[i].x1;
     res_boxes(i, 1) = kept[i].y1;
@@ -2456,6 +2466,10 @@ Rcpp::List run_grounding_dino_cpp(Rcpp::NumericVector pixel_values,
     res_boxes(i, 3) = kept[i].y2;
     res_scores[i]   = kept[i].score;
     res_tokens[i]   = kept[i].token_idx;
+    if (kept[i].q >= 0) {
+      const float* row = logits_data + (size_t)kept[i].q * num_tokens;
+      for (int t = 0; t < n_tok_cols; ++t) res_token_logits(i, t) = row[t];
+    }
   }
 
   // Cleanup
@@ -2471,7 +2485,8 @@ Rcpp::List run_grounding_dino_cpp(Rcpp::NumericVector pixel_values,
   return Rcpp::List::create(
     Rcpp::Named("boxes") = res_boxes,
     Rcpp::Named("scores") = res_scores,
-    Rcpp::Named("token_indices") = res_tokens
+    Rcpp::Named("token_indices") = res_tokens,
+    Rcpp::Named("token_logits") = res_token_logits
   );
 }
 

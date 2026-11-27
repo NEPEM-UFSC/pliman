@@ -57,6 +57,7 @@
                               match_threshold = 0.50,
                               postprocess_type = c("GREEDY_NMM", "NMS"),
                               agnostic_nms = FALSE,
+                              cross_class_iou = 0.7,
                               ...) {
   match_metric <- match.arg(match_metric)
   postprocess_type <- match.arg(postprocess_type)
@@ -93,70 +94,14 @@
   is_nmm <- (postprocess_type == "GREEDY_NMM")
   is_ios <- (match_metric == "IOS")
 
-  for (cls_idx in class_groups) {
-    cls_df <- candidates_df[cls_idx, , drop = FALSE]
-    cls_conts <- if (has_conts) contours[cls_idx] else NULL
-
-    x1 <- as.numeric(cls_df$xmin)
-    y1 <- as.numeric(cls_df$ymin)
-    x2 <- as.numeric(cls_df$xmax)
-    y2 <- as.numeric(cls_df$ymax)
-    cf <- as.numeric(cls_df$conf)
-    isf <- as.logical(cls_df$is_full)
-
-    # ------------------------------------------------------------------
-    # Step 1: Vectorized subsumption of slice fragments into full-image detections
-    # ------------------------------------------------------------------
-    if (any(isf)) {
-      full_idx <- which(isf)
-      slice_idx <- which(!isf)
-      if (length(slice_idx) > 0L) {
-        sx1 <- x1[slice_idx]; sy1 <- y1[slice_idx]
-        sx2 <- x2[slice_idx]; sy2 <- y2[slice_idx]
-        scf <- cf[slice_idx]
-        s_area <- (sx2 - sx1 + 1.0) * (sy2 - sy1 + 1.0)
-        absorbed <- logical(length(slice_idx))
-
-        for (fi in full_idx) {
-          rem_s <- which(!absorbed)
-          if (length(rem_s) == 0L) break
-          fx1 <- x1[fi]; fy1 <- y1[fi]; fx2 <- x2[fi]; fy2 <- y2[fi]
-          rem_s <- rem_s[sx2[rem_s] >= fx1 & sx1[rem_s] <= fx2 & sy2[rem_s] >= fy1 & sy1[rem_s] <= fy2]
-          if (length(rem_s) == 0L) next
-          f_area <- (fx2 - fx1 + 1.0) * (fy2 - fy1 + 1.0)
-          iw <- pmin(fx2, sx2[rem_s]) - pmax(fx1, sx1[rem_s]) + 1.0
-          ih <- pmin(fy2, sy2[rem_s]) - pmax(fy1, sy1[rem_s]) + 1.0
-          inter <- iw * ih
-          sa <- s_area[rem_s]
-          ios <- inter / pmin(f_area, sa)
-          iou <- inter / (f_area + sa - inter)
-          hit <- rem_s[ios >= 0.40 | iou >= 0.35]
-          if (length(hit) > 0L) {
-            max_s <- max(scf[hit])
-            if (max_s > cf[fi]) cf[fi] <- max_s
-            absorbed[hit] <- TRUE
-          }
-        }
-        cls_df$conf <- cf
-        cls_df$score <- cf
-        if (any(absorbed)) {
-          keep_rows <- rep(TRUE, nrow(cls_df))
-          keep_rows[slice_idx[absorbed]] <- FALSE
-          cls_df <- cls_df[keep_rows, , drop = FALSE]
-          if (has_conts) cls_conts <- cls_conts[keep_rows]
-          x1 <- x1[keep_rows]; y1 <- y1[keep_rows]
-          x2 <- x2[keep_rows]; y2 <- y2[keep_rows]
-          cf <- cf[keep_rows]; isf <- isf[keep_rows]
-        }
-      }
-    }
-
+  # One greedy pass over the boxes of a class (sorted by confidence). Each seed takes the
+  # still-unmatched boxes that overlap it: with GREEDY_NMM they are merged into one box
+  # (and contour); with NMS they are dropped. Returns the kept boxes and contours.
+  greedy_pass <- function(cls_df, cls_conts) {
     n_rem <- nrow(cls_df)
-    if (n_rem == 0L) next
-
-    # ------------------------------------------------------------------
-    # Step 2: Vectorized Greedy NMM / NMS with IOS (cluster-based)
-    # ------------------------------------------------------------------
+    x1 <- as.numeric(cls_df$xmin); y1 <- as.numeric(cls_df$ymin)
+    x2 <- as.numeric(cls_df$xmax); y2 <- as.numeric(cls_df$ymax)
+    cf <- as.numeric(cls_df$conf); isf <- as.logical(cls_df$is_full)
     ord <- order(cf, decreasing = TRUE)
     cls_df <- cls_df[ord, , drop = FALSE]
     if (has_conts) cls_conts <- cls_conts[ord]
@@ -169,6 +114,7 @@
     out_x1 <- numeric(n_rem); out_y1 <- numeric(n_rem)
     out_x2 <- numeric(n_rem); out_y2 <- numeric(n_rem)
     out_cf <- numeric(n_rem)
+    out_conts <- list()
     n_out <- 0L
 
     for (seed in seq_len(n_rem)) {
@@ -227,34 +173,112 @@
                 merged_cnt <- m_cnts[[1]]
               }
             }
-            final_conts_list[[length(final_conts_list) + 1L]] <- merged_cnt
+            out_conts[n_out] <- list(merged_cnt)
           }
         } else {
           out_x1[n_out] <- bx1; out_y1[n_out] <- by1
           out_x2[n_out] <- bx2; out_y2[n_out] <- by2
           out_cf[n_out] <- cf[seed]
-          if (has_conts) final_conts_list[[length(final_conts_list) + 1L]] <- cls_conts[[seed]]
+          if (has_conts) out_conts[n_out] <- list(cls_conts[[seed]])
         }
       } else {
         out_x1[n_out] <- bx1; out_y1[n_out] <- by1
         out_x2[n_out] <- bx2; out_y2[n_out] <- by2
         out_cf[n_out] <- cf[seed]
-        if (has_conts) final_conts_list[[length(final_conts_list) + 1L]] <- cls_conts[[seed]]
+        if (has_conts) out_conts[n_out] <- list(cls_conts[[seed]])
       }
     }
 
-    if (n_out > 0L) {
-      idx_k <- keep_seeds[seq_len(n_out)]
-      res_cls <- cls_df[idx_k, , drop = FALSE]
-      if (is_nmm) {
-        res_cls$xmin <- out_x1[seq_len(n_out)]
-        res_cls$ymin <- out_y1[seq_len(n_out)]
-        res_cls$xmax <- out_x2[seq_len(n_out)]
-        res_cls$ymax <- out_y2[seq_len(n_out)]
-        res_cls$conf <- out_cf[seq_len(n_out)]
-        if (!is.null(res_cls$score)) res_cls$score <- res_cls$conf
+    idx_k <- keep_seeds[seq_len(n_out)]
+    res_cls <- cls_df[idx_k, , drop = FALSE]
+    if (is_nmm) {
+      res_cls$xmin <- out_x1[seq_len(n_out)]
+      res_cls$ymin <- out_y1[seq_len(n_out)]
+      res_cls$xmax <- out_x2[seq_len(n_out)]
+      res_cls$ymax <- out_y2[seq_len(n_out)]
+      res_cls$conf <- out_cf[seq_len(n_out)]
+      if (!is.null(res_cls$score)) res_cls$score <- res_cls$conf
+    }
+    list(df = res_cls, conts = if (has_conts) out_conts else NULL)
+  }
+  for (cls_idx in class_groups) {
+    cls_df <- candidates_df[cls_idx, , drop = FALSE]
+    cls_conts <- if (has_conts) contours[cls_idx] else NULL
+
+    x1 <- as.numeric(cls_df$xmin)
+    y1 <- as.numeric(cls_df$ymin)
+    x2 <- as.numeric(cls_df$xmax)
+    y2 <- as.numeric(cls_df$ymax)
+    cf <- as.numeric(cls_df$conf)
+    isf <- as.logical(cls_df$is_full)
+
+    # ------------------------------------------------------------------
+    # Step 1: Vectorized subsumption of slice fragments into full-image detections
+    # ------------------------------------------------------------------
+    if (any(isf)) {
+      full_idx <- which(isf)
+      slice_idx <- which(!isf)
+      if (length(slice_idx) > 0L) {
+        sx1 <- x1[slice_idx]; sy1 <- y1[slice_idx]
+        sx2 <- x2[slice_idx]; sy2 <- y2[slice_idx]
+        scf <- cf[slice_idx]
+        s_area <- (sx2 - sx1 + 1.0) * (sy2 - sy1 + 1.0)
+        absorbed <- logical(length(slice_idx))
+
+        for (fi in full_idx) {
+          rem_s <- which(!absorbed)
+          if (length(rem_s) == 0L) break
+          fx1 <- x1[fi]; fy1 <- y1[fi]; fx2 <- x2[fi]; fy2 <- y2[fi]
+          rem_s <- rem_s[sx2[rem_s] >= fx1 & sx1[rem_s] <= fx2 & sy2[rem_s] >= fy1 & sy1[rem_s] <= fy2]
+          if (length(rem_s) == 0L) next
+          f_area <- (fx2 - fx1 + 1.0) * (fy2 - fy1 + 1.0)
+          iw <- pmin(fx2, sx2[rem_s]) - pmax(fx1, sx1[rem_s]) + 1.0
+          ih <- pmin(fy2, sy2[rem_s]) - pmax(fy1, sy1[rem_s]) + 1.0
+          inter <- iw * ih
+          sa <- s_area[rem_s]
+          ios <- inter / pmin(f_area, sa)
+          iou <- inter / (f_area + sa - inter)
+          hit <- rem_s[ios >= 0.40 | iou >= 0.35]
+          if (length(hit) > 0L) {
+            max_s <- max(scf[hit])
+            if (max_s > cf[fi]) cf[fi] <- max_s
+            absorbed[hit] <- TRUE
+          }
+        }
+        cls_df$conf <- cf
+        cls_df$score <- cf
+        if (any(absorbed)) {
+          keep_rows <- rep(TRUE, nrow(cls_df))
+          keep_rows[slice_idx[absorbed]] <- FALSE
+          cls_df <- cls_df[keep_rows, , drop = FALSE]
+          if (has_conts) cls_conts <- cls_conts[keep_rows]
+          x1 <- x1[keep_rows]; y1 <- y1[keep_rows]
+          x2 <- x2[keep_rows]; y2 <- y2[keep_rows]
+          cf <- cf[keep_rows]; isf <- isf[keep_rows]
+        }
       }
-      final_boxes_list[[length(final_boxes_list) + 1L]] <- res_cls
+    }
+
+    if (nrow(cls_df) == 0L) next
+
+    # ------------------------------------------------------------------
+    # Step 2: Vectorized Greedy NMM / NMS with IOS (cluster-based)
+    # ------------------------------------------------------------------
+    res_pass <- greedy_pass(cls_df, cls_conts)
+    if (is_nmm) {
+      # A merged box can grow to overlap another merged box that never matched its
+      # original seed (e.g. the left and right halves of a vehicle cut by two slices).
+      # Repeat the merge over the merged boxes until nothing else can be merged.
+      for (iter in seq_len(10L)) {
+        n_before <- nrow(res_pass$df)
+        if (n_before < 2L) break
+        res_pass <- greedy_pass(res_pass$df, res_pass$conts)
+        if (nrow(res_pass$df) == n_before) break
+      }
+    }
+    if (nrow(res_pass$df) > 0L) {
+      final_boxes_list[[length(final_boxes_list) + 1L]] <- res_pass$df
+      if (has_conts) final_conts_list <- c(final_conts_list, res_pass$conts)
     }
   }
 
@@ -266,6 +290,39 @@
 
   out_df <- if (length(final_boxes_list) == 1L) final_boxes_list[[1L]] else do.call(rbind, final_boxes_list)
   rownames(out_df) <- NULL
+
+  # ------------------------------------------------------------------
+  # Step 3: Cross-class duplicates. Merging is done per class, so the same object
+  # labelled differently in two slices (e.g. a pickup as "car" and as "truck") would
+  # survive twice. Boxes of different classes with IoU >= cross_class_iou are treated
+  # as one object and only the most confident is kept. The threshold is high so that
+  # different objects that overlap (e.g. a person riding a motorcycle) are kept.
+  # ------------------------------------------------------------------
+  if (!isTRUE(agnostic_nms) && !is.null(cross_class_iou) && is.finite(cross_class_iou) &&
+      cross_class_iou > 0 && cross_class_iou < 1 && nrow(out_df) > 1L &&
+      !is.null(out_df$class_id)) {
+    bx1 <- as.numeric(out_df$xmin); by1 <- as.numeric(out_df$ymin)
+    bx2 <- as.numeric(out_df$xmax); by2 <- as.numeric(out_df$ymax)
+    bcf <- as.numeric(out_df$conf)
+    bcl <- out_df$class_id
+    barea <- (bx2 - bx1 + 1.0) * (by2 - by1 + 1.0)
+    keep <- rep(TRUE, nrow(out_df))
+    for (i in order(bcf, decreasing = TRUE)) {
+      if (!keep[i]) next
+      cand <- which(keep & bcl != bcl[i])
+      if (length(cand) == 0L) next
+      iw <- pmin(bx2[i], bx2[cand]) - pmax(bx1[i], bx1[cand]) + 1.0
+      ih <- pmin(by2[i], by2[cand]) - pmax(by1[i], by1[cand]) + 1.0
+      inter <- pmax(iw, 0) * pmax(ih, 0)
+      iou <- inter / (barea[i] + barea[cand] - inter)
+      keep[cand[iou >= cross_class_iou]] <- FALSE
+    }
+    if (!all(keep)) {
+      out_df <- out_df[keep, , drop = FALSE]
+      rownames(out_df) <- NULL
+      if (has_conts) final_conts_list <- final_conts_list[keep]
+    }
+  }
   out_df$is_full <- NULL
 
   list(boxes = out_df, contours = if (has_conts) final_conts_list else NULL)
@@ -297,10 +354,18 @@
 #'   naturally merges fragments and sub-slices with larger parent detections.
 #' @param postprocess_type Character. Post-processing merge strategy: `"GREEDY_NMM"` (default, Non-Maximum Merging,
 #'   unifying overlapping pieces into single encompassing boxes) or `"NMS"` (standard Non-Maximum Suppression).
+#'   With `"GREEDY_NMM"`, merging is repeated over the merged boxes until no more boxes can be merged, so the
+#'   pieces of an object cut by several slices end up in a single box.
 #' @param match_threshold Numeric scalar between 0 and 1. Threshold for merging candidates. Defaults to `0.50`.
 #' @param classes Optional character or integer vector of class names or IDs to keep (e.g., `"car"` or `c("car", "truck")`).
 #'   Detections belonging to other classes are discarded before post-processing. Defaults to `NULL` (all classes kept).
 #' @param agnostic_nms Logical. If `TRUE`, bounding boxes and masks from different classes compete during post-processing suppression. Defaults to `FALSE`.
+#' @param cross_class_iou Numeric in `(0, 1)`. Merging is done separately for each class, so the same
+#'   object detected with different classes in different slices (e.g. a pickup as `"car"` in one slice and
+#'   `"truck"` in another) would produce two overlapping boxes. After merging, boxes of different classes
+#'   whose IoU is at least `cross_class_iou` are treated as the same object and only the most confident one
+#'   is kept. The default (`0.7`) removes these duplicates while keeping different objects that overlap,
+#'   such as a person riding a motorcycle. Set to `NULL` or `1` to disable. Ignored when `agnostic_nms = TRUE`.
 #' @param seam_merging Logical. If `TRUE` (default), seamlessly detects and merges objects that have been
 #'   sliced in half across tile cut boundaries.
 #' @param full_image_inference Logical. If `TRUE` (default), runs an additional detection pass on the
@@ -317,7 +382,8 @@
 #' @param show_class Logical. Display class name on labels/badges. Defaults to `TRUE`.
 #' @param show_id Logical. Display instance ID number. Defaults to `FALSE`.
 #' @param badge Logical. Display rounded badge background behind text labels. Defaults to `TRUE`.
-#' @param rainbow Logical. If `TRUE` (default), bounding boxes are rendered in rainbow colors.
+#' @param rainbow Logical. If `TRUE` (default), each object gets its own color. If `FALSE`, objects of the same
+#'   class share one color, with a different color for each class.
 #' @param lower_size Optional numeric value to filter out small detected objects.
 #'   When `size_mode = "relative"` (default), objects with a bounding box area
 #'   less than `lower_size` times the mean area of all candidate boxes are removed
@@ -337,9 +403,13 @@
 #' @param plot Logical. Display global detections overlaid on the full image. Defaults to `TRUE`.
 #' @param verbose Logical. Show progress bar and tile metrics. Defaults to `TRUE`.
 #' @param imgsz Target input image resolution for YOLO inference (e.g., \code{640}, \code{960}, or \code{1024}). Default is \code{NULL}.
-#' @param ... Additional arguments passed to [image_detect_dl()].
+#' @param ... Additional arguments passed to [image_detect_dl()]. `col` (a single color, a vector of colors, or a
+#'   vector named by class) and `lwd` (box line width, default `2`) are also used to draw the plot.
 #'
-#' @return A `data.frame` of global bounding boxes with attributes `image`, `counts`, and `summary`.
+#' @return A `data.frame` of global bounding boxes (class `image_detect_sahi`, which also inherits from
+#'   `image_detect_dl`) with attributes `image`, `counts`, `summary` (text such as `"54 cars, 10 trucks and 1 bus"`)
+#'   and `plot_params`. Use [plot.image_detect_sahi()] to
+#'   re-draw it with other visual settings.
 #' @section Performance:
 #' For YOLO detection, pose and OBB models the slices (and the optional full-image pass)
 #' are cropped, letterboxed and inferred in a single C++ call, with the model resolved
@@ -365,6 +435,7 @@ image_detect_sahi <- function(img,
                               match_threshold = 0.50,
                               classes = NULL,
                               agnostic_nms = FALSE,
+                              cross_class_iou = 0.7,
                               seam_merging = TRUE,
                               full_image_inference = TRUE,
                               lower_size = NULL,
@@ -618,6 +689,7 @@ image_detect_sahi <- function(img,
     match_threshold = match_threshold,
     postprocess_type = postprocess_type,
     agnostic_nms = agnostic_nms,
+    cross_class_iou = cross_class_iou,
     seam_merging = seam_merging,
     slice_borders_x = slice_borders_x,
     slice_borders_y = slice_borders_y
@@ -650,39 +722,143 @@ image_detect_sahi <- function(img,
 
   attr(final_df, "image") <- im
   attr(final_df, "counts") <- counts
+  # Text summary as in image_detect_dl() (e.g. "7 trucks, 24 cars and 1 bus"); classes
+  # are listed in the order of their most confident detection.
+  sum_labels <- if (nrow(final_df) > 0L) final_df$label[order(-as.numeric(final_df$score))] else character(0)
+  attr(final_df, "summary") <- .format_detection_summary(sum_labels)
 
   if (isTRUE(verbose)) {
     cli::cli_progress_done()
     cli::cli_alert_success("SAHI finished! Merged {nrow(final_df)} global detection(s) across slices.")
-  }
-
-  if (isTRUE(plot)) {
-    plot(im)
     if (nrow(final_df) > 0L) {
-      n_b <- nrow(final_df)
-      palette_cols <- if (isTRUE(rainbow)) grDevices::rainbow(n_b, s = 0.85, v = 0.95) else rep("#00FFCC", n_b)
-
-      .plot_yolo_bboxes(
-        boxes = final_df,
-        palette_colors = palette_cols,
-        lwd = 2,
-        cex = cex,
-        pad = pad,
-        show_text = show_text,
-        show_conf = show_conf,
-        show_class = show_class,
-        show_id = show_id,
-        show_box = show_box,
-        show_point = show_point,
-        point_size = point_size,
-        point_pch = point_pch,
-        point_col = point_col,
-        badge = badge
-      )
+      cli::cli_alert_success("pliman detected {.bold {attr(final_df, 'summary')}} in the image.")
+    } else {
+      cli::cli_alert_info("No objects detected in the image.")
     }
   }
 
+  # Visual settings of this call, used by plot.image_detect_sahi() (and image_combine())
+  # so that re-plotting the result looks the same. Same palette as image_detect_dl():
+  # one color per box with rainbow = TRUE, one color per class with rainbow = FALSE.
+  # `col` (single color, vector, or vector named by class) and `lwd` can be given
+  # through `...`.
+  box_lwd <- if (is.numeric(dots$lwd) && length(dots$lwd) == 1L && is.finite(dots$lwd)) dots$lwd else 2
+  attr(final_df, "plot_params") <- list(
+    col = dots$col,
+    target_classes = classes,
+    rainbow = rainbow,
+    alpha = 0.4,
+    border = NA,
+    lwd = box_lwd,
+    box_lwd = box_lwd,
+    cex = cex,
+    bbox = isTRUE(show_box),
+    mask = FALSE,
+    badge = badge,
+    badge_pad = 1,
+    show_text = show_text,
+    show_conf = show_conf,
+    show_class = show_class,
+    show_id = show_id,
+    show_box = show_box,
+    show_point = show_point,
+    point_size = point_size,
+    point_pch = point_pch,
+    point_col = point_col
+  )
+  class(final_df) <- c("image_detect_sahi", "image_detect_dl", "data.frame")
+
+  if (isTRUE(plot)) {
+    plot(final_df)
+  }
+
   invisible(final_df)
+}
+
+#' Plot method for \code{image_detect_sahi} objects
+#'
+#' Re-draws the detections returned by [image_detect_sahi()] over the image. Any visual
+#' parameter not given here keeps the value used in the original call, so `plot(res)`
+#' reproduces the original plot and `plot(res, rainbow = FALSE, show_text = FALSE)`
+#' changes only those settings. The result of [image_detect_sahi()] is also a
+#' `image_detect_dl` object, so this method shares the drawing code of
+#' [plot.image_detect_dl()].
+#'
+#' The plot can also be placed in a grid with [image_combine()], e.g.
+#' `image_combine(img, plot(res, lwd = 0.5))`.
+#'
+#' @param x An object of class \code{image_detect_sahi} returned by [image_detect_sahi()].
+#' @param img Optional \code{Image} object to use as background. Defaults to the image
+#'   used in [image_detect_sahi()].
+#' @param col Box colors: a single color, a vector of colors, or a vector named by class
+#'   (e.g. `c(car = "red", truck = "blue")`).
+#' @param rainbow Logical. If `TRUE`, each object gets its own color; if `FALSE`, one
+#'   color per class.
+#' @param lwd Box line width.
+#' @param cex Size factor for the labels.
+#' @param show_text,show_conf,show_class,show_id Logical. Whether to draw the labels and,
+#'   in them, the confidence, class name and object id.
+#' @param show_box,show_point Logical. Whether to draw the boxes and the box centers.
+#' @param point_size,point_pch,point_col Size, symbol and color of the box centers.
+#' @param badge Logical. Whether to draw a colored background behind the labels.
+#' @param badge_pad Padding of the label background.
+#' @param ... Further arguments passed to [plot.image_detect_dl()], such as `bbox`,
+#'   `alpha` or `border`, and graphical arguments passed to [graphics::plot()].
+#' @return `x`, invisibly, with the plotting arguments given here stored, so that later
+#'   re-plots (e.g. by [image_combine()]) look the same.
+#' @method plot image_detect_sahi
+#' @export
+#' @examplesIf interactive()
+#' library(pliman)
+#' farm <- image_pliman("farm.jpg")
+#' res <- image_detect_sahi(farm, model = "yolo26n", slice_width = 480, slice_height = 480)
+#'
+#' # One color per class, without labels
+#' plot(res, rainbow = FALSE, show_text = FALSE)
+#'
+#' # Custom colors by class and thicker lines
+#' plot(res, rainbow = FALSE, col = c(person = "red", cow = "yellow"), lwd = 4)
+#'
+#' # Side by side with the original image
+#' image_combine(farm, plot(res, show_conf = FALSE), ncol = 1, mar = 0)
+plot.image_detect_sahi <- function(x,
+                                   img = NULL,
+                                   col = NULL,
+                                   rainbow = NULL,
+                                   lwd = NULL,
+                                   cex = NULL,
+                                   show_text = NULL,
+                                   show_conf = NULL,
+                                   show_class = NULL,
+                                   show_id = NULL,
+                                   show_box = NULL,
+                                   show_point = NULL,
+                                   point_size = NULL,
+                                   point_pch = NULL,
+                                   point_col = NULL,
+                                   badge = NULL,
+                                   badge_pad = NULL,
+                                   ...) {
+  plot.image_detect_dl(
+    x,
+    img = img,
+    col = col,
+    rainbow = rainbow,
+    lwd = lwd,
+    cex = cex,
+    show_text = show_text,
+    show_conf = show_conf,
+    show_class = show_class,
+    show_id = show_id,
+    show_box = show_box,
+    show_point = show_point,
+    point_size = point_size,
+    point_pch = point_pch,
+    point_col = point_col,
+    badge = badge,
+    badge_pad = badge_pad,
+    ...
+  )
 }
 
 #' @title Slicing Aided Hyper Inference (SAHI) for Instance Segmentation
@@ -697,7 +873,9 @@ image_detect_sahi <- function(img,
 #' @param type Type of presentation: `"highlight"` (default, overlays translucent colored masks on original image),
 #'   `"segment"` (draws polygon borders), or `"mask"` (binary/label mask).
 #' @param col_background Color of background when `type = "segment"`. Defaults to `"white"`.
-#' @param col_highlight Base color for highlighted instances when `rainbow = FALSE`. Defaults to `"salmon"`.
+#' @param col_highlight Fill color for highlighted instances when `rainbow = FALSE`: a single color, a vector of
+#'   colors, or a vector named by class (e.g. `c(car = "red", truck = "blue")`). When not given, each class gets its
+#'   own color (`"salmon"` when there is a single class, or for classes missing from a named vector). Defaults to `"salmon"`.
 #' @param alpha Numeric transparency factor (0 = fully transparent, 1 = fully opaque) for highlight fill. Defaults to `0.40`.
 #' @param border Color for instance polygon borders. Defaults to `NA` (no border).
 #' @param lwd Numeric border line width. Defaults to `1`. When `lwd` is not given, bounding
@@ -705,6 +883,12 @@ image_detect_sahi <- function(img,
 #' @param classes Optional character or integer vector of class names or IDs to keep (e.g., `"car"` or `c("car", "truck")`).
 #'   Detections belonging to other classes are discarded before post-processing. Defaults to `NULL` (all classes kept).
 #' @param agnostic_nms Logical. If `TRUE`, bounding boxes and masks from different classes compete during post-processing suppression. Defaults to `FALSE`.
+#' @param cross_class_iou Numeric in `(0, 1)`. Merging is done separately for each class, so the same
+#'   object detected with different classes in different slices (e.g. a pickup as `"car"` in one slice and
+#'   `"truck"` in another) would produce two overlapping boxes. After merging, boxes of different classes
+#'   whose IoU is at least `cross_class_iou` are treated as the same object and only the most confident one
+#'   is kept. The default (`0.7`) removes these duplicates while keeping different objects that overlap,
+#'   such as a person riding a motorcycle. Set to `NULL` or `1` to disable. Ignored when `agnostic_nms = TRUE`.
 #' @param bbox Logical. If `TRUE`, draws bounding boxes and class badges around segmented instances. Defaults to `FALSE`.
 #' @param show_box Logical. Explicitly control whether bounding boxes are drawn. Defaults to `NULL` (or value of `bbox`). Supported aliases: `box`, `boxes`, `show_boxes`.
 #' @param show_point Logical. If `TRUE`, draws points at the centroid of each segmented object. Defaults to `FALSE`. Supported aliases: `points`, `point`, `show_points`.
@@ -734,6 +918,7 @@ image_segment_sahi <- function(img,
                                match_threshold = 0.50,
                                classes = NULL,
                                agnostic_nms = FALSE,
+                               cross_class_iou = 0.7,
                                seam_merging = TRUE,
                                full_image_inference = TRUE,
                                type = c("highlight", "segment", "mask"),
@@ -767,6 +952,7 @@ image_segment_sahi <- function(img,
   # Box outline width: `lwd` when given; otherwise 2 (the default lwd = 1 is meant for
   # mask contours and would draw very thin boxes)
   box_lwd <- if (missing(lwd) || is.null(lwd) || all(is.na(lwd))) 2 else lwd
+  col_highlight_given <- !missing(col_highlight)
   dots <- list(...)
   if (is.null(imgsz)) {
     if ("imgz" %in% names(dots)) imgsz <- dots$imgz
@@ -872,6 +1058,10 @@ image_segment_sahi <- function(img,
     conts <- list()
     if (!is.null(attr(det, "boxes"))) {
       df_b <- attr(det, "boxes")
+    } else if (is.list(det) && !is.data.frame(det) && is.data.frame(det$results)) {
+      df_b <- det$results
+    } else if (is.data.frame(attr(det, "results"))) {
+      df_b <- attr(det, "results")
     } else if (is.list(det) && !is.data.frame(det) && !is.null(det$boxes)) {
       df_b <- det$boxes
     } else if (is.data.frame(det)) {
@@ -957,6 +1147,10 @@ image_segment_sahi <- function(img,
       f_conts <- list()
       if (!is.null(attr(full_det, "boxes"))) {
         f_df <- attr(full_det, "boxes")
+      } else if (is.list(full_det) && !is.data.frame(full_det) && is.data.frame(full_det$results)) {
+        f_df <- full_det$results
+      } else if (is.data.frame(attr(full_det, "results"))) {
+        f_df <- attr(full_det, "results")
       } else if (is.list(full_det) && !is.data.frame(full_det) && !is.null(full_det$boxes)) {
         f_df <- full_det$boxes
       } else if (is.data.frame(full_det)) {
@@ -1052,6 +1246,7 @@ image_segment_sahi <- function(img,
     match_threshold = match_threshold,
     postprocess_type = postprocess_type,
     agnostic_nms = agnostic_nms,
+    cross_class_iou = cross_class_iou,
     seam_merging = seam_merging,
     slice_borders_x = slice_borders_x,
     slice_borders_y = slice_borders_y
@@ -1083,22 +1278,76 @@ image_segment_sahi <- function(img,
   if (is.null(final_df$score)) {
     final_df$score <- if (!is.null(final_df$conf)) final_df$conf else rep(1.0, nrow(final_df))
   }
+  if (!all(c("cx", "cy") %in% names(final_df)) && nrow(final_df) > 0L) {
+    cx_vec <- numeric(nrow(final_df))
+    cy_vec <- numeric(nrow(final_df))
+    for (k in seq_len(nrow(final_df))) {
+      cnt_k <- if (k <= length(final_conts)) final_conts[[k]] else NULL
+      if (is.matrix(cnt_k) && nrow(cnt_k) >= 3L) {
+        cx_vec[k] <- round(mean(cnt_k[, 1]), 1)
+        cy_vec[k] <- round(mean(cnt_k[, 2]), 1)
+      } else {
+        cx_vec[k] <- round((final_df$xmin[k] + final_df$xmax[k]) / 2, 1)
+        cy_vec[k] <- round((final_df$ymin[k] + final_df$ymax[k]) / 2, 1)
+      }
+    }
+    final_df$cx <- cx_vec
+    final_df$cy <- cy_vec
+  }
+
+  palette_cols <- .get_class_palette(
+    labels = final_df$label,
+    n = max(1L, nrow(final_df)),
+    user_col = if (col_highlight_given) col_highlight else NULL,
+    default_col = col_highlight[1],
+    rainbow = rainbow,
+    target_classes = classes
+  )
 
   attr(final_df, "image") <- im
   attr(final_df, "counts") <- counts
   attr(final_df, "contours") <- final_conts
+  attr(final_df, "results") <- final_df
+  # Text summary as in image_segment_dl() (e.g. "7 trucks, 24 cars and 1 bus"); classes
+  # are listed in the order of their most confident detection.
+  sum_labels <- if (nrow(final_df) > 0L) final_df$label[order(-as.numeric(final_df$score))] else character(0)
+  attr(final_df, "summary") <- .format_detection_summary(sum_labels)
+  attr(final_df, "plot_params") <- list(
+    col = if (col_highlight_given) col_highlight else NULL,
+    target_classes = classes,
+    rainbow = rainbow,
+    alpha = alpha,
+    border = border,
+    lwd = lwd,
+    box_lwd = box_lwd,
+    cex = cex,
+    bbox = isTRUE(show_box) || isTRUE(bbox),
+    mask = mask,
+    badge = badge,
+    badge_pad = 4,
+    show_text = show_text,
+    show_conf = show_conf,
+    show_class = show_class,
+    show_id = show_id,
+    show_box = show_box,
+    show_point = show_point,
+    point_size = point_size,
+    point_pch = point_pch,
+    point_col = point_col
+  )
+  class(final_df) <- c("image_segment_sahi", "image_segment_dl", "image_detect_dl", "data.frame")
 
   if (isTRUE(verbose)) {
     cli::cli_alert_success("SAHI finished! Merged {nrow(final_df)} segmented instance(s) across slices.")
+    if (nrow(final_df) > 0L) {
+      cli::cli_alert_success("pliman detected {.bold {attr(final_df, 'summary')}} in the image.")
+    } else {
+      cli::cli_alert_info("No objects detected in the image.")
+    }
   }
 
   if (isTRUE(plot)) {
     n_inst <- nrow(final_df)
-    palette_cols <- if (isTRUE(rainbow)) {
-      grDevices::rainbow(max(1L, n_inst), s = 0.85, v = 0.95)
-    } else {
-      rep(col_highlight, max(1L, n_inst))
-    }
 
     plot(im)
 
@@ -1154,14 +1403,7 @@ image_segment_sahi <- function(img,
         badge = badge
       )
     } else if (isTRUE(show_id)) {
-      for (k in seq_len(n_inst)) {
-        cnt <- final_conts[[k]]
-        if (is.matrix(cnt) && nrow(cnt) >= 3L) {
-          cx <- mean(cnt[, 1]); cy <- mean(cnt[, 2])
-          graphics::points(cx, cy, pch = 21, bg = "black", col = "white", cex = 2.2)
-          graphics::text(cx, cy, labels = as.character(k), col = "white", font = 2, cex = 0.9)
-        }
-      }
+      .draw_id_badges(final_df$cx, final_df$cy, labels = final_df$id, cex = cex)
     }
   }
 

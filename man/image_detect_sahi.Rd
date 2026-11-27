@@ -18,6 +18,7 @@ image_detect_sahi(
   match_threshold = 0.5,
   classes = NULL,
   agnostic_nms = FALSE,
+  cross_class_iou = 0.7,
   seam_merging = TRUE,
   full_image_inference = TRUE,
   lower_size = NULL,
@@ -65,7 +66,9 @@ or \code{"IOU"} (Intersection over Union). \code{"IOS"} is strongly recommended 
 naturally merges fragments and sub-slices with larger parent detections.}
 
 \item{postprocess_type}{Character. Post-processing merge strategy: \code{"GREEDY_NMM"} (default, Non-Maximum Merging,
-unifying overlapping pieces into single encompassing boxes) or \code{"NMS"} (standard Non-Maximum Suppression).}
+unifying overlapping pieces into single encompassing boxes) or \code{"NMS"} (standard Non-Maximum Suppression).
+With \code{"GREEDY_NMM"}, merging is repeated over the merged boxes until no more boxes can be merged, so the
+pieces of an object cut by several slices end up in a single box.}
 
 \item{match_threshold}{Numeric scalar between 0 and 1. Threshold for merging candidates. Defaults to \code{0.50}.}
 
@@ -73,6 +76,13 @@ unifying overlapping pieces into single encompassing boxes) or \code{"NMS"} (sta
 Detections belonging to other classes are discarded before post-processing. Defaults to \code{NULL} (all classes kept).}
 
 \item{agnostic_nms}{Logical. If \code{TRUE}, bounding boxes and masks from different classes compete during post-processing suppression. Defaults to \code{FALSE}.}
+
+\item{cross_class_iou}{Numeric in \verb{(0, 1)}. Merging is done separately for each class, so the same
+object detected with different classes in different slices (e.g. a pickup as \code{"car"} in one slice and
+\code{"truck"} in another) would produce two overlapping boxes. After merging, boxes of different classes
+whose IoU is at least \code{cross_class_iou} are treated as the same object and only the most confident one
+is kept. The default (\code{0.7}) removes these duplicates while keeping different objects that overlap,
+such as a person riding a motorcycle. Set to \code{NULL} or \code{1} to disable. Ignored when \code{agnostic_nms = TRUE}.}
 
 \item{seam_merging}{Logical. If \code{TRUE} (default), seamlessly detects and merges objects that have been
 sliced in half across tile cut boundaries.}
@@ -124,7 +134,8 @@ Defaults to \code{NULL} (no upper size filter).}
 
 \item{badge}{Logical. Display rounded badge background behind text labels. Defaults to \code{TRUE}.}
 
-\item{rainbow}{Logical. If \code{TRUE} (default), bounding boxes are rendered in rainbow colors.}
+\item{rainbow}{Logical. If \code{TRUE} (default), each object gets its own color. If \code{FALSE}, objects of the same
+class share one color, with a different color for each class.}
 
 \item{plot}{Logical. Display global detections overlaid on the full image. Defaults to \code{TRUE}.}
 
@@ -132,10 +143,14 @@ Defaults to \code{NULL} (no upper size filter).}
 
 \item{imgsz}{Target input image resolution for YOLO inference (e.g., \code{640}, \code{960}, or \code{1024}). Default is \code{NULL}.}
 
-\item{...}{Additional arguments passed to \code{\link[=image_detect_dl]{image_detect_dl()}}.}
+\item{...}{Additional arguments passed to \code{\link[=image_detect_dl]{image_detect_dl()}}. \code{col} (a single color, a vector of colors, or a
+vector named by class) and \code{lwd} (box line width, default \code{2}) are also used to draw the plot.}
 }
 \value{
-A \code{data.frame} of global bounding boxes with attributes \code{image}, \code{counts}, and \code{summary}.
+A \code{data.frame} of global bounding boxes (class \code{image_detect_sahi}, which also inherits from
+\code{image_detect_dl}) with attributes \code{image}, \code{counts}, \code{summary} (text such as \code{"54 cars, 10 trucks and 1 bus"})
+and \code{plot_params}. Use \code{\link[=plot.image_detect_sahi]{plot.image_detect_sahi()}} to
+re-draw it with other visual settings.
 }
 \description{
 \code{image_detect_sahi()} performs high-resolution sliding-window hyper inference

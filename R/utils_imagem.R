@@ -39,6 +39,45 @@
   as_image(out)
 }
 
+# Panel tags for image_combine(), as patchwork::plot_annotation(tag_levels = ):
+# "a"/"A" letters, "1" numbers, "i"/"I" roman numerals, or a character vector of custom
+# tags (one per panel). `prefix` and `suffix` wrap each tag, e.g. "(" and ")".
+.make_tags <- function(n, tag_levels, prefix = "", suffix = "") {
+  tag_levels <- as.character(unlist(tag_levels, use.names = FALSE))
+  if (length(tag_levels) == 1L && tag_levels %in% c("a", "A", "1", "i", "I")) {
+    idx <- seq_len(n)
+    tags <- switch(tag_levels,
+      "a" = .letters_seq(idx, letters),
+      "A" = .letters_seq(idx, LETTERS),
+      "1" = as.character(idx),
+      "i" = tolower(as.character(utils::as.roman(idx))),
+      "I" = as.character(utils::as.roman(idx))
+    )
+  } else {
+    if (length(tag_levels) < n) {
+      cli::cli_abort(c(
+        "{.arg tag_levels} must be one of {.val a}, {.val A}, {.val 1}, {.val i} or {.val I}, or a vector with one tag per image.",
+        "x" = "Got {length(tag_levels)} tag{?s} for {n} image{?s}."
+      ))
+    }
+    tags <- tag_levels[seq_len(n)]
+  }
+  paste0(prefix, tags, suffix)
+}
+
+# a, b, ..., z, aa, ab, ... (spreadsheet-style) for more than 26 panels
+.letters_seq <- function(idx, alphabet) {
+  vapply(idx, function(i) {
+    out <- character(0)
+    while (i > 0) {
+      r <- (i - 1L) %% 26L
+      out <- c(alphabet[r + 1L], out)
+      i <- (i - 1L) %/% 26L
+    }
+    paste(out, collapse = "")
+  }, character(1))
+}
+
 #'Combines images to a grid
 #'
 #'Combines several images to a grid
@@ -50,6 +89,14 @@
 #'   own panel with all the arguments given, instead of being drawn beforehand.
 #' @param labels A character vector with the same length of the number of
 #'   objects in `...` to indicate the plot labels.
+#' @param tag_levels Automatic panel tags, as in `patchwork::plot_annotation()`:
+#'   `"a"` (a, b, c, ...), `"A"` (A, B, C, ...), `"1"` (1, 2, 3, ...), `"i"`
+#'   (i, ii, iii, ...) or `"I"` (I, II, III, ...). A character vector with one tag
+#'   per image can also be given. Ignored when `labels` is given. Defaults to `NULL`
+#'   (no automatic tags).
+#' @param tag_prefix,tag_suffix Text added before and after each automatic tag,
+#'   e.g. `tag_prefix = "("` and `tag_suffix = ")"` give `(a)`, `(b)`, ...
+#'   Defaults to `""`.
 #' @param nrow,ncol The number of rows or columns in the plot grid. Defaults to
 #'   `NULL`, i.e., a square grid is produced.
 #' @param col The color for the plot labels. Defaults to `"white"` when `badge = TRUE` and `"black"` otherwise.
@@ -93,7 +140,10 @@
 #' # Combine an image with a deep learning result drawn with custom arguments
 #' farm <- image_pliman("farm.jpg")
 #' det <- image_detect_dl(farm, model = "yolo26n", plot = FALSE)
-#' image_combine(farm, plot(det, cex = 0.8, lwd = 0.5), mar = 0, labels = c("a", "b"), ncol = 1)
+#' image_combine(farm, plot(det, cex = 0.8, lwd = 0.5), mar = 0, tag_levels = "a", ncol = 1)
+#'
+#' # Automatic tags as in patchwork: (A), (B)
+#' image_combine(img1, img2, tag_levels = "A", tag_prefix = "(", tag_suffix = ")")
 image_combine <- function(...,
                           labels = NULL,
                           nrow = NULL,
@@ -112,7 +162,10 @@ image_combine <- function(...,
                           strip_col = NULL,
                           strip_bg = NULL,
                           strip_cex = 0.95,
-                          strip_size = NULL) {
+                          strip_size = NULL,
+                          tag_levels = NULL,
+                          tag_prefix = "",
+                          tag_suffix = "") {
   if (missing(col)) {
     col <- if (isTRUE(badge)) "white" else "black"
   }
@@ -175,6 +228,13 @@ image_combine <- function(...,
 
   plots <- lapply(plots, get_img)
 
+  if (!is.null(tag_levels)) {
+    if (!is.null(labels)) {
+      cli::cli_alert_warning("Both {.arg labels} and {.arg tag_levels} were given; using {.arg labels}.")
+    } else {
+      labels <- .make_tags(length(plots), tag_levels, tag_prefix, tag_suffix)
+    }
+  }
   if (!is.null(labels)) {
     names(plots) <- labels
   } else if (is.null(names(plots)) && !is.null(call_args)) {

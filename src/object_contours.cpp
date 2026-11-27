@@ -26,22 +26,60 @@ List extract_contours_cpp(IntegerMatrix labels) {
   std::vector<int> start_c(max_label + 1, -1);
   std::vector<int> start_idx(max_label + 1, -1);
 
-  // Scan O(N) Cache-Friendly (Column-Major)
-  int idx = 0;
-  for (int c = 0; c < ncol; c++) {
-    for (int r = 0; r < nrow; r++, idx++) {
-      int id = ptr[idx];
-      if (id > 0 && start_idx[id] == -1) {
-        start_r[id] = r;
-        start_c[id] = c;
-        start_idx[id] = idx;
-      }
-    }
-  }
-
   const int dr[] = {-1, -1,  0,  1, 1, 1, 0, -1};
   const int dc[] = { 0,  1,  1,  1, 0,-1,-1, -1};
   const int doff[] = {-1, nrow - 1, nrow, nrow + 1, 1, -nrow + 1, -nrow, -nrow - 1};
+
+  // A label can be split into several 8-connected pieces (e.g. an instance mask
+  // occluded by leaves). The boundary is traced from the LARGEST piece of each label;
+  // tracing from the first piece met in the scan could return a contour of only a
+  // few pixels. Each piece is visited once (O(N)); the start pixel of a piece is the
+  // first one found in column-major order, so its west neighbour is background, as
+  // the tracing below assumes. Labels made of a single piece get the same start pixel
+  // as before.
+  {
+    std::vector<int> seen(N, 0);
+    std::vector<int> best_size(max_label + 1, 0);
+    std::vector<int> stack;
+    stack.reserve(1024);
+    int idx = 0;
+    for (int c = 0; c < ncol; c++) {
+      for (int r = 0; r < nrow; r++, idx++) {
+        int id = ptr[idx];
+        if (id <= 0 || seen[idx]) continue;
+        // flood fill this 8-connected piece of label `id`
+        int size = 0;
+        seen[idx] = 1;
+        stack.clear();
+        stack.push_back(idx);
+        while (!stack.empty()) {
+          int p = stack.back();
+          stack.pop_back();
+          size++;
+          int pr = p % nrow;
+          int pc = p / nrow;
+          for (int d = 0; d < 8; d++) {
+            int nr = pr + dr[d];
+            int nc = pc + dc[d];
+            if (static_cast<unsigned>(nr) < static_cast<unsigned>(nrow) &&
+                static_cast<unsigned>(nc) < static_cast<unsigned>(ncol)) {
+              int q = p + doff[d];
+              if (!seen[q] && ptr[q] == id) {
+                seen[q] = 1;
+                stack.push_back(q);
+              }
+            }
+          }
+        }
+        if (size > best_size[id]) {
+          best_size[id] = size;
+          start_r[id] = r;
+          start_c[id] = c;
+          start_idx[id] = idx;
+        }
+      }
+    }
+  }
 
   List out_list(max_label);
   CharacterVector col_names = CharacterVector::create("x", "y");

@@ -4164,8 +4164,8 @@ image_remove_bg_dl <- function(img,
         # Words ending in consonant + y (e.g., butterfly -> butterflies)
         stem <- substr(cls, 1, nchar(cls) - 1)
         paste0(cnt, " ", stem, "ies")
-      } else if (grepl("(ss|sh|ch|x|z)$", cls_lower)) {
-        # Words ending in -ss, -sh, -ch, -x, -z (e.g. dress -> dresses, sunglass -> sunglasses)
+      } else if (grepl("(ss|sh|ch|x|z|us)$", cls_lower)) {
+        # Words ending in -ss, -sh, -ch, -x, -z, -us (e.g. dress -> dresses, bus -> buses)
         paste0(cnt, " ", cls, "es")
       } else if (grepl("s$", cls_lower)) {
         # Words ending in single s (already plural, e.g. cars, shoes, cows)
@@ -4353,6 +4353,27 @@ image_remove_bg_dl <- function(img,
       }
     }
     labels_str[i] <- cls_cand
+  }
+
+  # With several concepts in one prompt (e.g. "red tomato, green tomato"), the single
+  # strongest token is often a word shared by all of them ("tomato"), so the label above
+  # is close to arbitrary. Assign instead the concept whose own tokens have the highest
+  # mean logit for the box, so that the distinguishing words ("red", "green") decide.
+  tl <- dino_res$token_logits
+  valid_tok <- !is.na(tok$token_classes) & nzchar(tok$token_classes) &
+    !(tolower(tok$token_words) %in% stop_tokens)
+  cls_levels <- unique(tok$token_classes[valid_tok])
+  if (length(cls_levels) > 1L && is.matrix(tl) && nrow(tl) == num_boxes && ncol(tl) > 0L) {
+    cls_cols <- lapply(cls_levels, function(cl) {
+      cols <- which(valid_tok & tok$token_classes == cl)
+      cols[cols <= ncol(tl)]
+    })
+    for (i in seq_len(num_boxes)) {
+      phrase_score <- vapply(cls_cols, function(cols) {
+        if (length(cols) == 0L) -Inf else mean(tl[i, cols])
+      }, numeric(1))
+      if (any(is.finite(phrase_score))) labels_str[i] <- cls_levels[which.max(phrase_score)]
+    }
   }
 
   # Filter nested container boxes if requested
@@ -7371,6 +7392,17 @@ image_segment_dl <- function(img,
         }
       }
 
+      # A mask can be split into pieces by an occluding object (e.g. a fruit crossed by
+      # a stem). `instance_conts` keeps one outline per instance (the largest piece, used
+      # for shape traits); for drawing, every piece of the mask is kept so the overlay
+      # covers the whole object.
+      contour_parts <- .mask_contour_parts(gs_res$labels, num_inst)
+      if (!is.null(contour_parts)) {
+        for (k in seq_len(num_inst)) {
+          if (length(contour_parts[[k]]) > 1L) conts_all[[k]] <- contour_parts[[k]]
+        }
+      }
+
       feats <- if (!is.null(gs_res$features) && is.data.frame(gs_res$features) && nrow(gs_res$features) == num_inst) {
         gs_res$features
       } else if (length(instance_conts) > 0) {
@@ -7455,8 +7487,7 @@ image_segment_dl <- function(img,
               badge = badge
             )
           } else if (isTRUE(show_id)) {
-            graphics::points(cx, cy, pch = 21, bg = "black", col = "white", cex = 2.2)
-            graphics::text(cx, cy, labels = as.character(seq_len(num_inst)), col = "white", font = 2, cex = 0.9)
+            .draw_id_badges(cx, cy, labels = seq_len(num_inst), cex = cex)
           }
         }
         if (isTRUE(verbose)) {
@@ -7526,6 +7557,7 @@ image_segment_dl <- function(img,
       )
       if (!is.null(gs_res$similarity_map)) attr(gs_res, "similarity_map") <- gs_res$similarity_map
       gs_res$contours <- instance_conts
+      if (!is.null(contour_parts)) attr(gs_res, "contour_parts") <- contour_parts
       gs_res$results <- res_df
       gs_res$boxes <- NULL
       gs_res$features <- feats
@@ -7726,6 +7758,35 @@ image_segment_dl <- function(img,
                               return_features = return_features, feature_model = feature_model,
                               plot_features = plot_features, threads = threads, engine = engine,
                               device_id = device_id, dir = dir, verbose = verbose)
+    # The value is still the list of contours (as before), now also of class
+    # `image_segment_dl` with the attributes used by plot.image_segment_dl(), so that
+    # plot(x) and image_combine(img, plot(x, ...)) work for SAM 2.1 and salient models.
+    hl_boxes <- if (length(conts) > 0L) {
+      do.call(rbind, lapply(seq_along(conts), function(i) {
+        p <- conts[[i]]
+        data.frame(id = i,
+                   xmin = min(p[, 1]), ymin = min(p[, 2]),
+                   xmax = max(p[, 1]), ymax = max(p[, 2]),
+                   cx = mean(range(p[, 1])), cy = mean(range(p[, 2])),
+                   score = 1.0, label = "object", stringsAsFactors = FALSE)
+      }))
+    } else {
+      data.frame(id = integer(0), xmin = numeric(0), ymin = numeric(0), xmax = numeric(0),
+                 ymax = numeric(0), cx = numeric(0), cy = numeric(0), score = numeric(0),
+                 label = character(0), stringsAsFactors = FALSE)
+    }
+    attr(conts, "results") <- hl_boxes
+    attr(conts, "contours") <- lapply(seq_along(conts), function(i) conts[[i]])
+    attr(conts, "image") <- as_image(mat)
+    attr(conts, "plot_params") <- list(
+      col = if (!is.null(mask_color)) mask_color else if (col_highlight_specified) col_highlight else NULL,
+      rainbow = rainbow, alpha = alpha, border = border, lwd = lwd, box_lwd = box_lwd,
+      cex = cex, bbox = bbox, mask = TRUE, badge = badge, badge_pad = badge_pad,
+      show_text = show_text, show_conf = show_conf, show_class = show_class,
+      show_id = show_id, show_box = show_box, show_point = show_point,
+      point_size = point_size, point_pch = point_pch, point_col = point_col
+    )
+    class(conts) <- c("image_segment_dl", "list")
     return(invisible(conts))
   }
 }
@@ -8529,6 +8590,33 @@ image_detect_dl <- function(img,
   invisible(df_boxes)
 }
 
+# Outlines of every piece of each instance in a label image (0 = background, k =
+# instance k). Returns a list with one element per instance: a list of contour matrices,
+# largest piece first. Pieces smaller than 2% of the instance (and below 50 px) are
+# dropped as noise. NULL when the label image is not usable.
+.mask_contour_parts <- function(labels, num_inst) {
+  if (is.null(labels) || num_inst < 1L) return(NULL)
+  lbl <- tryCatch(image_data(labels), error = function(e) NULL)
+  if (!is.matrix(lbl)) return(NULL)
+  storage.mode(lbl) <- "integer"
+  lapply(seq_len(num_inst), function(k) {
+    m <- lbl == k
+    n_k <- sum(m)
+    if (n_k == 0L) return(list())
+    cc <- bwlabel_cpp(m)
+    storage.mode(cc) <- "integer"
+    n_cc <- max(cc)
+    if (n_cc <= 1L) return(list())
+    sizes <- tabulate(cc[cc > 0L], nbins = n_cc)
+    keep <- which(sizes >= max(50, 0.02 * n_k))
+    if (length(keep) == 0L) return(list())
+    conts <- extract_contours_cpp(cc)
+    keep <- keep[order(sizes[keep], decreasing = TRUE)]
+    out <- conts[keep]
+    out[vapply(out, function(p) is.matrix(p) && nrow(p) >= 3L, logical(1))]
+  })
+}
+
 # Store the non-NULL plotting arguments of a plot() call in the "plot_params"
 # attribute of a detection/segmentation result.
 .update_plot_params <- function(x, given) {
@@ -8539,6 +8627,22 @@ image_detect_dl <- function(img,
   pp[names(given)] <- given
   attr(x, "plot_params") <- pp
   x
+}
+
+# Helper to draw circular ID badges with comfortable padding around multi-digit numbers
+.draw_id_badges <- function(cx, cy, labels, cex = 0.9, bg = "black", col = "white") {
+  valid <- is.finite(cx) & is.finite(cy)
+  if (!any(valid)) return(invisible(NULL))
+  cx <- cx[valid]
+  cy <- cy[valid]
+  labels <- as.character(labels[valid])
+  txt_cex <- if (is.numeric(cex) && length(cex) >= 1L && is.finite(cex[1]) && cex[1] > 0) cex[1] else 0.9
+  n_dig <- pmax(1L, nchar(labels))
+  # Solid circle (pch = 19, no outline ring) scaled proportionally to text size and digit count
+  pt_cex <- txt_cex * (2.6 + 0.65 * (n_dig - 1L))
+  graphics::points(cx, cy, pch = 19, col = bg, cex = pt_cex)
+  graphics::text(cx, cy, labels = labels, col = col, font = 2, cex = txt_cex)
+  invisible(NULL)
 }
 
 # Internal helper shared by plot.image_segment_dl() and plot.image_detect_dl()
@@ -8626,9 +8730,25 @@ image_detect_dl <- function(img,
       point_col = point_col,
       badge = badge
     )
-  } else if (isTRUE(show_id) && all(c("cx", "cy") %in% names(boxes))) {
-    graphics::points(boxes$cx, boxes$cy, pch = 21, bg = "black", col = "white", cex = 2.2)
-    graphics::text(boxes$cx, boxes$cy, labels = as.character(seq_len(num_inst)), col = "white", font = 2, cex = 0.9)
+  } else if (isTRUE(show_id)) {
+    cx_vals <- if ("cx" %in% names(boxes) && any(is.finite(boxes$cx))) {
+      as.numeric(boxes$cx)
+    } else if (all(c("xmin", "xmax") %in% names(boxes))) {
+      (as.numeric(boxes$xmin) + as.numeric(boxes$xmax)) / 2
+    } else {
+      NULL
+    }
+    cy_vals <- if ("cy" %in% names(boxes) && any(is.finite(boxes$cy))) {
+      as.numeric(boxes$cy)
+    } else if (all(c("ymin", "ymax") %in% names(boxes))) {
+      (as.numeric(boxes$ymin) + as.numeric(boxes$ymax)) / 2
+    } else {
+      NULL
+    }
+    if (!is.null(cx_vals) && !is.null(cy_vals)) {
+      id_lbls <- if ("id" %in% names(boxes) && !any(is.na(boxes$id))) as.character(boxes$id) else as.character(seq_len(num_inst))
+      .draw_id_badges(cx_vals, cy_vals, labels = id_lbls, cex = cex)
+    }
   }
   invisible(NULL)
 }
@@ -8679,6 +8799,11 @@ plot.image_segment_dl <- function(x,
   bg_img <- if (!is.null(img)) img else attr(x, "image")
   boxes <- if (!is.null(x$results) && is.data.frame(x$results)) x$results else attr(x, "results")
   conts <- if (!is.null(x$contours)) x$contours else attr(x, "contours")
+  # draw every piece of a split mask when available (see .mask_contour_parts())
+  parts <- attr(x, "contour_parts")
+  if (is.list(parts) && length(parts) == length(conts)) {
+    conts <- lapply(seq_along(conts), function(k) if (length(parts[[k]]) > 1L) parts[[k]] else conts[[k]])
+  }
 
   .render_dl_overlay(
     img = bg_img,
@@ -8770,6 +8895,7 @@ plot.image_detect_dl <- function(x,
     boxes = x,
     contours = conts,
     col = if (!is.null(col)) col else pp$col,
+    target_classes = pp$target_classes,
     rainbow = pick(rainbow, "rainbow", TRUE),
     alpha = pick(alpha, "alpha", 0.4),
     border = if (!missing(border) && !is.null(border)) border else if ("border" %in% names(pp)) pp$border else NA,
@@ -9343,6 +9469,12 @@ plot.image_compare_dl <- function(x,
         point_col = NULL,
         badge = pick(badge, "badge", TRUE)
       )
+    } else if (isTRUE(pick(show_id, "show_id", FALSE))) {
+      cex_id <- pick(cex, "cex", 0.9)
+      cx_vals <- if ("cx" %in% names(boxes)) boxes$cx else (boxes$xmin + boxes$xmax) / 2
+      cy_vals <- if ("cy" %in% names(boxes)) boxes$cy else (boxes$ymin + boxes$ymax) / 2
+      id_lbls <- if ("id" %in% names(boxes) && !any(is.na(boxes$id))) as.character(boxes$id) else as.character(seq_len(num_inst))
+      .draw_id_badges(cx_vals, cy_vals, labels = id_lbls, cex = cex_id)
     }
   }
 

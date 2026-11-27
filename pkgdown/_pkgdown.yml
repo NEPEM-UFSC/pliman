@@ -350,6 +350,7 @@ reference:
     desc: "High-resolution tiled inference (SAHI), parallel batch processing and real-time video/camera inference with tracking."
     contents:
       - image_detect_sahi
+      - plot.image_detect_sahi
       - image_segment_sahi
       - image_detect_dl_batch
       - image_detect_sahi_batch
