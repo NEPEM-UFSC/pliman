@@ -4,7 +4,7 @@
 \alias{plot.yolo_fewshot_model}
 \title{Plot a Few-Shot Exemplar Model}
 \usage{
-\method{plot}{yolo_fewshot_model}(
+plot.yolo_fewshot_model(
   x,
   task = x$task,
   rainbow = TRUE,

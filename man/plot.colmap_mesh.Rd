@@ -4,7 +4,7 @@
 \alias{plot.colmap_mesh}
 \title{Plot 3D Interactive Viewer for COLMAP Mesh}
 \usage{
-\method{plot}{colmap_mesh}(x, ...)
+plot.colmap_mesh(x, ...)
 }
 \arguments{
 \item{x}{An object of class \code{colmap_mesh}.}

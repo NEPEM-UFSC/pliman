@@ -2201,57 +2201,114 @@ pliman_download_onnx <- function(version = "1.20.1",
     return(normalizePath(dest_lib, winslash = "/"))
   }
 
-  if (os == "windows") {
-    base_url <- pliman_models_base_url()
-    cli::cli_alert_info("Downloading ONNX Runtime CPU library from pliman repository...")
-    ok_cpu <- .download_url_robust(paste0(base_url, "onnxruntime.dll"), dest_lib, min_size = 1000000)
-    if (isTRUE(ok_cpu)) {
-      if (!dir.exists(onnxr_lib_dir)) dir.create(onnxr_lib_dir, recursive = TRUE, showWarnings = FALSE)
-      file.copy(dest_lib, dest_onnxr_lib, overwrite = TRUE)
-      Sys.setenv(ORT_ROOT = dir)
-      cli::cli_alert_success("Microsoft ONNX Runtime CPU library installed at {.path {dest_lib}}!")
-      return(normalizePath(dest_lib, winslash = "/"))
-    }
+  cli::cli_alert_info("Downloading Microsoft ONNX Runtime C++ library (v{version}) for {.val {os}}...")
+
+  # CPU architecture (x64 or arm64) -> runtime identifier
+  machine <- tolower(unname(Sys.info()[["machine"]]))
+  is_arm <- grepl("^(arm64|aarch64|armv8)", machine)
+  rid_os <- switch(os, "windows" = "win", "linux" = "linux", "darwin" = "osx")
+  rid <- paste0(rid_os, "-", if (is_arm) "arm64" else "x64")
+
+  # Download sources, tried in order. The official NuGet package of Microsoft
+  # (Microsoft.ML.OnnxRuntime) ships the same native libraries as the GitHub
+  # release archives for every platform, and stays available when the GitHub
+  # release assets cannot be reached (e.g. HTTP 404).
+  gh_base <- paste0("https://github.com/microsoft/onnxruntime/releases/download/v", version, "/onnxruntime-")
+  gh_file <- switch(os,
+    "windows" = paste0("win-", if (is_arm) "arm64" else "x64", "-", version, ".zip"),
+    "linux"   = paste0("linux-", if (is_arm) "aarch64" else "x64", "-", version, ".tgz"),
+    "darwin"  = paste0("osx-", if (is_arm) "arm64" else "x86_64", "-", version, ".tgz")
+  )
+  # Main source, for every platform: the pliman model repository, which mirrors the
+  # native library as onnxruntime/<version>/<rid>/<lib_name> (a single file, no
+  # archive). The official Microsoft packages are kept only as a last resort.
+  base_url <- pliman_models_base_url()
+  sources <- list(
+    list(label = "pliman repository", type = "lib",
+         url = paste0(base_url, "onnxruntime/", version, "/", rid, "/", lib_name))
+  )
+  if (os == "windows" && !is_arm && identical(version, "1.20.1")) {
+    # older layout of the repository: the Windows x64 library at its root
+    sources[[2]] <- list(label = "pliman repository (root)", type = "lib",
+                         url = paste0(base_url, "onnxruntime.dll"))
+  }
+  sources <- c(sources, list(
+    list(label = "NuGet (Microsoft.ML.OnnxRuntime)", type = "zip",
+         url = paste0("https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/",
+                      version, "/microsoft.ml.onnxruntime.", version, ".nupkg")),
+    list(label = "GitHub releases", type = if (os == "windows") "zip" else "tgz",
+         url = paste0(gh_base, gh_file))
+  ))
+  if (os == "darwin") {
+    sources[[length(sources) + 1L]] <- list(label = "GitHub releases (universal)", type = "tgz",
+                                            url = paste0(gh_base, "osx-universal2-", version, ".tgz"))
   }
 
-  cli::cli_alert_info("Downloading official Microsoft ONNX Runtime C++ library (v{version}) for {.val {os}}...")
-
-  url <- switch(os,
-    "windows" = paste0("https://github.com/microsoft/onnxruntime/releases/download/v", version, "/onnxruntime-win-x64-", version, ".zip"),
-    "linux"   = paste0("https://github.com/microsoft/onnxruntime/releases/download/v", version, "/onnxruntime-linux-x64-", version, ".tgz"),
-    "darwin"  = paste0("https://github.com/microsoft/onnxruntime/releases/download/v", version, "/onnxruntime-osx-universal-", version, ".tgz")
-  )
-
-  temp_archive <- file.path(tempdir(), paste0("ort_archive_", version, if (os == "windows") ".zip" else ".tgz"))
   old_timeout <- getOption("timeout")
-  on.exit({
-    options(timeout = old_timeout)
-    if (file.exists(temp_archive)) unlink(temp_archive)
-  }, add = TRUE)
+  on.exit(options(timeout = old_timeout), add = TRUE)
   options(timeout = max(600, old_timeout))
 
-  if (requireNamespace("curl", quietly = TRUE)) {
-    curl::curl_download(url, destfile = temp_archive, quiet = TRUE, mode = "wb")
-  } else {
-    utils::download.file(url, destfile = temp_archive, mode = "wb", quiet = TRUE)
+  temp_archive <- NULL
+  archive_type <- NULL
+  errors <- character()
+  for (src in sources) {
+    tmp <- file.path(tempdir(), paste0("ort_archive_", version, "_", Sys.getpid(), ".", src$type))
+    ok <- tryCatch({
+      if (requireNamespace("curl", quietly = TRUE)) {
+        curl::curl_download(src$url, destfile = tmp, quiet = TRUE, mode = "wb")
+      } else {
+        utils::download.file(src$url, destfile = tmp, mode = "wb", quiet = TRUE)
+      }
+      file.exists(tmp) && file.info(tmp)$size >= 100000
+    }, error = function(e) {
+      errors[[src$label]] <<- conditionMessage(e)
+      FALSE
+    })
+    if (isTRUE(ok)) {
+      temp_archive <- tmp
+      archive_type <- src$type
+      cli::cli_alert_success("Downloaded from {src$label}.")
+      break
+    }
+    if (file.exists(tmp)) unlink(tmp)
+    cli::cli_alert_warning("Could not download from {src$label}; trying the next source...")
   }
-
-  if (!file.exists(temp_archive) || file.info(temp_archive)$size < 100000) {
-    stop("Failed to download ONNX Runtime from ", url, ". Please check your internet connection.")
+  if (is.null(temp_archive)) {
+    cli::cli_bullets(stats::setNames(paste0(names(errors), ": ", errors), rep("x", length(errors))))
+    stop("Failed to download ONNX Runtime v", version, " for ", rid,
+         ". Please check your internet connection (or proxy/firewall rules for ",
+         "huggingface.co, api.nuget.org and github.com).", call. = FALSE)
   }
+  on.exit(if (file.exists(temp_archive)) unlink(temp_archive), add = TRUE)
 
   cli::cli_alert_info("Extracting {.val {lib_name}}...")
   extract_tmp <- file.path(tempdir(), paste0("ort_extracted_", Sys.getpid()))
   dir.create(extract_tmp, recursive = TRUE, showWarnings = FALSE)
   on.exit(unlink(extract_tmp, recursive = TRUE), add = TRUE)
 
-  if (os == "windows") {
-    utils::unzip(temp_archive, exdir = extract_tmp)
+  if (identical(archive_type, "lib")) {
+    # the library itself, mirrored in the pliman repository: no archive to open
+    dir.create(file.path(extract_tmp, rid), showWarnings = FALSE)
+    file.copy(temp_archive, file.path(extract_tmp, rid, lib_name), overwrite = TRUE)
+  } else if (identical(archive_type, "zip")) {
+    entries <- utils::unzip(temp_archive, list = TRUE)$Name
+    wanted <- entries[basename(entries) == lib_name]
+    if (length(wanted) > 1L) {
+      wanted <- wanted[grepl(paste0("runtimes/", rid, "/native/"), wanted, fixed = TRUE)]
+    }
+    if (length(wanted) == 0L) {
+      stop("The downloaded package has no ", lib_name, " for ", rid, ".", call. = FALSE)
+    }
+    utils::unzip(temp_archive, files = wanted, exdir = extract_tmp)
   } else {
     utils::untar(temp_archive, exdir = extract_tmp)
   }
 
   found_files <- list.files(extract_tmp, pattern = paste0("^", gsub("\\.", "\\\\.", lib_name), "$"), recursive = TRUE, full.names = TRUE)
+  # NuGet packages hold one library per platform (runtimes/<rid>/native/): keep ours
+  if (length(found_files) > 1L || any(grepl("/runtimes/", found_files, fixed = TRUE))) {
+    found_files <- found_files[grepl(paste0("/runtimes/", rid, "/native/"), found_files, fixed = TRUE)]
+  }
   if (length(found_files) == 0) {
     found_files <- list.files(extract_tmp, pattern = "onnxruntime", recursive = TRUE, full.names = TRUE)
     found_files <- found_files[grepl(paste0("\\", tools::file_ext(lib_name), "$"), found_files)]

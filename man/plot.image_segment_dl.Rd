@@ -4,7 +4,7 @@
 \alias{plot.image_segment_dl}
 \title{Plot method for \code{image_segment_dl} objects}
 \usage{
-\method{plot}{image_segment_dl}(
+plot.image_segment_dl(
   x,
   img = NULL,
   col_highlight = NULL,

@@ -21,6 +21,7 @@ yolo_dataset_copypaste(
   match_strength = 0.4,
   blend_edge = 3L,
   max_iou = 0.7,
+  bank_size = 200L,
   quality = 90L,
   clean = FALSE,
   seed = 42,
@@ -45,6 +46,7 @@ yolo_dataset_paste(
   match_strength = 0.4,
   blend_edge = 3L,
   max_iou = 0.7,
+  bank_size = 200L,
   quality = 90L,
   clean = FALSE,
   seed = 42,
@@ -88,6 +90,11 @@ to match the surrounding target image background (default: \code{TRUE}).}
 
 \item{max_iou}{Numeric between 0 and 1. Maximum allowable occlusion ratio before removing
 underlying annotations (default: \code{0.70}).}
+
+\item{bank_size}{Integer. Maximum number of instances per class sampled at random into the
+object bank (default: \code{200L}). Only images that contain a sampled instance are decoded, which
+keeps memory and time bounded on datasets with many objects per image. Use \code{Inf} to
+extract every instance.}
 
 \item{quality}{Integer (1-100). JPEG compression quality for exported images (default: \code{90}).}
 

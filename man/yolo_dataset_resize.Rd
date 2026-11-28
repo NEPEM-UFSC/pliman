@@ -24,7 +24,9 @@ yolo_dataset_resize(
   copy_yaml = TRUE,
   verbose = TRUE,
   progress = TRUE,
-  as_job = FALSE
+  as_job = FALSE,
+  parallel = FALSE,
+  workers = NULL
 )
 
 yolo_resize(
@@ -45,7 +47,9 @@ yolo_resize(
   copy_yaml = TRUE,
   verbose = TRUE,
   progress = TRUE,
-  as_job = FALSE
+  as_job = FALSE,
+  parallel = FALSE,
+  workers = NULL
 )
 
 yolo_dataset_rescale(
@@ -66,7 +70,9 @@ yolo_dataset_rescale(
   copy_yaml = TRUE,
   verbose = TRUE,
   progress = TRUE,
-  as_job = FALSE
+  as_job = FALSE,
+  parallel = FALSE,
+  workers = NULL
 )
 }
 \arguments{
@@ -115,6 +121,14 @@ One of \code{"lanczos"} (default), \code{"bilinear"}, or \code{"nearest"}.}
 \item{progress}{Logical. Whether to display a progress bar. Default is \code{TRUE}.}
 
 \item{as_job}{Logical. If \code{TRUE} and running inside RStudio, runs the resizing task in an RStudio Background Job. Default is \code{FALSE}.}
+
+\item{parallel}{Logical. If \code{TRUE}, images are resized on parallel workers (\pkg{mirai}
+daemons, one OpenMP thread each) when there are at least 100 images; the output is
+identical to sequential processing. Defaults to \code{FALSE}: the sequential path is already
+fast, and parallel workers help mainly on machines with many cores and fast (SSD) disks.}
+
+\item{workers}{Integer number of parallel workers. If \code{NULL} (default), 60\% of the
+available cores are used. Daemons that are already running are reused.}
 }
 \value{
 A \code{yolo_dataset} object pointing to the resized dataset directory.

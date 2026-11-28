@@ -3335,6 +3335,16 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// fast_dhash_cache_clear_cpp
+int fast_dhash_cache_clear_cpp();
+RcppExport SEXP _pliman_fast_dhash_cache_clear_cpp() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(fast_dhash_cache_clear_cpp());
+    return rcpp_result_gen;
+END_RCPP
+}
 // fast_dhash_leakage_cpp
 List fast_dhash_leakage_cpp(CharacterVector img_files, CharacterVector splits, int max_distance, int num_threads);
 RcppExport SEXP _pliman_fast_dhash_leakage_cpp(SEXP img_filesSEXP, SEXP splitsSEXP, SEXP max_distanceSEXP, SEXP num_threadsSEXP) {
@@ -3346,6 +3356,33 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type max_distance(max_distanceSEXP);
     Rcpp::traits::input_parameter< int >::type num_threads(num_threadsSEXP);
     rcpp_result_gen = Rcpp::wrap(fast_dhash_leakage_cpp(img_files, splits, max_distance, num_threads));
+    return rcpp_result_gen;
+END_RCPP
+}
+// yolo_label_table_cpp
+Rcpp::List yolo_label_table_cpp(Rcpp::CharacterVector files, std::string task, int num_threads);
+RcppExport SEXP _pliman_yolo_label_table_cpp(SEXP filesSEXP, SEXP taskSEXP, SEXP num_threadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::CharacterVector >::type files(filesSEXP);
+    Rcpp::traits::input_parameter< std::string >::type task(taskSEXP);
+    Rcpp::traits::input_parameter< int >::type num_threads(num_threadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(yolo_label_table_cpp(files, task, num_threads));
+    return rcpp_result_gen;
+END_RCPP
+}
+// polygon_mask_cpp
+Rcpp::LogicalMatrix polygon_mask_cpp(Rcpp::NumericVector x, Rcpp::NumericVector y, int w, int h);
+RcppExport SEXP _pliman_polygon_mask_cpp(SEXP xSEXP, SEXP ySEXP, SEXP wSEXP, SEXP hSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type x(xSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type y(ySEXP);
+    Rcpp::traits::input_parameter< int >::type w(wSEXP);
+    Rcpp::traits::input_parameter< int >::type h(hSEXP);
+    rcpp_result_gen = Rcpp::wrap(polygon_mask_cpp(x, y, w, h));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -3642,7 +3679,10 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_fast_count_yolo_objects_cpp", (DL_FUNC) &_pliman_fast_count_yolo_objects_cpp, 2},
     {"_pliman_fast_audit_yolo_labels_cpp", (DL_FUNC) &_pliman_fast_audit_yolo_labels_cpp, 4},
     {"_pliman_fast_coco_eval_cpp", (DL_FUNC) &_pliman_fast_coco_eval_cpp, 17},
+    {"_pliman_fast_dhash_cache_clear_cpp", (DL_FUNC) &_pliman_fast_dhash_cache_clear_cpp, 0},
     {"_pliman_fast_dhash_leakage_cpp", (DL_FUNC) &_pliman_fast_dhash_leakage_cpp, 4},
+    {"_pliman_yolo_label_table_cpp", (DL_FUNC) &_pliman_yolo_label_table_cpp, 3},
+    {"_pliman_polygon_mask_cpp", (DL_FUNC) &_pliman_polygon_mask_cpp, 4},
     {"_pliman_crop_tile_cpp", (DL_FUNC) &_pliman_crop_tile_cpp, 6},
     {"_pliman_clip_yolo_boxes_cpp", (DL_FUNC) &_pliman_clip_yolo_boxes_cpp, 10},
     {"_pliman_clip_yolo_polygons_cpp", (DL_FUNC) &_pliman_clip_yolo_polygons_cpp, 11},

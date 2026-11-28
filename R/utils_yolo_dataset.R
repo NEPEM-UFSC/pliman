@@ -71,24 +71,14 @@
 
   lbl_files <- list.files(lbl_dir, pattern = "\\.txt$", recursive = TRUE, full.names = TRUE)
   if (length(lbl_files) > 0L) {
-    has_9 <- FALSE
-    has_seg <- FALSE
-    has_box <- FALSE
-    for (lf in lbl_files[seq_len(min(20L, length(lbl_files)))]) {
-      if (!file.exists(lf)) next
-      lines_lf <- tryCatch(readLines(lf, warn = FALSE), error = function(e) character(0))
-      lines_lf <- lines_lf[nzchar(trimws(lines_lf))]
-      for (ln in lines_lf) {
-        vals <- strsplit(trimws(ln), "\\s+")[[1]]
-        if (length(vals) == 5L) {
-          has_box <- TRUE
-        } else if (length(vals) == 9L) {
-          has_9 <- TRUE
-        } else if (length(vals) >= 6L) {
-          has_seg <- TRUE
-        }
-      }
-    }
+    # number of values per line in the first 20 label files, parsed in C++
+    nv <- tryCatch(
+      yolo_label_table_cpp(enc2utf8(lbl_files[seq_len(min(20L, length(lbl_files)))]),
+                           task = "auto", num_threads = 1L)$objects$n_values,
+      error = function(e) integer(0))
+    has_box <- any(nv == 5L)
+    has_9 <- any(nv == 9L)
+    has_seg <- any(nv >= 6L & nv != 9L)
     if (has_9 && !has_seg && !has_box) return("obb")
     if (has_seg || has_9) return("segment")
     if (has_box) return("detect")
@@ -3930,15 +3920,15 @@ yolo_dataset_filter <- function(data,
       kept_lines <- character()
 
       if (file.exists(lbl_f)) {
-        lines <- readLines(lbl_f, warn = FALSE)
-        lines <- lines[nzchar(trimws(lines))]
-        for (ln in lines) {
-          parts <- strsplit(trimws(ln), "\\s+")[[1]]
-          old_cid <- parts[1]
-          if (old_cid %in% names(id_map)) {
-            parts[1] <- as.character(id_map[[old_cid]])
-            kept_lines <- c(kept_lines, paste(parts, collapse = " "))
-          }
+        # vectorised over the lines of the file: keep the surviving classes and
+        # rewrite their ids (no per-line strsplit or growing vectors)
+        lines <- trimws(readLines(lbl_f, warn = FALSE))
+        lines <- lines[nzchar(lines)]
+        if (length(lines)) {
+          old_cid <- sub("[[:space:]].*$", "", lines)
+          keep <- old_cid %in% names(id_map)
+          rest <- sub("^[^[:space:]]+", "", lines[keep])
+          kept_lines <- paste0(unlist(id_map[old_cid[keep]], use.names = FALSE), rest)
         }
       }
 
@@ -4049,50 +4039,50 @@ yolo_dataset_convert <- function(input,
 
     master_classes <- unique(as.character(df[[cls_col]]))
 
-    unique_imgs <- unique(as.character(df[[im_col]]))
-    for (im_name in unique_imgs) {
-      sub_d <- df[df[[im_col]] == im_name, ]
-      box_lines <- character()
-
-      full_im_path <- if (!is.null(img_dir)) file.path(img_dir, im_name) else im_name
-      w_px <- 1.0; h_px <- 1.0
-      is_pixel_coords <- FALSE
-
-      if (has_xyxy) {
-        if (max(sub_d$xmax, na.rm = TRUE) > 1.0 || max(sub_d$ymax, na.rm = TRUE) > 1.0) is_pixel_coords <- TRUE
-      } else {
-        if (max(sub_d$w, sub_d$width, na.rm = TRUE) > 1.0) is_pixel_coords <- TRUE
-      }
-
-      if (is_pixel_coords && file.exists(full_im_path)) {
-        im_probe <- try(image_import(full_im_path), silent = TRUE)
-        if (!inherits(im_probe, "try-error") && is_image(im_probe)) {
-          w_px <- dim(im_probe)[1]
-          h_px <- dim(im_probe)[2]
-        }
-      }
-
-      for (r in seq_len(nrow(sub_d))) {
-        cid <- which(master_classes == as.character(sub_d[[cls_col]][r])) - 1L
-        if (has_xyxy) {
-          x1 <- sub_d$xmin[r] / w_px; y1 <- sub_d$ymin[r] / h_px
-          x2 <- sub_d$xmax[r] / w_px; y2 <- sub_d$ymax[r] / h_px
-          xc <- (x1 + x2) / 2; yc <- (y1 + y2) / 2
-          bw <- abs(x2 - x1); bh <- abs(y2 - y1)
-        } else {
-          xc <- sub_d[[intersect(c("x", "x_center"), names(sub_d))[1]]][r] / w_px
-          yc <- sub_d[[intersect(c("y", "y_center"), names(sub_d))[1]]][r] / h_px
-          bw <- sub_d[[intersect(c("w", "width"), names(sub_d))[1]]][r] / w_px
-          bh <- sub_d[[intersect(c("h", "height"), names(sub_d))[1]]][r] / h_px
-        }
-        xc <- max(0.001, min(0.999, xc))
-        yc <- max(0.001, min(0.999, yc))
-        bw <- max(0.001, min(0.999, bw))
-        bh <- max(0.001, min(0.999, bh))
-        box_lines <- c(box_lines, sprintf("%d %.6f %.6f %.6f %.6f", cid, xc, yc, bw, bh))
-      }
-      records_by_img[[im_name]] <- list(full_path = full_im_path, lines = box_lines)
+    # Vectorised over all rows (no per-image subsetting of the whole table, no image
+    # decoding: image sizes are read from the file headers in C++)
+    im_names <- as.character(df[[im_col]])
+    unique_imgs <- unique(im_names)
+    full_paths <- if (!is.null(img_dir)) file.path(img_dir, unique_imgs) else unique_imgs
+    gi <- match(im_names, unique_imgs)
+    if (has_xyxy) {
+      big <- pmax(df$xmax, df$ymax)
+    } else {
+      wcol <- intersect(c("w", "width"), names(df))[1]
+      big <- df[[wcol]]
     }
+    is_px <- as.vector(tapply(big, factor(gi, levels = seq_along(unique_imgs)),
+                              function(v) isTRUE(max(v, na.rm = TRUE) > 1.0)))
+    is_px[is.na(is_px)] <- FALSE
+    w_img <- h_img <- rep(1.0, length(unique_imgs))
+    probe <- which(is_px & file.exists(full_paths))
+    if (length(probe)) {
+      dims <- tryCatch(fast_image_dimensions_cpp(full_paths[probe]), error = function(e) NULL)
+      if (!is.null(dims)) {
+        okd <- dims[, 1] > 0 & dims[, 2] > 0
+        w_img[probe[okd]] <- dims[okd, 1]; h_img[probe[okd]] <- dims[okd, 2]
+      }
+    }
+    w_px <- w_img[gi]; h_px <- h_img[gi]
+    cid <- match(as.character(df[[cls_col]]), master_classes) - 1L
+    if (has_xyxy) {
+      x1 <- df$xmin / w_px; y1 <- df$ymin / h_px
+      x2 <- df$xmax / w_px; y2 <- df$ymax / h_px
+      xc <- (x1 + x2) / 2; yc <- (y1 + y2) / 2
+      bw <- abs(x2 - x1); bh <- abs(y2 - y1)
+    } else {
+      xc <- df[[intersect(c("x", "x_center"), names(df))[1]]] / w_px
+      yc <- df[[intersect(c("y", "y_center"), names(df))[1]]] / h_px
+      bw <- df[[intersect(c("w", "width"), names(df))[1]]] / w_px
+      bh <- df[[intersect(c("h", "height"), names(df))[1]]] / h_px
+    }
+    cl <- function(v) pmax(0.001, pmin(0.999, v))
+    ln <- sprintf("%d %.6f %.6f %.6f %.6f", cid, cl(xc), cl(yc), cl(bw), cl(bh))
+    ok_row <- !is.na(cid) & is.finite(xc) & is.finite(yc) & is.finite(bw) & is.finite(bh)
+    lines_by <- split(ln[ok_row], factor(gi[ok_row], levels = seq_along(unique_imgs)))
+    records_by_img <- c(records_by_img, stats::setNames(lapply(seq_along(unique_imgs), function(k) {
+      list(full_path = full_paths[k], lines = unname(lines_by[[k]]))
+    }), unique_imgs))
   } else if (format == "coco") {
     # FORMAT 2: COCO JSON
     if (!requireNamespace("jsonlite", quietly = TRUE)) {
@@ -4101,61 +4091,40 @@ yolo_dataset_convert <- function(input,
     if (!file.exists(input)) cli::cli_abort("COCO file {.path {input}} does not exist.")
 
     coco_data <- jsonlite::fromJSON(input, simplifyVector = FALSE)
-    cat_map <- character()
-    if (!is.null(coco_data$categories)) {
-      for (cat_item in coco_data$categories) {
-        cat_map[as.character(cat_item$id)] <- cat_item$name
-      }
-    }
+    # categories, images and annotations as plain vectors (vectorised; no named-list
+    # growth, which is quadratic for COCO files with 10^5 annotations)
+    cats <- coco_data$categories %||% list()
+    cat_ids <- vapply(cats, function(x) as.character(x$id), character(1))
+    cat_map <- stats::setNames(vapply(cats, function(x) as.character(x$name), character(1)), cat_ids)
     master_classes <- unname(cat_map)
 
-    img_info_map <- list()
-    if (!is.null(coco_data$images)) {
-      for (im_item in coco_data$images) {
-        img_info_map[[as.character(im_item$id)]] <- im_item
-      }
-    }
+    ims <- coco_data$images %||% list()
+    im_id <- vapply(ims, function(x) as.character(x$id), character(1))
+    im_fn <- vapply(ims, function(x) as.character(x$file_name), character(1))
+    im_w <- vapply(ims, function(x) as.numeric(x$width %||% NA_real_), numeric(1))
+    im_h <- vapply(ims, function(x) as.numeric(x$height %||% NA_real_), numeric(1))
+    full_paths <- if (!is.null(img_dir)) file.path(img_dir, im_fn) else im_fn
 
-    # Group annotations by image_id
-    annos_by_img <- list()
-    if (!is.null(coco_data$annotations)) {
-      for (ann in coco_data$annotations) {
-        im_id <- as.character(ann$image_id)
-        annos_by_img[[im_id]] <- c(annos_by_img[[im_id]], list(ann))
-      }
-    }
-
-    for (im_id in names(img_info_map)) {
-      im_meta <- img_info_map[[im_id]]
-      im_fn <- im_meta$file_name
-      full_im_path <- if (!is.null(img_dir)) file.path(img_dir, im_fn) else im_fn
-
-      im_w <- as.numeric(im_meta$width)
-      im_h <- as.numeric(im_meta$height)
-
-      box_lines <- character()
-      if (im_id %in% names(annos_by_img)) {
-        for (ann in annos_by_img[[im_id]]) {
-          cat_name <- cat_map[[as.character(ann$category_id)]]
-          cid <- which(master_classes == cat_name) - 1L
-
-          # Bbox in COCO: [xmin, ymin, width, height]
-          if (!is.null(ann$bbox) && length(ann$bbox) == 4L) {
-            bx <- as.numeric(ann$bbox)
-            xc <- (bx[1] + bx[3] / 2) / im_w
-            yc <- (bx[2] + bx[4] / 2) / im_h
-            bw <- bx[3] / im_w
-            bh <- bx[4] / im_h
-            xc <- max(0.001, min(0.999, xc))
-            yc <- max(0.001, min(0.999, yc))
-            bw <- max(0.001, min(0.999, bw))
-            bh <- max(0.001, min(0.999, bh))
-            box_lines <- c(box_lines, sprintf("%d %.6f %.6f %.6f %.6f", cid, xc, yc, bw, bh))
-          }
-        }
-      }
-      records_by_img[[im_fn]] <- list(full_path = full_im_path, lines = box_lines)
-    }
+    anns <- coco_data$annotations %||% list()
+    a_img <- vapply(anns, function(a) as.character(a$image_id), character(1))
+    a_cat <- vapply(anns, function(a) as.character(a$category_id), character(1))
+    bb <- vapply(anns, function(a) {
+      b <- a$bbox
+      if (!is.null(b) && length(b) == 4L) as.numeric(unlist(b)) else rep(NA_real_, 4L)
+    }, numeric(4))
+    bb <- matrix(bb, ncol = 4L, byrow = TRUE)   # COCO bbox: xmin, ymin, width, height
+    gi <- match(a_img, im_id)
+    W <- im_w[gi]; H <- im_h[gi]
+    cid <- match(cat_map[a_cat], master_classes) - 1L
+    cl <- function(v) pmax(0.001, pmin(0.999, v))
+    xc <- (bb[, 1] + bb[, 3] / 2) / W; yc <- (bb[, 2] + bb[, 4] / 2) / H
+    bw <- bb[, 3] / W; bh <- bb[, 4] / H
+    ok_a <- !is.na(gi) & !is.na(cid) & is.finite(xc) & is.finite(yc) & is.finite(bw) & is.finite(bh)
+    ln <- sprintf("%d %.6f %.6f %.6f %.6f", cid, cl(xc), cl(yc), cl(bw), cl(bh))
+    lines_by <- split(ln[ok_a], factor(gi[ok_a], levels = seq_along(im_id)))
+    records_by_img <- c(records_by_img, stats::setNames(lapply(seq_along(im_id), function(k) {
+      list(full_path = full_paths[k], lines = unname(lines_by[[k]]) %||% character())
+    }), im_fn))
   } else if (format == "voc") {
     # FORMAT 3: PASCAL VOC XML
     xml_files <- if (dir.exists(input)) {
@@ -4661,22 +4630,32 @@ yolo_dataset_det_to_seg <- yolo_dataset_to_segment
   alloc_class <- matrix(0.0, nrow = K, ncol = C)
   alloc_imgs <- integer(K)
 
-  # Allocate images with target objects iteratively
-  while (any(unassigned[has_objs])) {
-    unassigned_has_objs <- has_objs[unassigned[has_objs]]
-
-    Y_un <- Y[unassigned_has_objs, , drop = FALSE]
-    col_has <- colSums(Y_un > 0L)
+  # Allocate images with target objects iteratively. The rarest remaining class is
+  # served first; within it, images with the fewest classes go first and ties are
+  # broken in random order (reproducible through the caller's seed). Per-class image
+  # lists and counts are kept incrementally, so the cost is O(N x C) instead of
+  # recomputing colSums() over all remaining images at every step.
+  P <- Y > 0L
+  n_lab <- rowSums(P)
+  rnd <- stats::runif(N)
+  col_has <- colSums(P[has_objs, , drop = FALSE])
+  ord_by_class <- lapply(seq_len(C), function(cc) {
+    ii <- has_objs[P[has_objs, cc]]
+    ii[order(n_lab[ii], rnd[ii])]
+  })
+  ptr <- rep(1L, C)
+  repeat {
     pos_classes <- which(col_has > 0L)
     if (length(pos_classes) == 0L) break
 
     # Prioritize rarest remaining class
     min_c <- pos_classes[which.min(col_has[pos_classes])]
 
-    # Pick image containing min_c with fewest other labels
-    c_imgs <- unassigned_has_objs[Y[unassigned_has_objs, min_c] > 0L]
-    img_lbl_counts <- rowSums(Y[c_imgs, , drop = FALSE] > 0L)
-    best_img <- c_imgs[which.min(img_lbl_counts)]
+    # Next unassigned image containing min_c (fewest labels, random tie-break)
+    lst <- ord_by_class[[min_c]]
+    while (ptr[min_c] <= length(lst) && !unassigned[lst[ptr[min_c]]]) ptr[min_c] <- ptr[min_c] + 1L
+    if (ptr[min_c] > length(lst)) { col_has[min_c] <- 0L; next }
+    best_img <- lst[ptr[min_c]]
 
     # Best split: prioritize splits with 0 instances if class_totals >= K, else relative deficit
     splits_with_zero <- which(alloc_class[, min_c] == 0 & p > 0)
@@ -4689,6 +4668,7 @@ yolo_dataset_det_to_seg <- yolo_dataset_to_segment
 
     allocated_split[best_img] <- best_split
     unassigned[best_img] <- FALSE
+    col_has <- col_has - P[best_img, ]
     alloc_imgs[best_split] <- alloc_imgs[best_split] + 1L
     alloc_class[best_split, ] <- alloc_class[best_split, ] + Y[best_img, ]
   }
@@ -4851,26 +4831,22 @@ yolo_dataset_split <- function(data,
   # Multi-label Iterative Stratification
   splits_list <- list()
   if (isTRUE(stratify) && length(classes) > 0L) {
-    # Build count matrix Y: N x C
-    Y <- matrix(0L, nrow = n_tot, ncol = length(classes))
+    # Build count matrix Y: N x C (objects of each class in each image), with every
+    # label file parsed once in C++
     stems_imgs <- tools::file_path_sans_ext(basename(all_imgs))
     stems_lbls <- tools::file_path_sans_ext(basename(all_lbls))
     match_indices <- match(stems_imgs, stems_lbls)
-
-    for (i in seq_len(n_tot)) {
-      lbl_idx <- match_indices[i]
-      if (!is.na(lbl_idx)) {
-        lns <- readLines(all_lbls[lbl_idx], warn = FALSE)
-        lns <- trimws(lns)[nzchar(trimws(lns))]
-        for (ln in lns) {
-          vals <- suppressWarnings(as.numeric(strsplit(ln, "\\s+")[[1]]))
-          if (length(vals) >= 5L) {
-            cid <- as.integer(vals[1])
-            if (cid + 1L <= length(classes)) {
-              Y[i, cid + 1L] <- Y[i, cid + 1L] + 1L
-            }
-          }
-        }
+    Y <- matrix(0L, nrow = n_tot, ncol = length(classes))
+    if (length(all_lbls)) {
+      obj <- yolo_label_table_cpp(enc2utf8(all_lbls), task = "auto", num_threads = 0L)$objects
+      obj <- obj[obj$class_id >= 0L & obj$class_id < length(classes), , drop = FALSE]
+      img_of_lbl <- match(seq_along(all_lbls), match_indices)   # label file -> image row
+      r <- img_of_lbl[obj$file]
+      ok <- !is.na(r)
+      if (any(ok)) {
+        cnt <- table(factor(r[ok], levels = seq_len(n_tot)),
+                     factor(obj$class_id[ok] + 1L, levels = seq_along(classes)))
+        Y[] <- as.integer(cnt)
       }
     }
 
@@ -4898,22 +4874,24 @@ yolo_dataset_split <- function(data,
     }
   }
 
+  # copy or move each split in one vectorised call (images, then their labels)
+  lbl_by_stem <- stats::setNames(all_lbls, tools::file_path_sans_ext(basename(all_lbls)))
   for (s in split_names) {
     cur_imgs <- splits_list[[s]]
-    for (im_f in cur_imgs) {
-      stem <- sub("\\.[a-zA-Z0-9]+$", "", basename(im_f))
-      dest_im <- file.path(out_dir_norm, "images", s, basename(im_f))
-      dest_lbl <- file.path(out_dir_norm, "labels", s, paste0(stem, ".txt"))
-
-      if (isTRUE(copy)) file.copy(im_f, dest_im, overwrite = TRUE) else file.rename(im_f, dest_im)
-
-      match_lbl <- all_lbls[sub("\\.txt$", "", basename(all_lbls)) == stem]
-      if (length(match_lbl) > 0L && file.exists(match_lbl[1])) {
-        if (isTRUE(copy)) file.copy(match_lbl[1], dest_lbl, overwrite = TRUE) else file.rename(match_lbl[1], dest_lbl)
-      } else {
-        file.create(dest_lbl)
-      }
+    if (!length(cur_imgs)) next
+    stems <- tools::file_path_sans_ext(basename(cur_imgs))
+    dest_im <- file.path(out_dir_norm, "images", s, basename(cur_imgs))
+    dest_lbl <- file.path(out_dir_norm, "labels", s, paste0(stems, ".txt"))
+    src_lbl <- unname(lbl_by_stem[stems])
+    has_lbl <- !is.na(src_lbl) & file.exists(src_lbl)
+    if (isTRUE(copy)) {
+      file.copy(cur_imgs, dest_im, overwrite = TRUE)
+      if (any(has_lbl)) file.copy(src_lbl[has_lbl], dest_lbl[has_lbl], overwrite = TRUE)
+    } else {
+      file.rename(cur_imgs, dest_im)
+      if (any(has_lbl)) file.rename(src_lbl[has_lbl], dest_lbl[has_lbl])
     }
+    if (any(!has_lbl)) file.create(dest_lbl[!has_lbl])   # background images
   }
 
   .yolo_write_yaml(out_dir_norm, classes = classes, task = task)
@@ -4978,7 +4956,7 @@ yolo_dataset_split <- function(data,
 }
 
 # Internal helper: Build instance bank from training images and labels
-.build_instance_bank <- function(dir_path, target_classes = NULL, blend_edge = 3L) {
+.build_instance_bank <- function(dir_path, target_classes = NULL, blend_edge = 3L, bank_size = 200L) {
   img_dir <- file.path(dir_path, "images", "train")
   if (!dir.exists(img_dir)) img_dir <- file.path(dir_path, "train", "images")
   if (!dir.exists(img_dir)) img_dir <- file.path(dir_path, "train")
@@ -5000,16 +4978,36 @@ yolo_dataset_split <- function(data,
     seq_along(classes) - 1L
   }
 
-  for (i in seq_along(fls)) {
-    if (!file.exists(lbl_files[i])) next
+  # Pre-select at most `bank_size` random objects per class before decoding any image:
+  # every label file is read once in C++, and only images holding a selected object are
+  # opened. Without this cap, large datasets (e.g. 10^5 objects) would decode every
+  # training image and keep every object in memory as a double array.
+  has_lbl <- file.exists(lbl_files)
+  sel_by_img <- list()
+  if (any(has_lbl)) {
+    tab <- yolo_label_table_cpp(enc2utf8(lbl_files[has_lbl]), task = "auto", num_threads = 0L)$objects
+    tab$img <- which(has_lbl)[tab$file]
+    tab$line <- stats::ave(tab$file, tab$file, FUN = seq_along)   # object index within its file
+    tab <- tab[tab$class_id %in% target_cids, , drop = FALSE]
+    keep <- unlist(lapply(split(seq_len(nrow(tab)), tab$class_id), function(ii) {
+      if (is.finite(bank_size) && length(ii) > bank_size) ii[sample.int(length(ii), bank_size)] else ii
+    }), use.names = FALSE)
+    tab <- tab[sort(keep), , drop = FALSE]
+    sel_by_img <- split(tab$line, tab$img)
+  }
+
+  for (i_chr in names(sel_by_img)) {
+    i <- as.integer(i_chr)
     lines <- readLines(lbl_files[i], warn = FALSE)
     lines <- trimws(lines)
     lines <- lines[nzchar(lines)]
     if (length(lines) == 0L) next
 
     parsed_lines <- lapply(lines, function(ln) suppressWarnings(as.numeric(strsplit(ln, "\\s+")[[1]])))
-    cids_in_img <- vapply(parsed_lines, function(v) if (length(v) >= 5) as.integer(v[1]) else -1L, integer(1))
-    matching_objs <- which(cids_in_img %in% target_cids)
+    # the C++ reader skips malformed lines; map its object index back to text lines
+    valid_line <- which(vapply(parsed_lines, function(v) length(v) >= 5L && !anyNA(v) && v[1] >= 0 && v[1] == floor(v[1]), logical(1)))
+    matching_objs <- valid_line[sel_by_img[[i_chr]]]
+    matching_objs <- matching_objs[!is.na(matching_objs)]
     if (length(matching_objs) == 0L) next
 
     im <- try(image_import(fls[i]), silent = TRUE)
@@ -5017,8 +5015,13 @@ yolo_dataset_split <- function(data,
 
     W <- dim(im)[1]; H <- dim(im)[2]
     u <- unclass(im)
-    arr <- if (is.raw(u)) as.numeric(u) / 255.0 else as.numeric(u)
-    dim(arr) <- dim(u)
+    u_raw <- is.raw(u)
+    # patches are converted to double only after cropping (not the whole image)
+    crop <- function(x0, x1, y0, y1) {
+      p <- u[x0:x1, y0:y1, , drop = FALSE]
+      if (u_raw) { d <- dim(p); p <- as.numeric(p) / 255.0; dim(p) <- d }
+      p
+    }
 
     for (obj_idx in matching_objs) {
       vals <- parsed_lines[[obj_idx]]
@@ -5028,20 +5031,20 @@ yolo_dataset_split <- function(data,
       is_poly <- (length(vals) > 5L && (length(vals) - 1L) %% 2L == 0L)
 
       if (is_poly) {
-        xs <- vals[c(TRUE, FALSE)][-1]
-        ys <- vals[c(FALSE, TRUE)]
+        # vals = class, x1, y1, x2, y2, ...: x at even positions, y at odd positions > 1
+        xs <- vals[seq.int(2L, length(vals), by = 2L)]
+        ys <- vals[seq.int(3L, length(vals), by = 2L)]
         px_x <- xs * W; px_y <- ys * H
         xmin <- max(1L, floor(min(px_x))); xmax <- min(W, ceiling(max(px_x)))
         ymin <- max(1L, floor(min(px_y))); ymax <- min(H, ceiling(max(px_y)))
         pw <- xmax - xmin + 1L; ph <- ymax - ymin + 1L
         if (pw < 4L || ph < 4L) next
 
-        patch <- arr[xmin:xmax, ymin:ymax, , drop = FALSE]
+        patch <- crop(xmin, xmax, ymin, ymax)
         rel_x <- px_x - xmin + 1L; rel_y <- px_y - ymin + 1L
-        mask_bin <- try(polygon_to_binary(cbind(rel_x, rel_y)), silent = TRUE)
-        if (inherits(mask_bin, "try-error") || length(mask_bin) == 0L) {
-          mask_bin <- matrix(TRUE, pw, ph)
-        }
+        # mask of exactly pw x ph pixels (polygon_to_binary() sizes it by the polygon extent)
+        mask_bin <- polygon_mask_cpp(rel_x, rel_y, pw, ph)
+        if (!any(mask_bin)) mask_bin <- matrix(TRUE, pw, ph)
         alpha <- .feather_mask(mask_bin * 1.0, radius = blend_edge)
         dim(alpha) <- c(pw, ph)
 
@@ -5062,7 +5065,7 @@ yolo_dataset_split <- function(data,
         pw <- xmax - xmin + 1L; ph <- ymax - ymin + 1L
         if (pw < 4L || ph < 4L) next
 
-        patch <- arr[xmin:xmax, ymin:ymax, , drop = FALSE]
+        patch <- crop(xmin, xmax, ymin, ymax)
         mask_rect <- matrix(1.0, pw, ph)
         alpha <- .feather_mask(mask_rect, radius = blend_edge)
         dim(alpha) <- c(pw, ph)
@@ -5117,6 +5120,10 @@ yolo_dataset_split <- function(data,
 #'   to match the surrounding target image background (default: `TRUE`).
 #' @param match_strength Numeric between 0 and 1. Intensity of luminance matching (default: `0.40`).
 #' @param blend_edge Integer. Pixel radius for alpha-feathering instance edges (default: `3L`).
+#' @param bank_size Integer. Maximum number of instances per class sampled at random into the
+#'   object bank (default: `200L`). Only images that contain a sampled instance are decoded, which
+#'   keeps memory and time bounded on datasets with many objects per image. Use `Inf` to
+#'   extract every instance.
 #' @param max_iou Numeric between 0 and 1. Maximum allowable occlusion ratio before removing
 #'   underlying annotations (default: `0.70`).
 #' @param quality Integer (1-100). JPEG compression quality for exported images (default: `90`).
@@ -5157,6 +5164,7 @@ yolo_dataset_copypaste <- function(data,
                                    match_strength = 0.40,
                                    blend_edge = 3L,
                                    max_iou = 0.70,
+                                   bank_size = 200L,
                                    quality = 90L,
                                    clean = FALSE,
                                    seed = 42,
@@ -5283,7 +5291,8 @@ yolo_dataset_copypaste <- function(data,
     cli::cli_alert_info("Extracting instance objects from training annotations...")
   }
 
-  bank <- .build_instance_bank(target_dir, target_classes = classes, blend_edge = blend_edge)
+  bank <- .build_instance_bank(target_dir, target_classes = classes, blend_edge = blend_edge,
+                               bank_size = bank_size)
   bank_counts <- vapply(bank, length, integer(1))
   active_classes <- names(bank)[bank_counts > 0L]
 
@@ -5438,7 +5447,7 @@ yolo_dataset_copypaste <- function(data,
             oy1 <- vals[3] - vals[5] / 2; oy2 <- vals[3] + vals[5] / 2
             oarea <- vals[4] * vals[5]
           } else {
-            oxs <- vals[c(TRUE, FALSE)][-1]; oys <- vals[c(FALSE, TRUE)]
+            oxs <- vals[seq.int(2L, length(vals), by = 2L)]; oys <- vals[seq.int(3L, length(vals), by = 2L)]
             ox1 <- min(oxs); ox2 <- max(oxs); oy1 <- min(oys); oy2 <- max(oys)
             oarea <- (ox2 - ox1) * (oy2 - oy1)
           }
@@ -5700,22 +5709,14 @@ yolo_dataset_balance <- function(data,
   lbl_fls <- list.files(tr_lbl_dir, pattern = "\\.txt$", full.names = TRUE)
   lbl_fls <- lbl_fls[!grepl("(_bal\\d+|_copypaste\\d+)", basename(lbl_fls))]
 
-  # Count objects per class
-  class_counts <- setNames(integer(length(all_classes)), all_classes)
-  for (lf in lbl_fls) {
-    lns <- readLines(lf, warn = FALSE)
-    lns <- trimws(lns)[nzchar(trimws(lns))]
-    for (ln in lns) {
-      vals <- suppressWarnings(as.numeric(strsplit(ln, "\\s+")[[1]]))
-      if (length(vals) >= 5L) {
-        cid <- as.integer(vals[1])
-        if (cid + 1L <= length(all_classes)) {
-          cname <- all_classes[cid + 1L]
-          class_counts[cname] <- class_counts[cname] + 1L
-        }
-      }
-    }
+  # Count objects per class (every label file parsed once in C++)
+  lbl_obj <- if (length(lbl_fls)) {
+    yolo_label_table_cpp(enc2utf8(lbl_fls), task = "auto", num_threads = 0L)$objects
+  } else {
+    data.frame(file = integer(0), class_id = integer(0))
   }
+  lbl_obj <- lbl_obj[lbl_obj$class_id >= 0L & lbl_obj$class_id < length(all_classes), , drop = FALSE]
+  class_counts <- setNames(tabulate(lbl_obj$class_id + 1L, nbins = length(all_classes)), all_classes)
 
   if (is.null(target_count)) {
     pos_counts <- class_counts[class_counts > 0L]
@@ -5769,33 +5770,48 @@ yolo_dataset_balance <- function(data,
       return(.yolo_wrap_dataset(dir_path, task = task, classes = all_classes))
     }
 
-    # Find images that contain only majority classes
-    img_majority_only <- character(0)
-    for (lf in lbl_fls) {
-      lns <- readLines(lf, warn = FALSE)
-      lns <- trimws(lns)[nzchar(trimws(lns))]
-      cids <- vapply(lns, function(x) as.integer(strsplit(x, "\\s+")[[1]][1]), integer(1))
-      cnames <- all_classes[cids + 1L]
-      if (all(cnames %in% majority_classes)) {
-        stem <- tools::file_path_sans_ext(basename(lf))
-        img_candidates <- list.files(tr_img_dir, pattern = paste0("^", stem, "\\."), full.names = TRUE)
-        if (length(img_candidates) > 0L) {
-          img_majority_only <- c(img_majority_only, img_candidates[1])
-        }
+    # Images whose objects all belong to majority classes are candidates for removal.
+    # Background images (no objects) are never candidates. Candidates are visited in
+    # random order (reproducible with `seed`) and an image is removed only if no class
+    # in it would fall below `target_count`, so that counts are measured in objects,
+    # not in images.
+    if (!is.null(seed)) set.seed(seed)
+    n_per <- table(factor(lbl_obj$file, levels = seq_along(lbl_fls)),
+                   factor(lbl_obj$class_id + 1L, levels = seq_along(all_classes)))
+    n_per <- matrix(as.integer(n_per), nrow = length(lbl_fls))
+    has_obj <- rowSums(n_per) > 0L
+    maj_idx <- match(majority_classes, all_classes)
+    only_maj <- has_obj & rowSums(n_per[, -maj_idx, drop = FALSE]) == 0L
+    cand <- which(only_maj)
+    cand <- cand[sample.int(length(cand))]
+
+    img_all <- list.files(tr_img_dir, pattern = "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$",
+                          full.names = TRUE, ignore.case = TRUE)
+    img_by_stem <- stats::setNames(img_all, tools::file_path_sans_ext(basename(img_all)))
+    cur <- as.integer(class_counts)
+    drop_lbl <- integer(0)
+    for (i in cand) {
+      new <- cur - n_per[i, ]
+      if (all(new[maj_idx] >= target_count)) {
+        cur <- new
+        drop_lbl <- c(drop_lbl, i)
+        if (all(cur[maj_idx] <= target_count)) break
       }
     }
 
-    if (length(img_majority_only) > 0L) {
-      n_to_drop <- min(length(img_majority_only), max(class_counts) - target_count)
-      if (n_to_drop > 0L) {
-        dropped <- sample(img_majority_only, size = n_to_drop)
-        dropped_lbls <- file.path(tr_lbl_dir, paste0(tools::file_path_sans_ext(basename(dropped)), ".txt"))
-        unlink(dropped, force = TRUE)
-        unlink(dropped_lbls[file.exists(dropped_lbls)], force = TRUE)
-        if (isTRUE(verbose)) {
-          cli::cli_alert_success("Undersampled {length(dropped)} training image(s) containing exclusively majority classes.")
-        }
+    if (length(drop_lbl) > 0L) {
+      stems <- tools::file_path_sans_ext(basename(lbl_fls[drop_lbl]))
+      dropped <- unname(img_by_stem[stems])
+      unlink(dropped[!is.na(dropped)], force = TRUE)
+      unlink(lbl_fls[drop_lbl], force = TRUE)
+      if (isTRUE(verbose)) {
+        cli::cli_alert_success("Undersampled {length(drop_lbl)} training image(s) containing exclusively majority classes.")
+        cli::cli_bullets(stats::setNames(
+          paste0("{.val ", all_classes[maj_idx], "}: ", class_counts[maj_idx], " -> ", cur[maj_idx], " instances"),
+          rep(" ", length(maj_idx))))
       }
+    } else if (isTRUE(verbose)) {
+      cli::cli_alert_info("No training image could be removed without taking a class below the target count.")
     }
 
     unlink(list.files(dir_path, pattern = "\\.cache$", full.names = TRUE, recursive = TRUE), force = TRUE)
@@ -5815,7 +5831,18 @@ yolo_dataset_balance <- function(data,
 #' @param data A `yolo_dataset` object, `yolo_dataset_cls` object, or directory path.
 #' @param verbose Logical. Display formatted tables in the console. Defaults to `TRUE`.
 #'
-#' @return A `data.frame` containing summary statistics per class.
+#' @details All label files are parsed once in compiled C++ code (in parallel with
+#'   OpenMP), so datasets with hundreds of thousands of objects are summarised in a
+#'   fraction of a second.
+#'
+#' @return A `data.frame` with one row per class: `class`, `objects` (total and per split,
+#'   `objects_train`, `objects_val`, `objects_test`), `images` (images containing the
+#'   class), `pct_objects`, and the mean, median, minimum and maximum bounding-box area as
+#'   a percentage of the image (`mean_box_pct`, `median_box_pct`, `min_box_pct`,
+#'   `max_box_pct`). For segmentation and OBB datasets, `mean_mask_pct` gives the mean
+#'   polygon area. Attributes `imbalance_ratio`, `n_images`, `n_background` and
+#'   `n_bad_lines` summarise the whole dataset. For classification datasets, the number
+#'   of images per class and split.
 #' @export
 #' @examplesIf interactive()
 #' library(pliman)
@@ -5837,49 +5864,104 @@ yolo_dataset_stats <- function(data, verbose = TRUE) {
     return(invisible(df))
   }
 
-  # Detection / Segmentation stats
-  lbl_files <- list.files(file.path(dir_path, "labels"), pattern = "\\.txt$", recursive = TRUE, full.names = TRUE)
-  counts <- setNames(integer(length(classes)), classes)
-  box_areas <- list()
-
-  for (lf in lbl_files) {
-    if (!file.exists(lf)) next
-    lines <- tryCatch(readLines(lf, warn = FALSE), error = function(e) character(0))
-    lines <- lines[nzchar(trimws(lines))]
-    for (ln in lines) {
-      vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1]]))
-      if (length(vals) >= 5L) {
-        cid <- as.integer(vals[1]) + 1L
-        if (cid >= 1L && cid <= length(classes)) {
-          c_name <- classes[cid]
-          counts[c_name] <- counts[c_name] + 1L
-          if (length(vals) == 5L) {
-            box_areas[[c_name]] <- c(box_areas[[c_name]], vals[4] * vals[5])
-          }
-        }
-      }
-    }
+  # Detection / Segmentation / OBB / pose stats: every label file is parsed once in
+  # compiled code (OpenMP), so that datasets with hundreds of thousands of objects
+  # are summarised in well under a second.
+  lt <- .yolo_label_table(dir_path, task = task)
+  obj <- lt$objects
+  if (length(classes) == 0L) {
+    classes <- if (nrow(obj)) paste0("class_", sort(unique(obj$class_id))) else character()
   }
+  k <- length(classes)
+  obj <- obj[obj$class_id >= 0L & obj$class_id < k, , drop = FALSE]
+  ci <- obj$class_id + 1L
+  box_pct <- obj$w * obj$h * 100
+  splits <- intersect(c("train", "val", "test"), unique(lt$files$split))
+  if (!length(splits)) splits <- unique(lt$files$split)
 
-  df_rows <- list()
-  for (cls in classes) {
-    areas <- box_areas[[cls]]
-    df_rows[[cls]] <- data.frame(
-      class = cls,
-      objects = counts[cls],
-      mean_box_pct = if (length(areas) > 0L) round(mean(areas) * 100, 2) else NA_real_,
-      stringsAsFactors = FALSE
-    )
+  res_df <- data.frame(class = classes, objects = tabulate(ci, nbins = k),
+                       stringsAsFactors = FALSE)
+  for (s in splits) {
+    res_df[[paste0("objects_", s)]] <- tabulate(ci[obj$split == s], nbins = k)
   }
-  res_df <- do.call(rbind, df_rows)
+  # images that contain each class (an image counts once per class)
+  first_in_img <- !duplicated(obj$file * (k + 1) + ci)   # integer key, much faster than unique(data.frame)
+  res_df$images <- tabulate(ci[first_in_img], nbins = k)
+  res_df$pct_objects <- if (nrow(obj)) round(100 * res_df$objects / nrow(obj), 2) else NA_real_
+  agg <- function(f) vapply(seq_len(k), function(j) {
+    x <- box_pct[ci == j]
+    if (length(x)) round(f(x), 2) else NA_real_
+  }, numeric(1))
+  # box area as % of the image (bounding box of the polygon for segmentation / OBB)
+  res_df$mean_box_pct   <- agg(mean)
+  res_df$median_box_pct <- agg(stats::median)
+  res_df$min_box_pct    <- agg(min)
+  res_df$max_box_pct    <- agg(max)
+  if (task %in% c("segment", "obb")) {
+    res_df$mean_mask_pct <- vapply(seq_len(k), function(j) {
+      x <- obj$area[ci == j]
+      if (length(x)) round(mean(x) * 100, 2) else NA_real_
+    }, numeric(1))
+  }
   rownames(res_df) <- NULL
+  n_max <- max(res_df$objects)
+  n_min <- min(res_df$objects[res_df$objects > 0L], Inf)
+  attr(res_df, "imbalance_ratio") <- if (is.finite(n_min) && n_min > 0) n_max / n_min else NA_real_
+  attr(res_df, "n_images") <- nrow(lt$files)
+  attr(res_df, "n_background") <- sum(lt$files$n_objects == 0L)
+  attr(res_df, "n_bad_lines") <- sum(lt$files$bad_lines)
 
   if (isTRUE(verbose)) {
     cli::cli_h2("YOLO Object Statistics (pliman)")
+    cli::cli_alert_info(paste0(
+      "{nrow(lt$objects)} object{?s} in {attr(res_df, 'n_images')} label file{?s} ",
+      "({attr(res_df, 'n_background')} background) | task: {.val {task}}"))
+    if (is.finite(attr(res_df, "imbalance_ratio")) && k > 1L) {
+      cli::cli_alert_info("Imbalance ratio (largest / smallest class): {round(attr(res_df, 'imbalance_ratio'), 2)}")
+    }
+    if (attr(res_df, "n_bad_lines") > 0L) {
+      cli::cli_alert_warning("{attr(res_df, 'n_bad_lines')} malformed line{?s} ignored; run {.fn yolo_dataset_audit} to inspect them.")
+    }
     print(res_df, row.names = FALSE)
   }
 
   invisible(res_df)
+}
+
+# Fast table of every object in a YOLO dataset (one row per label line), read in C++.
+# Returns list(objects = data.frame(file, split, class_id, n_values, xc, yc, w, h, area),
+#              files = data.frame(label, split, n_objects, bad_lines)).
+.yolo_label_table <- function(dir_path, task = "auto", lbl_files = NULL, num_threads = 0L) {
+  if (is.null(lbl_files)) {
+    lbl_files <- list.files(file.path(dir_path, "labels"), pattern = "\\.txt$",
+                            recursive = TRUE, full.names = TRUE)
+    # labels of a split-per-folder layout (train/labels, val/labels, ...)
+    if (!length(lbl_files)) {
+      for (s in c("train", "val", "test")) {
+        lbl_files <- c(lbl_files, list.files(file.path(dir_path, s, "labels"), pattern = "\\.txt$",
+                                             full.names = TRUE))
+      }
+    }
+  }
+  task <- if (is.null(task) || !nzchar(task)) "auto" else task
+  # split from the folder names (no normalizePath(): it is slow on Windows, file by file)
+  # only the part of the path inside the dataset is used, so that a parent folder
+  # called e.g. "train_data" or "val" does not decide the split
+  lf_u <- gsub("\\\\", "/", lbl_files)
+  root <- sub("/+$", "", gsub("\\\\", "/", dir_path))
+  inside <- startsWith(tolower(lf_u), paste0(tolower(root), "/"))
+  rel <- ifelse(inside, substring(lf_u, nchar(root) + 2L), basename(lf_u))
+  segs <- strsplit(tolower(dirname(rel)), "/", fixed = TRUE)
+  split <- vapply(segs, function(p) {
+    hit <- p[p %in% c("train", "val", "valid", "test")]
+    if (length(hit)) sub("valid", "val", hit[1], fixed = TRUE) else "all"
+  }, character(1))
+  res <- yolo_label_table_cpp(enc2utf8(lbl_files), task = task, num_threads = as.integer(num_threads))
+  obj <- res$objects
+  obj$split <- split[obj$file]
+  files <- data.frame(label = lbl_files, split = split, n_objects = res$files$n_objects,
+                      bad_lines = res$files$bad_lines, stringsAsFactors = FALSE)
+  list(objects = obj, files = files)
 }
 
 
@@ -5933,6 +6015,15 @@ yolo_dataset_stats <- function(data, verbose = TRUE) {
 #' @param as_job Logical. If `TRUE` and running inside RStudio, runs the dataset tiling
 #'   as an RStudio Background Job in the Jobs tab, keeping the current R session free.
 #'   Defaults to `FALSE`.
+#' @param parallel Logical. If `TRUE`, source images are tiled on parallel workers (mirai
+#'   daemons, one OpenMP thread each) when there are at least 16 of them; the tiles are the
+#'   same as with sequential processing. Defaults to `FALSE`: the sequential path is already
+#'   fast, and parallel workers help mainly on machines with many cores and fast (SSD) disks.
+#'   With `max_bg_ratio`, the limit on background tiles is applied over the whole dataset
+#'   after tiling, by removing a random (reproducible with `seed`) selection of the extra
+#'   background tiles.
+#' @param workers Integer number of parallel workers. If `NULL` (default), 60% of the
+#'   available cores are used.
 #' @param verbose Logical. Whether to print progress and statistics. Defaults to `TRUE`.
 #' @param progress Logical. Whether to show a CLI progress bar. Defaults to `TRUE`.
 #' @param ... Additional arguments.
@@ -5983,7 +6074,9 @@ yolo_dataset_tiling <- function(data = NULL,
                                 as_job = FALSE,
                                 verbose = TRUE,
                                 progress = TRUE,
-                                ...) {
+                                ...,
+                                parallel = FALSE,
+                                workers = NULL) {
   if (is.null(data)) {
     if (!is.null(path)) {
       data <- path
@@ -6323,13 +6416,24 @@ yolo_dataset_tiling <- function(data = NULL,
   total_tiles_expected <- 0L
   img_meta <- vector("list", n_source_imgs)
 
+  # image sizes from the file headers (C++), without decoding the pixels; images whose
+  # header cannot be read are decoded as before
+  hdr_dims <- tryCatch(
+    fast_image_dimensions_cpp(vapply(source_records, function(r) r$img_path, character(1))),
+    error = function(e) matrix(0L, nrow = n_source_imgs, ncol = 2L))
   for (i in seq_len(n_source_imgs)) {
     rec <- source_records[[i]]
     w_cur <- tile_w; h_cur <- tile_h
-    im_temp <- try(image_import(rec$img_path), silent = TRUE)
-    if (!inherits(im_temp, "try-error") && is_image(im_temp)) {
-      w_cur <- as.integer(dim(im_temp)[1])
-      h_cur <- as.integer(dim(im_temp)[2])
+    if (hdr_dims[i, 1] > 0L && hdr_dims[i, 2] > 0L) {
+      w_cur <- as.integer(hdr_dims[i, 1])
+      h_cur <- as.integer(hdr_dims[i, 2])
+    } else {
+      im_temp <- try(image_import(rec$img_path), silent = TRUE)
+      if (!inherits(im_temp, "try-error") && is_image(im_temp)) {
+        w_cur <- as.integer(dim(im_temp)[1])
+        h_cur <- as.integer(dim(im_temp)[2])
+      }
+      rm(im_temp)
     }
 
     xs <- .calc_axis_starts(w_cur, tile_w, if (!is.null(n_tiles)) n_tiles[1] else NULL, overlap)
@@ -6339,25 +6443,18 @@ yolo_dataset_tiling <- function(data = NULL,
   }
 
   show_pb <- isTRUE(verbose) && isTRUE(progress)
-  if (show_pb) {
-    pb <- cli::cli_progress_bar(
-      name = "Tiling dataset",
-      total = total_tiles_expected,
-      format = "{cli::pb_spin} Tiling dataset [{cli::pb_current}/{cli::pb_total}] {cli::pb_bar} {cli::pb_percent} | ETA: {cli::pb_eta}",
-      clear = FALSE
-    )
-  }
 
   total_tiles_created <- 0L
   tiles_with_objs <- 0L
   tiles_empty <- 0L
 
-  for (i in seq_len(n_source_imgs)) {
+  # one source image -> its tiles; returns the counts and the background tiles written
+  tile_one <- function(i) {
+    n_created <- 0L; n_with <- 0L; n_bg <- 0L; bg_files <- character(0)
     rec <- source_records[[i]]
     im <- try(image_import(rec$img_path), silent = TRUE)
     if (inherits(im, "try-error") || !is_image(im)) {
-      if (show_pb) cli::cli_progress_update(id = pb, inc = length(img_meta[[i]]$xs) * length(img_meta[[i]]$ys))
-      next
+      return(list(created = 0L, with = 0L, bg = 0L, bg_files = character(0)))
     }
 
     W <- dim(im)[1]
@@ -6455,6 +6552,10 @@ yolo_dataset_tiling <- function(data = NULL,
 
         #Build local YOLO label lines and optionally mask out discarded border objects
         if (isTRUE(mask_truncated)) {
+          # work on the plain array: `[<-` on an "image" object dispatches to an S3 method
+          # that copies the whole tile at every assignment
+          tile_cls <- class(tile_img)
+          tile_img <- unclass(tile_img)
           t_dims <- dim(tile_img)
           tw_im <- t_dims[1]
           th_im <- t_dims[2]
@@ -6471,32 +6572,32 @@ yolo_dataset_tiling <- function(data = NULL,
 
           # 1. Mask truncated boxes excluded from the tile's labels
           if (nrow(boxes_mat) > 0L) {
-            for (bi in seq_len(nrow(boxes_mat))) {
-              b_x1 <- boxes_mat[bi, 2]; b_y1 <- boxes_mat[bi, 3]
-              b_x2 <- boxes_mat[bi, 4]; b_y2 <- boxes_mat[bi, 5]
-              orig_w <- b_x2 - b_x1; orig_h <- b_y2 - b_y1
-              if (orig_w <= 0 || orig_h <= 0) next
-              ix1 <- max(b_x1, t_x1); ix2 <- min(b_x2, t_x2)
-              iy1 <- max(b_y1, t_y1); iy2 <- min(b_y2, t_y2)
-              iw <- ix2 - ix1; ih <- iy2 - iy1
-              if (iw <= 0 || ih <= 0) next
-              ratio <- (iw * ih) / (orig_w * orig_h)
-              cx <- (b_x1 + b_x2) * 0.5; cy <- (b_y1 + b_y2) * 0.5
-              center_in <- (cx >= t_x1 && cx <= t_x2 && cy >= t_y1 && cy <= t_y2)
-              area_ok <- (ratio >= min_area_ratio)
-              keep_b <- switch(
-                as.character(mode_int),
-                "0" = center_in || area_ok,
-                "1" = center_in,
-                "2" = area_ok,
-                "3" = center_in && area_ok,
-                center_in || area_ok
-              )
-              if (keep_b && iw >= min_box_size && ih >= min_box_size) next
-              px1 <- max(1L, min(tw_im, as.integer(floor(ix1 - t_x1)) + 1L))
-              px2 <- max(1L, min(tw_im, as.integer(ceiling(ix2 - t_x1))))
-              py1 <- max(1L, min(th_im, as.integer(floor(iy1 - t_y1)) + 1L))
-              py2 <- max(1L, min(th_im, as.integer(ceiling(iy2 - t_y1))))
+            # all boxes tested at once; only those to be masked are visited
+            bx1 <- boxes_mat[, 2]; by1 <- boxes_mat[, 3]
+            bx2 <- boxes_mat[, 4]; by2 <- boxes_mat[, 5]
+            ow <- bx2 - bx1; oh <- by2 - by1
+            ix1 <- pmax(bx1, t_x1); ix2 <- pmin(bx2, t_x2)
+            iy1 <- pmax(by1, t_y1); iy2 <- pmin(by2, t_y2)
+            iw <- ix2 - ix1; ih <- iy2 - iy1
+            inter <- ow > 0 & oh > 0 & iw > 0 & ih > 0
+            ratio <- (iw * ih) / (ow * oh)
+            cx <- (bx1 + bx2) * 0.5; cy <- (by1 + by2) * 0.5
+            center_in <- cx >= t_x1 & cx <= t_x2 & cy >= t_y1 & cy <= t_y2
+            area_ok <- ratio >= min_area_ratio
+            keep_b <- switch(
+              as.character(mode_int),
+              "0" = center_in | area_ok,
+              "1" = center_in,
+              "2" = area_ok,
+              "3" = center_in & area_ok,
+              center_in | area_ok
+            )
+            to_mask <- which(inter & !(keep_b & iw >= min_box_size & ih >= min_box_size))
+            for (bi in to_mask) {
+              px1 <- max(1L, min(tw_im, as.integer(floor(ix1[bi] - t_x1)) + 1L))
+              px2 <- max(1L, min(tw_im, as.integer(ceiling(ix2[bi] - t_x1))))
+              py1 <- max(1L, min(th_im, as.integer(floor(iy1[bi] - t_y1)) + 1L))
+              py2 <- max(1L, min(th_im, as.integer(ceiling(iy2[bi] - t_y1))))
               if (px2 >= px1 && py2 >= py1) {
                 if (length(t_dims) >= 3L) {
                   for (ch in seq_len(nch_im)) {
@@ -6574,6 +6675,8 @@ yolo_dataset_tiling <- function(data = NULL,
           }
         }
 
+        if (isTRUE(mask_truncated)) class(tile_img) <- tile_cls
+
         # Build local YOLO label lines
         tile_lines <- character(0)
         if (nrow(res_b) > 0L) {
@@ -6595,18 +6698,12 @@ yolo_dataset_tiling <- function(data = NULL,
         # Filter empty background tiles if requested
         if (!has_objects) {
           if (!isTRUE(include_empty)) {
-            if (show_pb) cli::cli_progress_update(id = pb)
             next
           }
-          if (!is.null(max_bg_ratio) && is.numeric(max_bg_ratio)) {
-            if (tiles_empty >= (max_bg_ratio * max(1L, tiles_with_objs))) {
-              if (show_pb) cli::cli_progress_update(id = pb)
-              next
-            }
-          }
-          tiles_empty <- tiles_empty + 1L
+          # max_bg_ratio is applied over the whole dataset after all images are tiled
+          n_bg <- n_bg + 1L
         } else {
-          tiles_with_objs <- tiles_with_objs + 1L
+          n_with <- n_with + 1L
         }
 
         # Save tile image and label file
@@ -6620,13 +6717,39 @@ yolo_dataset_tiling <- function(data = NULL,
         .write_image_file(tile_img, dest_img, quality = 95)
         writeLines(tile_lines, dest_lbl)
 
-        total_tiles_created <- total_tiles_created + 1L
-        if (show_pb) cli::cli_progress_update(id = pb)
+        n_created <- n_created + 1L
+        if (!has_objects) bg_files <- c(bg_files, dest_img)
       }
     }
+    rm(im)
+    list(created = n_created, with = n_with, bg = n_bg, bg_files = bg_files)
   }
 
-  if (show_pb) cli::cli_progress_done(id = pb)
+  res_t <- .pliman_par_map(
+    seq_len(n_source_imgs), tile_one,
+    workers = if (isTRUE(parallel)) workers else 1L,
+    verbose = show_pb, label = "Tiling dataset",
+    min_n = 16L   # below ~16 images, starting the workers costs more than it saves
+  )
+  total_tiles_created <- sum(vapply(res_t, function(r) as.integer(r$created), integer(1)))
+  tiles_with_objs <- sum(vapply(res_t, function(r) as.integer(r$with), integer(1)))
+  tiles_empty <- sum(vapply(res_t, function(r) as.integer(r$bg), integer(1)))
+
+  # Keep at most max_bg_ratio x (tiles with objects) background tiles over the whole
+  # dataset, removing a random (reproducible) selection of the extra ones
+  if (!is.null(max_bg_ratio) && is.numeric(max_bg_ratio)) {
+    bg_all <- unlist(lapply(res_t, function(r) r$bg_files), use.names = FALSE)
+    allowed <- floor(max_bg_ratio * max(1L, tiles_with_objs))
+    if (length(bg_all) > allowed) {
+      if (!is.null(seed)) set.seed(seed)
+      drop <- bg_all[sample.int(length(bg_all), length(bg_all) - allowed)]
+      drop_lbl <- file.path(out_dir, "labels", basename(dirname(drop)),
+                            paste0(tools::file_path_sans_ext(basename(drop)), ".txt"))
+      unlink(c(drop, drop_lbl), force = TRUE)
+      tiles_empty <- tiles_empty - length(drop)
+      total_tiles_created <- total_tiles_created - length(drop)
+    }
+  }
 
   # Programmatically generate data.yaml
   yaml_lines <- c(paste0("path: ", out_dir))
@@ -7379,7 +7502,24 @@ print.yolo_dataset_backup_delete <- function(x, ...) {
   # 1. Try 'zip' package if available (pure C cross-platform, fast)
   if (requireNamespace("zip", quietly = TRUE)) {
     res <- tryCatch({
-      zip::zip(zipfile = zipfile, files = files_to_zip, recurse = TRUE, mode = "cherry-pick")
+      # Paths are relative to source_dir (the working directory here), kept with
+      # mode = "mirror". Images (JPEG, PNG, WebP) are already compressed: they are stored as they are
+      # (level 0), which is several times faster and gives the same archive size;
+      # labels, YAML and other text files are deflated.
+      all_rel <- unlist(lapply(files_to_zip, function(f) {
+        if (dir.exists(f)) list.files(f, recursive = TRUE, full.names = TRUE, all.files = FALSE) else f
+      }), use.names = FALSE)
+      is_img <- grepl("\\.(jpe?g|png|webp|gif|tiff?|bmp|mp4|avi|zip)$", all_rel, ignore.case = TRUE)
+      if (any(is_img)) {
+        zip::zip(zipfile = zipfile, files = all_rel[is_img], recurse = FALSE,
+                 mode = "mirror", compression_level = 0)
+        if (any(!is_img)) {
+          zip::zip_append(zipfile = zipfile, files = all_rel[!is_img], recurse = FALSE,
+                          mode = "mirror", compression_level = 6)
+        }
+      } else {
+        zip::zip(zipfile = zipfile, files = files_to_zip, recurse = TRUE, mode = "cherry-pick")
+      }
       TRUE
     }, error = function(e) {
       tryCatch({
@@ -7979,6 +8119,12 @@ yolo_unzip <- yolo_dataset_unzip
 #' @param progress Logical. Whether to display a progress bar. Default is \code{TRUE}.
 #' @param as_job Logical. If \code{TRUE} and running inside RStudio, runs the resizing task in an RStudio Background Job. Default is \code{FALSE}.
 #'
+#' @param parallel Logical. If `TRUE`, images are resized on parallel workers (\pkg{mirai}
+#'   daemons, one OpenMP thread each) when there are at least 100 images; the output is
+#'   identical to sequential processing. Defaults to `FALSE`: the sequential path is already
+#'   fast, and parallel workers help mainly on machines with many cores and fast (SSD) disks.
+#' @param workers Integer number of parallel workers. If `NULL` (default), 60% of the
+#'   available cores are used. Daemons that are already running are reused.
 #' @return A \code{yolo_dataset} object pointing to the resized dataset directory.
 #'
 #' @examples
@@ -8012,7 +8158,9 @@ yolo_dataset_resize <- function(data,
                                 copy_yaml = TRUE,
                                 verbose = TRUE,
                                 progress = TRUE,
-                                as_job = FALSE) {
+                                as_job = FALSE,
+                                parallel = FALSE,
+                                workers = NULL) {
 
   mode <- match.arg(mode)
   filter <- match.arg(filter)
@@ -8068,7 +8216,9 @@ yolo_dataset_resize <- function(data,
         copy_yaml = copy_yaml,
         verbose = verbose,
         progress = progress,
-        as_job = FALSE
+        as_job = FALSE,
+        parallel = parallel,
+        workers = workers
       )
 
       job_dir <- file.path(tempdir(), "yolo_jobs")
@@ -8363,39 +8513,26 @@ yolo_dataset_resize <- function(data,
     }
   }
 
-  # Step 4: Resize ONLY the images that actually need it
+  # Step 4: Resize ONLY the images that actually need it. Each image is independent, so
+  # the work runs on parallel workers when there are enough images (`parallel = TRUE`).
   n_to_process <- length(process_indices)
   if (n_to_process > 0L) {
     if (isTRUE(verbose)) {
       cli::cli_alert_info("Resizing {n_to_process} image{?s}...")
     }
-    show_pb <- isTRUE(verbose) && isTRUE(progress)
-    if (show_pb) {
-      pb <- cli::cli_progress_bar(
-        name = "Resizing images & labels",
-        total = n_to_process,
-        format = "{cli::pb_spin} Resizing [{cli::pb_current}/{cli::pb_total}] {cli::pb_bar} {cli::pb_percent} | ETA: {cli::pb_eta}",
-        clear = FALSE
-      )
-    }
 
-    for (i in process_indices) {
-      rec <- records[[i]]
+    # returns c(processed, skipped, labels_modified) for one image
+    resize_one <- function(rec) {
       im <- try(image_import(rec$src_img), silent = TRUE)
-      if (inherits(im, "try-error") || !is_image(im)) {
-        if (show_pb) cli::cli_progress_update(id = pb)
-        next
-      }
+      if (inherits(im, "try-error") || !is_image(im)) return(c(0L, 0L, 0L))
 
       orig_w <- dim(im)[1]
       orig_h <- dim(im)[2]
-
       cur_tw <- if (is_rel) max(1L, round(orig_w * rel_size / 100)) else target_w
       cur_th <- if (is_rel) max(1L, round(orig_h * rel_size / 100)) else target_h
 
       # Second-chance check (in case fast C++ header reader returned 0 for this file)
       if (isTRUE(skip_existing) && orig_w == cur_tw && orig_h == cur_th) {
-        total_skipped <- total_skipped + 1L
         if (!is_inplace) {
           if (normalizePath(rec$src_img, winslash = "/", mustWork = FALSE) !=
               normalizePath(rec$dest_img, winslash = "/", mustWork = FALSE)) {
@@ -8412,22 +8549,15 @@ yolo_dataset_resize <- function(data,
             }
           }
         }
-        if (show_pb) cli::cli_progress_update(id = pb)
-        next
+        return(c(0L, 1L, 0L))
       }
 
-      # Resize image
       resized_im <- .yolo_resize_single_image(
-        im = im,
-        target_w = cur_tw,
-        target_h = cur_th,
-        mode = mode,
-        bg_col = bg_col,
-        pad_mode = pad_mode,
-        filter = filter
+        im = im, target_w = cur_tw, target_h = cur_th, mode = mode,
+        bg_col = bg_col, pad_mode = pad_mode, filter = filter
       )
+      rm(im)
 
-      # Save resized image
       if (is_inplace) {
         tmp_img_file <- file.path(dirname(rec$dest_img), paste0(".tmp_res_", basename(rec$dest_img)))
         image_export(resized_im, name = tmp_img_file, quality = quality)
@@ -8435,27 +8565,18 @@ yolo_dataset_resize <- function(data,
       } else {
         image_export(resized_im, name = rec$dest_img, quality = quality)
       }
-      total_images_processed <- total_images_processed + 1L
 
-      # Transform and save label file if applicable
+      lbl_mod <- 0L
       if (!is.null(rec$dest_lbl)) {
         if (!is.null(rec$src_lbl) && file.exists(rec$src_lbl)) {
           raw_lines <- readLines(rec$src_lbl, warn = FALSE)
           raw_lines <- raw_lines[nzchar(trimws(raw_lines))]
-
-          if (length(raw_lines) > 0L) {
-            new_lines <- .yolo_resize_annotations(
-              raw_lines = raw_lines,
-              orig_w = orig_w,
-              orig_h = orig_h,
-              target_w = cur_tw,
-              target_h = cur_th,
-              mode = mode
-            )
+          new_lines <- if (length(raw_lines) > 0L) {
+            .yolo_resize_annotations(raw_lines = raw_lines, orig_w = orig_w, orig_h = orig_h,
+                                     target_w = cur_tw, target_h = cur_th, mode = mode)
           } else {
-            new_lines <- character(0)
+            character(0)
           }
-
           if (is_inplace) {
             tmp_lbl_file <- file.path(dirname(rec$dest_lbl), paste0(".tmp_res_", basename(rec$dest_lbl)))
             writeLines(new_lines, tmp_lbl_file)
@@ -8463,18 +8584,26 @@ yolo_dataset_resize <- function(data,
           } else {
             writeLines(new_lines, rec$dest_lbl)
           }
-          total_labels_modified <- total_labels_modified + 1L
-
+          lbl_mod <- 1L
         } else if (!is_inplace) {
           # Negative / background sample in detection dataset: create empty label
           file.create(rec$dest_lbl)
         }
       }
-
-      if (show_pb) cli::cli_progress_update(id = pb)
+      c(1L, 0L, lbl_mod)
     }
 
-    if (show_pb) cli::cli_progress_done(id = pb)
+    cnt <- .pliman_par_map(
+      records[process_indices], resize_one,
+      workers = if (isTRUE(parallel)) workers else 1L,
+      verbose = isTRUE(verbose) && isTRUE(progress),
+      label = "Resizing images & labels",
+      min_n = 100L   # below ~100 images, starting the workers costs more than it saves
+    )
+    cnt <- matrix(unlist(cnt), ncol = 3L, byrow = TRUE)
+    total_images_processed <- total_images_processed + sum(cnt[, 1])
+    total_skipped <- total_skipped + sum(cnt[, 2])
+    total_labels_modified <- total_labels_modified + sum(cnt[, 3])
   }
 
   # Invalidate stale label caches so YOLO training always re-reads updated coordinates

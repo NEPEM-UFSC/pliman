@@ -12,12 +12,24 @@ yolo_dataset_stats(data, verbose = TRUE)
 \item{verbose}{Logical. Display formatted tables in the console. Defaults to \code{TRUE}.}
 }
 \value{
-A \code{data.frame} containing summary statistics per class.
+A \code{data.frame} with one row per class: \code{class}, \code{objects} (total and per split,
+\code{objects_train}, \code{objects_val}, \code{objects_test}), \code{images} (images containing the
+class), \code{pct_objects}, and the mean, median, minimum and maximum bounding-box area as
+a percentage of the image (\code{mean_box_pct}, \code{median_box_pct}, \code{min_box_pct},
+\code{max_box_pct}). For segmentation and OBB datasets, \code{mean_mask_pct} gives the mean
+polygon area. Attributes \code{imbalance_ratio}, \code{n_images}, \code{n_background} and
+\code{n_bad_lines} summarise the whole dataset. For classification datasets, the number
+of images per class and split.
 }
 \description{
 \code{yolo_dataset_stats()} computes granular distribution metrics for any YOLO dataset.
 It reports sample frequencies per split, class proportion percentages, imbalance ratios,
 and (for object detection/segmentation) bounding box area distributions.
+}
+\details{
+All label files are parsed once in compiled C++ code (in parallel with
+OpenMP), so datasets with hundreds of thousands of objects are summarised in a
+fraction of a second.
 }
 \examples{
 \dontshow{if (interactive()) withAutoprint(\{ # examplesIf}

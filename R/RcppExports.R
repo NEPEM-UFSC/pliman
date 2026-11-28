@@ -1163,8 +1163,20 @@ fast_coco_eval_cpp <- function(pred_img_id, pred_cls_id, pred_score, pred_x1, pr
     .Call(`_pliman_fast_coco_eval_cpp`, pred_img_id, pred_cls_id, pred_score, pred_x1, pred_y1, pred_x2, pred_y2, gt_img_id, gt_cls_id, gt_x1, gt_y1, gt_x2, gt_y2, num_images, num_classes, iou_thresholds, eval_iou_th)
 }
 
+fast_dhash_cache_clear_cpp <- function() {
+    .Call(`_pliman_fast_dhash_cache_clear_cpp`)
+}
+
 fast_dhash_leakage_cpp <- function(img_files, splits, max_distance = 4L, num_threads = 0L) {
     .Call(`_pliman_fast_dhash_leakage_cpp`, img_files, splits, max_distance, num_threads)
+}
+
+yolo_label_table_cpp <- function(files, task = "auto", num_threads = 0L) {
+    .Call(`_pliman_yolo_label_table_cpp`, files, task, num_threads)
+}
+
+polygon_mask_cpp <- function(x, y, w, h) {
+    .Call(`_pliman_polygon_mask_cpp`, x, y, w, h)
 }
 
 #' @keywords internal

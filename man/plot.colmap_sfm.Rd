@@ -4,7 +4,7 @@
 \alias{plot.colmap_sfm}
 \title{Plot 3D Interactive Viewer for COLMAP SfM Reconstruction}
 \usage{
-\method{plot}{colmap_sfm}(x, ...)
+plot.colmap_sfm(x, ...)
 }
 \arguments{
 \item{x}{An object of class \code{colmap_sfm}.}

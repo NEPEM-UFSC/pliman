@@ -28,7 +28,9 @@ yolo_dataset_tiling(
   as_job = FALSE,
   verbose = TRUE,
   progress = TRUE,
-  ...
+  ...,
+  parallel = FALSE,
+  workers = NULL
 )
 }
 \arguments{
@@ -85,6 +87,17 @@ Defaults to \code{FALSE}.}
 \item{progress}{Logical. Whether to show a CLI progress bar. Defaults to \code{TRUE}.}
 
 \item{...}{Additional arguments.}
+
+\item{parallel}{Logical. If \code{TRUE}, source images are tiled on parallel workers (mirai
+daemons, one OpenMP thread each) when there are at least 16 of them; the tiles are the
+same as with sequential processing. Defaults to \code{FALSE}: the sequential path is already
+fast, and parallel workers help mainly on machines with many cores and fast (SSD) disks.
+With \code{max_bg_ratio}, the limit on background tiles is applied over the whole dataset
+after tiling, by removing a random (reproducible with \code{seed}) selection of the extra
+background tiles.}
+
+\item{workers}{Integer number of parallel workers. If \code{NULL} (default), 60\% of the
+available cores are used.}
 }
 \value{
 A \code{yolo_dataset_tiled} object (inheriting from \code{yolo_dataset}) pointing to the generated dataset directory (or the RStudio Job ID invisibly when \code{as_job = TRUE}).

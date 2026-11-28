@@ -2006,6 +2006,36 @@ static inline uint64_t compute_single_dhash(const std::string& path) {
   return hash;
 }
 
+// In-process cache of perceptual hashes, keyed by path, file size and modification
+// time, so that yolo_dataset_audit(), yolo_dataset_dedup() and yolo_dataset_report()
+// run one after the other decode each image only once. A changed file gets a new key.
+#include <unordered_map>
+#include <mutex>
+#include <sys/stat.h>
+
+static std::unordered_map<std::string, uint64_t> g_dhash_cache;
+static std::mutex g_dhash_mutex;
+
+static std::string dhash_cache_key(const std::string& path) {
+#ifdef _WIN32
+  struct _stat64 st;
+  if (_stat64(path.c_str(), &st) != 0) return std::string();
+#else
+  struct stat st;
+  if (stat(path.c_str(), &st) != 0) return std::string();
+#endif
+  return path + '\x1f' + std::to_string((long long)st.st_size) + '\x1f' +
+         std::to_string((long long)st.st_mtime);
+}
+
+// [[Rcpp::export]]
+int fast_dhash_cache_clear_cpp() {
+  std::lock_guard<std::mutex> lk(g_dhash_mutex);
+  int n = (int)g_dhash_cache.size();
+  g_dhash_cache.clear();
+  return n;
+}
+
 // [[Rcpp::export]]
 List fast_dhash_leakage_cpp(CharacterVector img_files,
                             CharacterVector splits,
@@ -2014,25 +2044,44 @@ List fast_dhash_leakage_cpp(CharacterVector img_files,
   int n = img_files.size();
   std::vector<std::string> paths(n);
   std::vector<std::string> s_splits(n);
+  // split codes: 0 = train, 1 = val / test (evaluation), 2 = other
+  std::vector<int> code(n, 2);
   for (int i = 0; i < n; i++) {
     paths[i] = Rcpp::as<std::string>(img_files[i]);
     s_splits[i] = (splits.size() == n) ? Rcpp::as<std::string>(splits[i]) : "train";
+    if (s_splits[i] == "train") code[i] = 0;
+    else if (s_splits[i] == "val" || s_splits[i] == "test") code[i] = 1;
   }
-
-  std::vector<uint64_t> hashes(n, 0ULL);
 
   int nthreads = 1;
 #ifdef _OPENMP
-  if (num_threads <= 0) {
-    nthreads = omp_get_max_threads();
-  } else {
-    nthreads = num_threads;
-  }
+  nthreads = (num_threads <= 0) ? omp_get_max_threads() : num_threads;
 #endif
 
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 16)
+  // 1. hashes: from the cache when the file is unchanged, otherwise decoded (parallel)
+  std::vector<uint64_t> hashes(n, 0ULL);
+  std::vector<std::string> keys(n);
+  std::vector<char> cached(n, 0);
+  {
+    std::lock_guard<std::mutex> lk(g_dhash_mutex);
+    for (int i = 0; i < n; i++) {
+      keys[i] = dhash_cache_key(paths[i]);
+      if (keys[i].empty()) continue;
+      auto it = g_dhash_cache.find(keys[i]);
+      if (it != g_dhash_cache.end()) { hashes[i] = it->second; cached[i] = 1; }
+    }
+  }
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 8)
+#endif
   for (int i = 0; i < n; i++) {
-    hashes[i] = compute_single_dhash(paths[i]);
+    if (!cached[i]) hashes[i] = compute_single_dhash(paths[i]);
+  }
+  {
+    std::lock_guard<std::mutex> lk(g_dhash_mutex);
+    for (int i = 0; i < n; i++) {
+      if (!cached[i] && !keys[i].empty() && hashes[i] != 0ULL) g_dhash_cache[keys[i]] = hashes[i];
+    }
   }
 
   CharacterVector hex_hashes(n);
@@ -2042,84 +2091,98 @@ List fast_dhash_leakage_cpp(CharacterVector img_files,
     hex_hashes[i] = hex_buf;
   }
 
-  std::vector<int> train_idx;
-  std::vector<int> eval_idx;
-  for (int i = 0; i < n; i++) {
-    if (hashes[i] == 0ULL) continue;
-    if (s_splits[i] == "train") {
-      train_idx.push_back(i);
-    } else if (s_splits[i] == "val" || s_splits[i] == "test") {
-      eval_idx.push_back(i);
-    }
-  }
+  // 2. all pairs (i < j) compared once, in parallel. A pair train x val/test is a leak;
+  //    any other pair is a duplicate. No upper limit on the number of images.
+  struct Pair { int i, j, d; };
+  std::vector<std::vector<Pair>> t_leak(nthreads), t_dup(nthreads);
+  std::vector<int> valid;
+  valid.reserve(n);
+  for (int i = 0; i < n; i++) if (hashes[i] != 0ULL) valid.push_back(i);
+  const int nv = (int)valid.size();
 
-  std::vector<std::string> leak_tr;
-  std::vector<std::string> leak_ev;
-  std::vector<std::string> leak_sp;
-  std::vector<int> leak_dist;
-  std::vector<double> leak_sim;
-
-  for (size_t i = 0; i < train_idx.size(); i++) {
-    int t_i = train_idx[i];
-    uint64_t h_tr = hashes[t_i];
-    for (size_t j = 0; j < eval_idx.size(); j++) {
-      int e_j = eval_idx[j];
-      uint64_t h_ev = hashes[e_j];
-      int dist = (int)std::bitset<64>(h_tr ^ h_ev).count();
-      if (dist <= max_distance) {
-        leak_tr.push_back(paths[t_i]);
-        leak_ev.push_back(paths[e_j]);
-        leak_sp.push_back(s_splits[e_j]);
-        leak_dist.push_back(dist);
-        leak_sim.push_back(std::round((1.0 - (double)dist / 64.0) * 1000.0) / 10.0);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nthreads)
+#endif
+  {
+    int tid = 0;
+#ifdef _OPENMP
+    tid = omp_get_thread_num();
+#endif
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 64)
+#endif
+    for (int a = 0; a < nv; a++) {
+      const int i = valid[a];
+      const uint64_t hi = hashes[i];
+      for (int b = a + 1; b < nv; b++) {
+        const int j = valid[b];
+        const int d = (int)std::bitset<64>(hi ^ hashes[j]).count();
+        if (d > max_distance) continue;
+        const bool leak = (code[i] == 0 && code[j] == 1) || (code[i] == 1 && code[j] == 0);
+        if (leak) {
+          // report as (train image, evaluation image)
+          if (code[i] == 0) t_leak[tid].push_back({i, j, d});
+          else t_leak[tid].push_back({j, i, d});
+        } else {
+          t_dup[tid].push_back({i, j, d});
+        }
       }
     }
   }
 
-  std::vector<std::string> dup_f1;
-  std::vector<std::string> dup_f2;
-  std::vector<std::string> dup_sp1;
-  std::vector<std::string> dup_sp2;
-  std::vector<int> dup_dist;
-  std::vector<double> dup_sim;
+  auto merge = [](std::vector<std::vector<Pair>>& v) {
+    std::vector<Pair> out;
+    size_t tot = 0;
+    for (auto& x : v) tot += x.size();
+    out.reserve(tot);
+    for (auto& x : v) out.insert(out.end(), x.begin(), x.end());
+    std::sort(out.begin(), out.end(), [](const Pair& a, const Pair& b) {
+      return a.i != b.i ? a.i < b.i : a.j < b.j;
+    });
+    return out;
+  };
+  std::vector<Pair> leaks = merge(t_leak), dups = merge(t_dup);
+  auto sim = [](int d) { return std::round((1.0 - (double)d / 64.0) * 1000.0) / 10.0; };
 
-  int max_check = std::min(n, 15000);
-  for (int i = 0; i < max_check; i++) {
-    if (hashes[i] == 0ULL) continue;
-    for (int j = i + 1; j < max_check; j++) {
-      if (hashes[j] == 0ULL) continue;
-      bool is_leak = (s_splits[i] == "train" && (s_splits[j] == "val" || s_splits[j] == "test")) ||
-                     (s_splits[j] == "train" && (s_splits[i] == "val" || s_splits[i] == "test"));
-      if (is_leak) continue;
-
-      int dist = (int)std::bitset<64>(hashes[i] ^ hashes[j]).count();
-      if (dist <= max_distance) {
-        dup_f1.push_back(paths[i]);
-        dup_f2.push_back(paths[j]);
-        dup_sp1.push_back(s_splits[i]);
-        dup_sp2.push_back(s_splits[j]);
-        dup_dist.push_back(dist);
-        dup_sim.push_back(std::round((1.0 - (double)dist / 64.0) * 1000.0) / 10.0);
-      }
-    }
+  const int nl = (int)leaks.size(), nd = (int)dups.size();
+  CharacterVector leak_tr(nl), leak_ev(nl), leak_sp(nl);
+  IntegerVector leak_dist(nl);
+  NumericVector leak_sim(nl);
+  for (int k = 0; k < nl; k++) {
+    leak_tr[k] = paths[leaks[k].i];
+    leak_ev[k] = paths[leaks[k].j];
+    leak_sp[k] = s_splits[leaks[k].j];
+    leak_dist[k] = leaks[k].d;
+    leak_sim[k] = sim(leaks[k].d);
+  }
+  CharacterVector dup_f1(nd), dup_f2(nd), dup_sp1(nd), dup_sp2(nd);
+  IntegerVector dup_dist(nd);
+  NumericVector dup_sim(nd);
+  for (int k = 0; k < nd; k++) {
+    dup_f1[k] = paths[dups[k].i];
+    dup_f2[k] = paths[dups[k].j];
+    dup_sp1[k] = s_splits[dups[k].i];
+    dup_sp2[k] = s_splits[dups[k].j];
+    dup_dist[k] = dups[k].d;
+    dup_sim[k] = sim(dups[k].d);
   }
 
   DataFrame leaks_df = DataFrame::create(
-    Named("img_train") = wrap(leak_tr),
-    Named("img_eval") = wrap(leak_ev),
-    Named("split_eval") = wrap(leak_sp),
-    Named("hamming_dist") = wrap(leak_dist),
-    Named("similarity_pct") = wrap(leak_sim),
+    Named("img_train") = leak_tr,
+    Named("img_eval") = leak_ev,
+    Named("split_eval") = leak_sp,
+    Named("hamming_dist") = leak_dist,
+    Named("similarity_pct") = leak_sim,
     Named("stringsAsFactors") = false
   );
 
   DataFrame dups_df = DataFrame::create(
-    Named("img_1") = wrap(dup_f1),
-    Named("img_2") = wrap(dup_f2),
-    Named("split_1") = wrap(dup_sp1),
-    Named("split_2") = wrap(dup_sp2),
-    Named("hamming_dist") = wrap(dup_dist),
-    Named("similarity_pct") = wrap(dup_sim),
+    Named("img_1") = dup_f1,
+    Named("img_2") = dup_f2,
+    Named("split_1") = dup_sp1,
+    Named("split_2") = dup_sp2,
+    Named("hamming_dist") = dup_dist,
+    Named("similarity_pct") = dup_sim,
     Named("stringsAsFactors") = false
   );
 
@@ -2127,8 +2190,8 @@ List fast_dhash_leakage_cpp(CharacterVector img_files,
     Named("hashes") = hex_hashes,
     Named("leaks") = leaks_df,
     Named("duplicates") = dups_df,
-    Named("leak_count") = (int)leak_tr.size(),
-    Named("duplicate_count") = (int)dup_f1.size()
+    Named("leak_count") = nl,
+    Named("duplicate_count") = nd
   );
 }
 

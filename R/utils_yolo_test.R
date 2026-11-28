@@ -226,110 +226,51 @@ yolo_model_test <- function(model,
   gt_list <- vector("list", length(img_files))
   names(gt_list) <- basename(img_files)
 
+  # Label file of each image: <lbl_dir>/<stem>.txt, else <stem>.txt next to the image
+  stems_gt <- tools::file_path_sans_ext(basename(img_files))
+  lbl_files_gt <- if (!is.null(lbl_dir)) file.path(lbl_dir, paste0(stems_gt, ".txt")) else rep(NA_character_, length(img_files))
+  miss <- is.na(lbl_files_gt) | !file.exists(lbl_files_gt)
+  alt_lbl <- file.path(dirname(img_files), paste0(stems_gt, ".txt"))
+  lbl_files_gt[miss] <- ifelse(file.exists(alt_lbl[miss]), alt_lbl[miss], NA_character_)
+
+  # Image sizes from the file headers (no pixel loading); 640 x 640 when unknown
+  im_w_all <- rep(640, length(img_files)); im_h_all <- rep(640, length(img_files))
+  if (!is.null(all_dims)) {
+    okd <- all_dims[, 1] > 0 & all_dims[, 2] > 0
+    im_w_all[okd] <- as.numeric(all_dims[okd, 1]); im_h_all[okd] <- as.numeric(all_dims[okd, 2])
+  }
+
+  # All label files parsed once in C++: boxes as (xc, yc, w, h); polygons and OBB as
+  # the extent of their vertices; pose lines as their box
+  has_lbl <- which(!is.na(lbl_files_gt))
+  gt_obj <- if (length(has_lbl)) {
+    yolo_label_table_cpp(enc2utf8(lbl_files_gt[has_lbl]), task = "auto", num_threads = 0L)$objects
+  } else {
+    data.frame(file = integer(0), class_id = integer(0), xc = numeric(0), yc = numeric(0),
+               w = numeric(0), h = numeric(0))
+  }
+  img_i <- has_lbl[gt_obj$file]
+  W_i <- im_w_all[img_i]; H_i <- im_h_all[img_i]
+  cid_all <- gt_obj$class_id
+  gt_all <- data.frame(
+    class_id = cid_all,
+    class = ifelse(cid_all >= 0 & cid_all < length(class_names),
+                   class_names[pmin(pmax(cid_all + 1L, 1L), max(1L, length(class_names)))],
+                   paste0("class_", cid_all)),
+    xmin = pmax(0, (gt_obj$xc - gt_obj$w / 2) * W_i),
+    ymin = pmax(0, (gt_obj$yc - gt_obj$h / 2) * H_i),
+    xmax = pmin(W_i, (gt_obj$xc + gt_obj$w / 2) * W_i),
+    ymax = pmin(H_i, (gt_obj$yc + gt_obj$h / 2) * H_i),
+    stringsAsFactors = FALSE
+  )
+  empty_gt <- gt_all[0, , drop = FALSE]
+  by_img <- split(seq_len(nrow(gt_all)), factor(img_i, levels = seq_along(img_files)))
   for (i in seq_along(img_files)) {
-    im_path <- img_files[i]
-    stem <- tools::file_path_sans_ext(basename(im_path))
-
-    lbl_file <- if (!is.null(lbl_dir)) file.path(lbl_dir, paste0(stem, ".txt")) else NULL
-    if (is.null(lbl_file) || !file.exists(lbl_file)) {
-      # Fallback check in same directory as image or alternate label path
-      alt_lbl <- file.path(dirname(im_path), paste0(stem, ".txt"))
-      lbl_file <- if (file.exists(alt_lbl)) alt_lbl else NULL
-    }
-
-    if (is.null(lbl_file) || !file.exists(lbl_file)) {
-      # Negative background sample (0 objects)
-      gt_list[[i]] <- data.frame(
-        class_id = integer(0),
-        class = character(0),
-        xmin = numeric(0),
-        ymin = numeric(0),
-        xmax = numeric(0),
-        ymax = numeric(0),
-        stringsAsFactors = FALSE
-      )
-      next
-    }
-
-    lines <- tryCatch(readLines(lbl_file, warn = FALSE), error = function(e) character(0))
-    lines <- lines[nzchar(trimws(lines))]
-
-    if (length(lines) == 0L) {
-      gt_list[[i]] <- data.frame(
-        class_id = integer(0),
-        class = character(0),
-        xmin = numeric(0),
-        ymin = numeric(0),
-        xmax = numeric(0),
-        ymax = numeric(0),
-        stringsAsFactors = FALSE
-      )
-      next
-    }
-
-    # Read image dimension via fast C++ header parser (zero pixel loading)
-    if (!is.null(all_dims) && all_dims[i, 1] > 0 && all_dims[i, 2] > 0) {
-      im_w <- as.numeric(all_dims[i, 1])
-      im_h <- as.numeric(all_dims[i, 2])
+    ii <- by_img[[i]]
+    gt_list[[i]] <- if (length(ii)) {
+      g <- gt_all[ii, , drop = FALSE]; rownames(g) <- NULL; g
     } else {
-      im_w <- 640
-      im_h <- 640
-    }
-
-    parsed_rows <- vector("list", length(lines))
-    valid_k <- 0L
-
-    for (ln in lines) {
-      parts <- as.numeric(strsplit(trimws(ln), "\\s+")[[1]])
-      if (length(parts) < 5L || any(is.na(parts))) next
-
-      cid <- as.integer(parts[1])
-      cname <- if (cid >= 0 && cid < length(class_names)) class_names[cid + 1L] else paste0("class_", cid)
-
-      if (length(parts) == 5L) {
-        # Standard Bounding Box: xc, yc, w, h (normalized 0-1)
-        xc <- parts[2] * im_w
-        yc <- parts[3] * im_h
-        bw <- parts[4] * im_w
-        bh <- parts[5] * im_h
-        xmin <- max(0, xc - bw / 2)
-        ymin <- max(0, yc - bh / 2)
-        xmax <- min(im_w, xc + bw / 2)
-        ymax <- min(im_h, yc + bh / 2)
-      } else {
-        # Polygon Segmentation Mask: x1, y1, x2, y2, ...
-        coords <- parts[-1]
-        xs <- coords[seq(1, length(coords), 2)] * im_w
-        ys <- coords[seq(2, length(coords), 2)] * im_h
-        xmin <- max(0, min(xs))
-        ymin <- max(0, min(ys))
-        xmax <- min(im_w, max(xs))
-        ymax <- min(im_h, max(ys))
-      }
-
-      valid_k <- valid_k + 1L
-      parsed_rows[[valid_k]] <- list(
-        class_id = cid,
-        class = cname,
-        xmin = xmin,
-        ymin = ymin,
-        xmax = xmax,
-        ymax = ymax
-      )
-    }
-
-    if (valid_k > 0L) {
-      gt_list[[i]] <- do.call(rbind.data.frame, c(parsed_rows[seq_len(valid_k)], list(stringsAsFactors = FALSE)))
-    } else {
-      gt_list[[i]] <- data.frame(
-        class_id = integer(0),
-        class = character(0),
-        xmin = numeric(0),
-        ymin = numeric(0),
-        xmax = numeric(0),
-        ymax = numeric(0),
-        stringsAsFactors = FALSE
-      )
+      empty_gt
     }
   }
 

@@ -332,6 +332,24 @@ yolo_report <- yolo_dataset_report
   unique(tags)
 }
 
+# Vectorised version of .yolo_extract_aug_tags(): logical matrix (stems x tags), with one
+# grepl() per tag over all stems instead of 12 grepl() calls per stem.
+.yolo_aug_tag_matrix <- function(stems) {
+  s <- tolower(ifelse(is.na(stems), "", stems))
+  pats <- c(
+    blur = "(^|_)blur($|_|[0-9])", noise = "(^|_)noise($|_|[0-9])",
+    rot = "(^|_)rot(_|-)?[0-9]+", persp = "(^|_)persp($|_)",
+    fliph = "(^|_)fliph($|_)", flipv = "(^|_)flipv($|_)",
+    bright = "(^|_)bright($|_)", contrast = "(^|_)contrast($|_)",
+    cutout = "(^|_)cutout($|_)", mosaic = "(^|_)mosaic($|_)"
+  )
+  m <- vapply(pats, function(p) grepl(p, s), logical(length(s)))
+  if (!is.matrix(m)) m <- matrix(m, nrow = length(s), dimnames = list(NULL, names(pats)))
+  cbind(m,
+        synth_bg = grepl("(^|_)synth(_bg)?($|_)", s) | grepl("synthetic", s, fixed = TRUE),
+        tile = grepl("_tile_", s, fixed = TRUE))
+}
+
 
 # ==============================================================================
 # INTERNAL HELPER: SAMPLE CANDIDATE IMAGES PER PROVENANCE CATEGORY & SPLIT
@@ -435,14 +453,11 @@ yolo_report <- yolo_dataset_report
 
   # 4. Guarantee representative sampling across ALL augmentation transformation types
   aug_types <- names(.yolo_aug_defs)
+  # tags of every image computed once (vectorised), not once per augmentation type
+  all_st <- vapply(all_recs, function(r) r$stem %||% tools::file_path_sans_ext(basename(r$img)), character(1))
+  tag_mat <- .yolo_aug_tag_matrix(all_st)
   for (at in aug_types) {
-    matching_recs <- list()
-    for (r in all_recs) {
-      st <- r$stem %||% tools::file_path_sans_ext(basename(r$img))
-      if (at %in% .yolo_extract_aug_tags(st)) {
-        matching_recs[[length(matching_recs) + 1L]] <- r
-      }
-    }
+    matching_recs <- if (at %in% colnames(tag_mat)) all_recs[tag_mat[, at]] else list()
     if (length(matching_recs) > 0L) {
       target_n <- min(5L, length(matching_recs))
       sampled_for_type <- 0L
@@ -475,8 +490,9 @@ yolo_report <- yolo_dataset_report
   }
 
   d <- dim(im)
-  h_orig <- d[1]
-  w_orig <- d[2]
+  # pliman / EBImage convention: dim[1] = width (x), dim[2] = height (y)
+  w_orig <- d[1]
+  h_orig <- d[2]
 
   # Compute sharpness/blur score if not provided
   b_score <- if (!is.null(blur_score)) blur_score else image_blur_cpp(im, max_size = max_thumbnail_size)
@@ -514,74 +530,57 @@ yolo_report <- yolo_dataset_report
 
   if (!is_bg && !is.null(record$lbl) && file.exists(record$lbl)) {
     lines <- tryCatch(readLines(record$lbl, warn = FALSE), error = function(e) character(0))
-    lines <- lines[nzchar(trimws(lines))]
+    lines <- trimws(lines)
+    lines <- lines[nzchar(lines)]
 
-    for (ln_idx in seq_along(lines)) {
-      parts <- suppressWarnings(as.numeric(strsplit(trimws(lines[ln_idx]), "\\s+")[[1]]))
-      if (length(parts) < 5L) next
-
-      cid <- as.integer(parts[1])
-      cname <- if (cid >= 0L && (cid + 1L) <= length(classes)) classes[cid + 1L] else paste0("class_", cid)
+    # Vectorised over all objects of the image: parse once, then build the object
+    # table and the SVG elements with vectorised sprintf() (no growing vectors).
+    parts_l <- lapply(strsplit(lines, "[[:space:]]+"), function(p) suppressWarnings(as.numeric(p)))
+    parts_l <- parts_l[lengths(parts_l) >= 5L & !vapply(parts_l, function(p) anyNA(p), logical(1))]
+    if (length(parts_l)) {
+      cid <- vapply(parts_l, function(p) as.integer(p[1]), integer(1))
+      cname <- ifelse(cid >= 0L & (cid + 1L) <= length(classes), classes[pmax(1L, pmin(length(classes), cid + 1L))],
+                      paste0("class_", cid))
+      if (!length(classes)) cname <- paste0("class_", cid)
       color <- palette[(cid %% length(palette)) + 1L]
+      is_box <- lengths(parts_l) == 5L
+      lbl_w <- pmax(4.0, nchar(cname) * 1.5 + 1.2)
 
-      if (length(parts) == 5L) {
-        xc <- parts[2] * 100
-        yc <- parts[3] * 100
-        bw <- parts[4] * 100
-        bh <- parts[5] * 100
-        xmin <- max(0, xc - bw / 2)
-        ymin <- max(0, yc - bh / 2)
-
-        objects_list[[length(objects_list) + 1L]] <- list(
-          type = "BBox",
-          class = cname,
-          color = color,
-          area_pct = round(parts[4] * parts[5] * 100, 2),
-          coords = sprintf("xc=%.2f, yc=%.2f, w=%.2f, h=%.2f", parts[2], parts[3], parts[4], parts[5])
-        )
-
-        svg_elements <- c(svg_elements, sprintf(
+      xmin <- ymin <- bw <- bh <- area <- numeric(length(parts_l))
+      coords_txt <- character(length(parts_l))
+      geo <- character(length(parts_l))
+      if (any(is_box)) {
+        b <- do.call(rbind, parts_l[is_box])
+        xc <- b[, 2] * 100; yc <- b[, 3] * 100; w <- b[, 4] * 100; h <- b[, 5] * 100
+        xmin[is_box] <- pmax(0, xc - w / 2); ymin[is_box] <- pmax(0, yc - h / 2)
+        bw[is_box] <- w; bh[is_box] <- h
+        area[is_box] <- round(b[, 4] * b[, 5] * 100, 2)
+        coords_txt[is_box] <- sprintf("xc=%.2f, yc=%.2f, w=%.2f, h=%.2f", b[, 2], b[, 3], b[, 4], b[, 5])
+        geo[is_box] <- sprintf(
           '<rect class="yolo-geo yolo-bbox" x="%.2f" y="%.2f" width="%.2f" height="%.2f" stroke="%s" stroke-width="%.2f" fill="%s" fill-opacity="0.18" rx="0.5" data-class="%s" vector-effect="non-scaling-stroke" />',
-          xmin, ymin, bw, bh, color, lwd, color, cname
-        ))
-
-        lbl_w <- max(4.0, nchar(cname) * 1.5 + 1.2)
-        lbl_y <- max(0.5, ymin - 3.2)
-        svg_elements <- c(svg_elements, sprintf(
-          '<g class="yolo-label" transform="translate(%.2f, %.2f)"><rect x="0" y="0" width="%.2f" height="3.2" rx="0.6" fill="%s" /><text x="0.8" y="2.3" font-size="2.1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-weight="700" fill="#ffffff">%s</text></g>',
-          xmin, lbl_y, lbl_w, color, cname
-        ))
-      } else {
-        coords <- parts[-1]
+          xmin[is_box], ymin[is_box], w, h, color[is_box], lwd, color[is_box], cname[is_box])
+      }
+      for (j in which(!is_box)) {
+        coords <- parts_l[[j]][-1]
         xs <- coords[seq(1, length(coords), 2)] * 100
         ys <- coords[seq(2, length(coords), 2)] * 100
-        pts_str <- paste(sprintf("%.2f,%.2f", xs, ys), collapse = " ")
-
-        bw <- max(xs) - min(xs)
-        bh <- max(ys) - min(ys)
-        xmin <- min(xs)
-        ymin <- min(ys)
-
-        objects_list[[length(objects_list) + 1L]] <- list(
-          type = "Polygon",
-          class = cname,
-          color = color,
-          area_pct = round((bw * bh) / 100, 2),
-          coords = sprintf("%d vertices", length(xs))
-        )
-
-        svg_elements <- c(svg_elements, sprintf(
+        xmin[j] <- min(xs); ymin[j] <- min(ys)
+        bw[j] <- max(xs) - xmin[j]; bh[j] <- max(ys) - ymin[j]
+        area[j] <- round((bw[j] * bh[j]) / 100, 2)
+        coords_txt[j] <- sprintf("%d vertices", length(xs))
+        geo[j] <- sprintf(
           '<polygon class="yolo-geo yolo-poly" points="%s" stroke="%s" stroke-width="%.2f" fill="%s" fill-opacity="0.22" data-class="%s" vector-effect="non-scaling-stroke" />',
-          pts_str, color, lwd, color, cname
-        ))
-
-        lbl_w <- max(4.0, nchar(cname) * 1.5 + 1.2)
-        lbl_y <- max(0.5, ymin - 3.2)
-        svg_elements <- c(svg_elements, sprintf(
-          '<g class="yolo-label" transform="translate(%.2f, %.2f)"><rect x="0" y="0" width="%.2f" height="3.2" rx="0.6" fill="%s" /><text x="0.8" y="2.3" font-size="2.1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-weight="700" fill="#ffffff">%s</text></g>',
-          xmin, lbl_y, lbl_w, color, cname
-        ))
+          paste(sprintf("%.2f,%.2f", xs, ys), collapse = " "), color[j], lwd, color[j], cname[j])
       }
+      lbl_y <- pmax(0.5, ymin - 3.2)
+      lab <- sprintf(
+        '<g class="yolo-label" transform="translate(%.2f, %.2f)"><rect x="0" y="0" width="%.2f" height="3.2" rx="0.6" fill="%s" /><text x="0.8" y="2.3" font-size="2.1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-weight="700" fill="#ffffff">%s</text></g>',
+        xmin, lbl_y, lbl_w, color, cname)
+      svg_elements <- as.vector(rbind(geo, lab))   # geometry, then its label, per object
+      # a data frame serialises to the same JSON array of objects, much faster
+      objects_list <- data.frame(type = ifelse(is_box, "BBox", "Polygon"), class = cname,
+                                 color = color, area_pct = area, coords = coords_txt,
+                                 stringsAsFactors = FALSE)
     }
   } else if (!is.null(record$class)) {
     cname <- record$class
@@ -612,7 +611,7 @@ yolo_report <- yolo_dataset_report
     category_label = cat_label,
     provenance = ptype,
     is_background = is_bg,
-    n_objects = length(objects_list),
+    n_objects = if (is.data.frame(objects_list)) nrow(objects_list) else length(objects_list),
     width = w_orig,
     height = h_orig,
     data_uri = data_uri,
@@ -3498,8 +3497,13 @@ preds <- yolo_predict(
 
         if (matchType && matchSearch) {
           var thumbHtml = "";
-          if (a.thumb_uri) {
-            thumbHtml = \'<img src="\' + a.thumb_uri + \'" class="anomaly-thumb" onclick="openLightboxByStem(\\\'\' + a.stem + \'\\\')" title="Click to view in Lightbox" />\';
+          var thumbUri = a.thumb_uri;
+          if (!thumbUri && a.card_idx >= 0) {
+            var srcCard = document.querySelector(".gallery-card[data-stem=\\"" + a.stem + "\\"] .card-thumb");
+            if (srcCard) thumbUri = srcCard.getAttribute("src");
+          }
+          if (thumbUri) {
+            thumbHtml = \'<img src="\' + thumbUri + \'" class="anomaly-thumb" onclick="openLightboxByStem(\\\'\' + a.stem + \'\\\')" title="Click to view in Lightbox" />\';
           } else {
             thumbHtml = \'<div class="anomaly-thumb-placeholder" onclick="openLightboxByStem(\\\'\' + a.stem + \'\\\')" title="Click to view">\\u{1f5bc}\\u{fe0f}</div>\';
           }
@@ -4014,7 +4018,9 @@ preds <- yolo_predict(
       type_label = a$type_label %||% a$type,
       badge_class = a$badge_class %||% "pill-warn",
       detail = a$detail,
-      thumb_uri = if (!is.null(tm)) tm$uri else "",
+      # the thumbnail is taken from the gallery card in the browser: embedding it here
+      # repeated the same base64 image in every anomaly of that image (tens of MB)
+      thumb_uri = "",
       card_idx = if (!is.null(tm)) tm$idx else -1L
     )
   }

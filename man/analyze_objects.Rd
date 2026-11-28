@@ -216,7 +216,7 @@ analyze_objects2(
   ...
 )
 
-\method{plot}{anal_obj_ls}(
+plot.anal_obj_ls(
   x,
   which = "measure",
   measure = "area",

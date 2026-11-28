@@ -161,33 +161,66 @@ pliman_gpu_provider <- function(provider = NULL,
     return(normalizePath(dest_lib, winslash = "/"))
   }
   dir.create(dest_dir, recursive = TRUE, showWarnings = FALSE)
-  url <- if (os == "windows") {
-    paste0("https://github.com/microsoft/onnxruntime/releases/download/v", version,
-           "/onnxruntime-win-x64-gpu-", version, ".zip")
-  } else {
-    paste0("https://github.com/microsoft/onnxruntime/releases/download/v", version,
-           "/onnxruntime-linux-x64-gpu-", version, ".tgz")
-  }
-  archive <- file.path(tempdir(), basename(url))
+  # Sources tried in order: the official NuGet GPU package of Microsoft (same native
+  # libraries, available when the GitHub release assets return HTTP 404), then the
+  # GitHub release archive.
+  rid <- if (os == "windows") "win-x64" else "linux-x64"
+  nuget_id <- if (os == "windows") "microsoft.ml.onnxruntime.gpu.windows" else "microsoft.ml.onnxruntime.gpu.linux"
+  sources <- list(
+    list(label = "NuGet (Microsoft.ML.OnnxRuntime.Gpu)", type = "zip",
+         url = paste0("https://api.nuget.org/v3-flatcontainer/", nuget_id, "/", version,
+                      "/", nuget_id, ".", version, ".nupkg")),
+    list(label = "GitHub releases", type = if (os == "windows") "zip" else "tgz",
+         url = paste0("https://github.com/microsoft/onnxruntime/releases/download/v", version,
+                      "/onnxruntime-", if (os == "windows") "win" else "linux", "-x64-gpu-",
+                      version, if (os == "windows") ".zip" else ".tgz"))
+  )
   old_timeout <- getOption("timeout")
-  on.exit({
-    options(timeout = old_timeout)
-    unlink(archive)
-  }, add = TRUE)
+  on.exit(options(timeout = old_timeout), add = TRUE)
   options(timeout = max(1800, old_timeout))
-  cli::cli_alert_info("Downloading ONNX Runtime {version} with CUDA/TensorRT providers (~250 MB)...")
-  if (requireNamespace("curl", quietly = TRUE)) {
-    curl::curl_download(url, destfile = archive, quiet = TRUE, mode = "wb")
-  } else {
-    utils::download.file(url, destfile = archive, mode = "wb", quiet = TRUE)
+  cli::cli_alert_info("Downloading ONNX Runtime {version} with CUDA/TensorRT providers (~250-400 MB)...")
+  archive <- NULL
+  archive_type <- NULL
+  errors <- character()
+  for (src in sources) {
+    tmp <- file.path(tempdir(), paste0("ort_cuda_archive_", Sys.getpid(), ".", src$type))
+    ok <- tryCatch({
+      if (requireNamespace("curl", quietly = TRUE)) {
+        curl::curl_download(src$url, destfile = tmp, quiet = TRUE, mode = "wb")
+      } else {
+        utils::download.file(src$url, destfile = tmp, mode = "wb", quiet = TRUE)
+      }
+      file.exists(tmp) && file.info(tmp)$size >= 1e6
+    }, error = function(e) {
+      errors[[src$label]] <<- conditionMessage(e)
+      FALSE
+    })
+    if (isTRUE(ok)) {
+      archive <- tmp
+      archive_type <- src$type
+      cli::cli_alert_success("Downloaded from {src$label}.")
+      break
+    }
+    if (file.exists(tmp)) unlink(tmp)
+    cli::cli_alert_warning("Could not download from {src$label}; trying the next source...")
   }
-  if (!file.exists(archive) || file.info(archive)$size < 1e6) {
-    cli::cli_abort("Failed to download {.url {url}}.")
+  if (is.null(archive)) {
+    cli::cli_bullets(stats::setNames(paste0(names(errors), ": ", errors), rep("x", length(errors))))
+    cli::cli_abort("Failed to download the CUDA build of ONNX Runtime {version}.")
   }
+  on.exit(unlink(archive), add = TRUE)
   ex <- file.path(tempdir(), paste0("ort_cuda_", Sys.getpid()))
   dir.create(ex, recursive = TRUE, showWarnings = FALSE)
   on.exit(unlink(ex, recursive = TRUE), add = TRUE)
-  if (os == "windows") utils::unzip(archive, exdir = ex) else utils::untar(archive, exdir = ex)
+  if (identical(archive_type, "zip")) {
+    entries <- utils::unzip(archive, list = TRUE)$Name
+    entries <- entries[grepl("onnxruntime", basename(entries)) &
+                         (!grepl("/runtimes/", paste0("/", entries), fixed = TRUE) |
+                            grepl(paste0("runtimes/", rid, "/native/"), entries, fixed = TRUE))]
+    utils::unzip(archive, files = entries, exdir = ex)
+  } else {
+    utils::untar(archive, exdir = ex)
+  }
   pat <- if (os == "windows") "\\.dll$" else "\\.so(\\.[0-9.]+)?$"
   libs <- list.files(ex, pattern = pat, recursive = TRUE, full.names = TRUE)
   libs <- libs[grepl("onnxruntime", basename(libs))]

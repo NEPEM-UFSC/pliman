@@ -4,7 +4,7 @@
 \alias{plot.image_compare_dl}
 \title{Plot method for \code{image_compare_dl} objects}
 \usage{
-\method{plot}{image_compare_dl}(
+plot.image_compare_dl(
   x,
   img = NULL,
   mode = NULL,
