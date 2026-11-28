@@ -6364,8 +6364,17 @@ Rcpp::List run_yolo_cpp(
   ort->ReleaseValue(in_tensor);
   ort->ReleaseRunOptions(run_options);
 
+  // Stage timings (ms) returned to R: session lookup, pre-processing, ONNX run,
+  // decoding/NMS and post-processing (masks, labels). Used by benchmarks.
+  auto t_after_all = std::chrono::high_resolution_clock::now();
+  Rcpp::NumericVector timing_ms = Rcpp::NumericVector::create(
+    Rcpp::Named("session") = std::chrono::duration<double, std::milli>(t_after_session - t_start_all).count(),
+    Rcpp::Named("preprocess") = std::chrono::duration<double, std::milli>(t_after_preproc - t_after_session).count(),
+    Rcpp::Named("inference") = std::chrono::duration<double, std::milli>(t_after_run - t_after_preproc).count(),
+    Rcpp::Named("decode_nms") = std::chrono::duration<double, std::milli>(t_after_nms - t_after_run).count(),
+    Rcpp::Named("postprocess") = std::chrono::duration<double, std::milli>(t_after_all - t_after_nms).count());
+
   if (std::getenv("PLIMAN_YOLO_PROFILE") != NULL) {
-    auto t_after_all = std::chrono::high_resolution_clock::now();
     double ms_sess = std::chrono::duration<double, std::milli>(t_after_session - t_start_all).count();
     double ms_prep = std::chrono::duration<double, std::milli>(t_after_preproc - t_after_session).count();
     double ms_run  = std::chrono::duration<double, std::milli>(t_after_run - t_after_preproc).count();
@@ -6397,7 +6406,8 @@ Rcpp::List run_yolo_cpp(
     Rcpp::Named("heatmap") = return_features ? Rcpp::wrap(heatmap_mat) : R_NilValue,
     Rcpp::Named("feature_energy") = (return_features && is_seg) ? Rcpp::wrap(energy_mat) : R_NilValue,
     Rcpp::Named("feature_map") = (return_features && is_seg) ? Rcpp::wrap(raw_proto) : R_NilValue,
-    Rcpp::Named("embeddings") = return_features ? Rcpp::wrap(embeddings_mat) : R_NilValue
+    Rcpp::Named("embeddings") = return_features ? Rcpp::wrap(embeddings_mat) : R_NilValue,
+    Rcpp::Named("timing_ms") = timing_ms
   );
 }
 

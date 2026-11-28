@@ -2248,6 +2248,20 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
   if (length(img_files) == 0L) {
     cli::cli_abort("No images found in {.path {img_dir}}.")
   }
+  num_part <- suppressWarnings(as.numeric(gsub(".*?([0-9]+)[^0-9]*$", "\\1", basename(img_files))))
+  prefix_part <- gsub("[0-9]+[^0-9]*$", "", basename(img_files))
+  img_files <- img_files[order(prefix_part, ifelse(is.na(num_part), 0, num_part), img_files)]
+  full_split_files <- img_files
+  norm_full_split <- normalizePath(full_split_files, winslash = "/", mustWork = FALSE)
+
+  all_dataset_imgs_ordered <- list.files(dir, pattern = "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$", ignore.case = TRUE, full.names = TRUE, recursive = TRUE)
+  all_dataset_imgs_ordered <- all_dataset_imgs_ordered[!grepl("[/\\\\]review[/\\\\]|^review_", basename(all_dataset_imgs_ordered))]
+  if (length(all_dataset_imgs_ordered) > 0L) {
+    np_all <- suppressWarnings(as.numeric(gsub(".*?([0-9]+)[^0-9]*$", "\\1", basename(all_dataset_imgs_ordered))))
+    pp_all <- gsub("[0-9]+[^0-9]*$", "", basename(all_dataset_imgs_ordered))
+    all_dataset_imgs_ordered <- all_dataset_imgs_ordered[order(pp_all, ifelse(is.na(np_all), 0, np_all), all_dataset_imgs_ordered)]
+  }
+  norm_all_dataset <- normalizePath(all_dataset_imgs_ordered, winslash = "/", mustWork = FALSE)
   is_aug_context <- inherits(dir_obj, "yolo_dataset_aug") ||
                     (is.list(dir_obj) && isTRUE(dir_obj$is_augmented)) ||
                     (is.character(raw_dir) && grepl("_aug", raw_dir[1]))
@@ -2293,11 +2307,17 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
   if (!is.null(which)) {
     if (is.numeric(which)) {
       w_idx <- as.integer(which)
-      valid_idx <- w_idx[w_idx >= 1L & w_idx <= length(img_files)]
-      if (length(valid_idx) == 0L) {
-        cli::cli_abort("Specified index {.val {which}} is out of bounds. Available images in split {.val {split}}: 1 to {length(img_files)}.")
+      valid_idx <- w_idx[w_idx >= 1L & w_idx <= length(full_split_files)]
+      if (length(valid_idx) > 0L) {
+        sample_files <- full_split_files[valid_idx]
+      } else {
+        valid_global <- w_idx[w_idx >= 1L & w_idx <= length(all_dataset_imgs_ordered)]
+        if (length(valid_global) > 0L) {
+          sample_files <- all_dataset_imgs_ordered[valid_global]
+        } else {
+          cli::cli_abort("Specified index {.val {which}} is out of bounds. Available images in split {.val {split}}: 1 to {length(full_split_files)}.")
+        }
       }
-      sample_files <- img_files[valid_idx]
     } else if (is.character(which)) {
       selected_files <- character(0)
       for (w in which) {
@@ -2456,11 +2476,15 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
     lines <- if (file.exists(lbl_path)) readLines(lbl_path, warn = FALSE) else character(0)
     lines <- lines[nzchar(trimws(lines))]
     n_objs <- length(lines)
+    norm_cur <- normalizePath(img_path, winslash = "/", mustWork = FALSE)
+    img_idx <- match(norm_cur, norm_full_split)
+    if (is.na(img_idx)) img_idx <- match(norm_cur, norm_all_dataset)
+    idx_prefix <- if (!is.na(img_idx)) sprintf("[%d] ", img_idx) else ""
     p_title <- if (isTRUE(title)) {
       if (n_objs == 0L) {
-        sprintf("%s [background]", basename(img_path))
+        sprintf("%s%s [background]", idx_prefix, basename(img_path))
       } else {
-        sprintf("%s (%d obj%s)", basename(img_path), n_objs, ifelse(n_objs == 1, "", "s"))
+        sprintf("%s%s (%d obj%s)", idx_prefix, basename(img_path), n_objs, ifelse(n_objs == 1, "", "s"))
       }
     } else if (is.character(title)) {
       title
@@ -2586,10 +2610,12 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #' @param image Character vector, integer vector, or `NULL`. The image(s) to edit. Can be:
 #'   \itemize{
 #'     \item A character vector of image paths, filenames, or stems (e.g., `imgs` from [list.files()], `"img_001.jpg"`, or `c("ds1_001.jpg", "ds2_002.jpg")`).
-#'     \item A numeric vector of 1-based indices (e.g., `image = 1` or `image = 1:5`).
+#'     \item A numeric vector of 1-based indices matching the `[index]` shown in [yolo_dataset_preview()] (e.g., `image = 1` or `which = 12`).
 #'     \item `"all"`: Reviews all images in the dataset sequentially.
 #'     \item `NULL` (default): lists available images and prompts the user in interactive sessions.
 #'   }
+#' @param which Optional integer vector or character vector. Alias for `image` (e.g., `yolo_dataset_review("wood_log_seg", which = 12)`).
+#' @param split Optional character string (`"train"`, `"val"`, `"test"`, or `"all"`). When numeric indices are passed via `which` or `image`, selects which split folder to index (defaults to `"train"`, matching [yolo_dataset_preview()]).
 #' @param model Character or `NULL`. Model to use for re-labeling or object extraction:
 #'   \itemize{
 #'     \item `"persam"` or `"sam-exemplar"`: One-shot interactive exemplar-guided segmentation/detection using SAM 2.1.
@@ -2664,6 +2690,8 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #' }
 yolo_dataset_review <- function(dir = "yolo_dataset",
                               image = NULL,
+                              which = NULL,
+                              split = c("train", "val", "test", "all"),
                               model = NULL,
                               task = c("detect", "segment"),
                               mode = c("edit", "replace", "append"),
@@ -2696,8 +2724,14 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
                               verbose = TRUE,
                               ...) {
   dots <- list(...)
+  if (!is.null(which) && is.null(image)) image <- which
+  if (!is.null(dots$which) && is.null(image)) image <- dots$which
+  if (!is.null(dots$images) && is.null(image)) image <- dots$images
+  if (!is.null(dots$img) && is.null(image)) image <- dots$img
   if (!is.null(dots$rm) && missing(delete_image)) delete_image <- dots$rm
   if (!is.null(dots$delete_image) && missing(delete_image)) delete_image <- dots$delete_image
+  split_explicit <- !missing(split)
+  split <- match.arg(split)
   engine <- match.arg(engine)
 
   # Resolve dataset root
@@ -2809,11 +2843,46 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
       }
     }
   } else if (is.numeric(image)) {
-    if (any(image < 1L | image > length(img_files))) {
-      bad <- image[image < 1L | image > length(img_files)]
-      cli::cli_abort("Image index out of range [1, {length(img_files)}]: {.val {bad}}.")
+    # Match the exact split index displayed by yolo_dataset_preview(split = split)
+    target_pool <- img_files
+    if (!identical(split, "all")) {
+      split_aliases <- switch(
+        split,
+        "train" = c("train", "training"),
+        "val"   = c("val", "valid", "validation"),
+        "test"  = c("test", "testing"),
+        split
+      )
+      sp_dir <- NULL
+      for (s in split_aliases) {
+        for (cand_sp in c(file.path(dir_path, "images", s), file.path(dir_path, s, "images"))) {
+          if (dir.exists(cand_sp)) {
+            sp_dir <- cand_sp
+            break
+          }
+        }
+        if (!is.null(sp_dir)) break
+      }
+      if (!is.null(sp_dir)) {
+        sp_files <- list.files(sp_dir, pattern = img_pattern, ignore.case = TRUE, full.names = TRUE)
+        if (length(sp_files) > 0L) {
+          np_s <- suppressWarnings(as.numeric(gsub(".*?([0-9]+)[^0-9]*$", "\\1", basename(sp_files))))
+          pp_s <- gsub("[0-9]+[^0-9]*$", "", basename(sp_files))
+          sp_files <- sp_files[order(pp_s, ifelse(is.na(np_s), 0, np_s), sp_files)]
+          if (all(image >= 1L & image <= length(sp_files))) {
+            target_pool <- sp_files
+          }
+        }
+      }
     }
-    subset_indices <- as.integer(image)
+    if (any(image < 1L | image > length(target_pool))) {
+      bad <- image[image < 1L | image > length(target_pool)]
+      cli::cli_abort("Image index out of range [1, {length(target_pool)}]: {.val {bad}}.")
+    }
+    selected_norm <- normalizePath(target_pool[as.integer(image)], winslash = "/", mustWork = FALSE)
+    all_norm <- normalizePath(img_files, winslash = "/", mustWork = FALSE)
+    subset_indices <- match(selected_norm, all_norm)
+    subset_indices <- subset_indices[!is.na(subset_indices)]
     is_sequential_mode <- (length(subset_indices) > 1L)
   } else if (is.character(image)) {
     norm_img_files <- normalizePath(img_files, winslash = "/", mustWork = FALSE)

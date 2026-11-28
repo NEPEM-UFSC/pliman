@@ -370,29 +370,44 @@ Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size,
 
   Rcpp::NumericVector out((R_xlen_t)3 * S * S);
   double* out_ptr = out.begin();
-  std::vector<double> src_plane(plane);
-  std::vector<double> tmp;
-  std::vector<double> res;
   FilterTable ft_h, ft_v;
   if (!identity) {
     ft_h = build_filter_table(W, ow, false);
     ft_v = build_filter_table(H, oh, false);
-    tmp.resize((size_t)ow * H);
-    res.resize((size_t)ow * oh);
   }
+  // R inputs and the output vector are read/written through raw pointers only, so the
+  // three channels can be processed in parallel (each with its own buffers).
+  const int mat_type = TYPEOF(mat);
+  const Rbyte* raw_base = is_raw ? RAW(mat) : NULL;
+  const double* real_base = (mat_type == REALSXP) ? REAL(mat) : NULL;
+  const int* int_base = (mat_type == INTSXP) ? INTEGER(mat) : NULL;
+  const double mean_c[3] = {mean[0], mean[1], mean[2]};
+  const double std_c[3] = {std_[0], std_[1], std_[2]};
 
+  // The resampling passes are already multi-threaded; the per-pixel loops below are
+  // parallelised too (they were single-threaded and dominated for large images).
   for (int c = 0; c < 3; ++c) {
+    std::vector<double> src_plane(plane);
+    std::vector<double> tmp;
+    std::vector<double> res;
+    if (!identity) {
+      tmp.resize((size_t)ow * H);
+      res.resize((size_t)ow * oh);
+    }
     const int sc_idx = (nch >= 3) ? c : 0;
     const size_t off = (size_t)sc_idx * plane;
-    if (is_raw) {
-      const Rbyte* p = RAW(mat) + off;
-      for (size_t i = 0; i < plane; ++i) src_plane[i] = (double)p[i] * val_scale;
-    } else if (TYPEOF(mat) == REALSXP) {
-      const double* p = REAL(mat) + off;
-      for (size_t i = 0; i < plane; ++i) src_plane[i] = p[i] * val_scale;
+    if (raw_base != NULL) {
+      const Rbyte* p = raw_base + off;
+      #pragma omp parallel for schedule(static) if(plane > 250000)
+      for (long long i = 0; i < (long long)plane; ++i) src_plane[i] = (double)p[i] * val_scale;
+    } else if (real_base != NULL) {
+      const double* p = real_base + off;
+      #pragma omp parallel for schedule(static) if(plane > 250000)
+      for (long long i = 0; i < (long long)plane; ++i) src_plane[i] = p[i] * val_scale;
     } else {
-      const int* p = INTEGER(mat) + off;
-      for (size_t i = 0; i < plane; ++i) src_plane[i] = (double)p[i] * val_scale;
+      const int* p = int_base + off;
+      #pragma omp parallel for schedule(static) if(plane > 250000)
+      for (long long i = 0; i < (long long)plane; ++i) src_plane[i] = (double)p[i] * val_scale;
     }
     const double* resized = src_plane.data();
     if (!identity) {
@@ -400,7 +415,7 @@ Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size,
       resample_vertical<double>(tmp.data(), res.data(), ow, H, 1, oh, ft_v);
       resized = res.data();
     }
-    const double mu = mean[c], sd = std_[c];
+    const double mu = mean_c[c], sd = std_c[c];
     double* dst = out_ptr + (size_t)c * S * S;
     if (letterbox) {
       const double pad_val = (0.0 - mu) / sd;
@@ -409,7 +424,8 @@ Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size,
         for (int x = 0; x < ow; ++x)
           dst[(size_t)y * S + x] = (resized[(size_t)y * ow + x] - mu) / sd;
     } else {
-      for (size_t i = 0; i < (size_t)S * S; ++i) dst[i] = (resized[i] - mu) / sd;
+      #pragma omp parallel for schedule(static) if((long long)S * S > 250000)
+      for (long long i = 0; i < (long long)S * S; ++i) dst[i] = (resized[i] - mu) / sd;
     }
   }
   out.attr("dims") = Rcpp::IntegerVector::create(1, 3, S, S);

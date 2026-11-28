@@ -11,6 +11,8 @@
 yolo_dataset_review(
   dir = "yolo_dataset",
   image = NULL,
+  which = NULL,
+  split = c("train", "val", "test", "all"),
   model = NULL,
   task = c("detect", "segment"),
   mode = c("edit", "replace", "append"),
@@ -47,6 +49,8 @@ yolo_dataset_review(
 yolo_dataset_edit(
   dir = "yolo_dataset",
   image = NULL,
+  which = NULL,
+  split = c("train", "val", "test", "all"),
   model = NULL,
   task = c("detect", "segment"),
   mode = c("edit", "replace", "append"),
@@ -83,6 +87,8 @@ yolo_dataset_edit(
 yolo_image_review(
   dir = "yolo_dataset",
   image = NULL,
+  which = NULL,
+  split = c("train", "val", "test", "all"),
   model = NULL,
   task = c("detect", "segment"),
   mode = c("edit", "replace", "append"),
@@ -119,6 +125,8 @@ yolo_image_review(
 yolo_image_edit(
   dir = "yolo_dataset",
   image = NULL,
+  which = NULL,
+  split = c("train", "val", "test", "all"),
   model = NULL,
   task = c("detect", "segment"),
   mode = c("edit", "replace", "append"),
@@ -158,10 +166,14 @@ yolo_image_edit(
 \item{image}{Character vector, integer vector, or \code{NULL}. The image(s) to edit. Can be:
 \itemize{
 \item A character vector of image paths, filenames, or stems (e.g., \code{imgs} from \code{\link[=list.files]{list.files()}}, \code{"img_001.jpg"}, or \code{c("ds1_001.jpg", "ds2_002.jpg")}).
-\item A numeric vector of 1-based indices (e.g., \code{image = 1} or \code{image = 1:5}).
+\item A numeric vector of 1-based indices matching the \verb{[index]} shown in \code{\link[=yolo_dataset_preview]{yolo_dataset_preview()}} (e.g., \code{image = 1} or \code{which = 12}).
 \item \code{"all"}: Reviews all images in the dataset sequentially.
 \item \code{NULL} (default): lists available images and prompts the user in interactive sessions.
 }}
+
+\item{which}{Optional integer vector or character vector. Alias for \code{image} (e.g., \code{yolo_dataset_review("wood_log_seg", which = 12)}).}
+
+\item{split}{Optional character string (\code{"train"}, \code{"val"}, \code{"test"}, or \code{"all"}). When numeric indices are passed via \code{which} or \code{image}, selects which split folder to index (defaults to \code{"train"}, matching \code{\link[=yolo_dataset_preview]{yolo_dataset_preview()}}).}
 
 \item{model}{Character or \code{NULL}. Model to use for re-labeling or object extraction:
 \itemize{

@@ -5918,6 +5918,11 @@ yolo_dataset_stats <- function(data, verbose = TRUE) {
 #' @param min_area_ratio Minimum proportion of original object area preserved when truncated by a tile boundary (default: `0.50`, i.e., 50%).
 #' @param assign_by Criterion for keeping truncated annotations: `"center_or_overlap"` (default, keeps if center is inside tile OR area ratio >= `min_area_ratio`), `"center_and_overlap"` (keeps only if center is inside AND area ratio >= `min_area_ratio`), `"center"` (only if center is inside), or `"overlap"` (only if area ratio >= `min_area_ratio`).
 #' @param min_box_size Minimum width/height in pixels for a cropped bounding box in the tile (default: `4`).
+#' @param mask_truncated Logical. If `TRUE` (default), objects truncated by the tile boundary that fail the
+#'   preservation criterion (i.e. are excluded from the tile's `.txt` labels because their preserved area is
+#'   below `min_area_ratio` and/or their center falls outside the tile) have their remaining visible pixels in
+#'   the tile image masked out with `bg_col`. This prevents unannotated partial objects on tile edges from
+#'   acting as false-negative background penalties during YOLO training.
 #' @param include_empty Logical. Whether to generate empty `.txt` files and keep background tiles containing no objects (default: `TRUE`).
 #' @param max_bg_ratio Optional numeric fraction. Maximum ratio of background tiles relative to object tiles. If `NULL` (default), keeps all background tiles.
 #' @param split_ratio Numeric vector of length 3 giving `c(train, val, test)` proportions (default: `c(0.70, 0.20, 0.10)`). Ignored if the source dataset is already partitioned into splits.
@@ -5925,11 +5930,14 @@ yolo_dataset_stats <- function(data, verbose = TRUE) {
 #' @param bg_col Background color for padding when `pad = TRUE` (default: `"black"`).
 #' @param class_names Character vector of class names. If `NULL` (default), auto-detected from source `data.yaml` or set to `c("object")`.
 #' @param seed Optional integer seed for reproducible splitting (default: `42`).
+#' @param as_job Logical. If `TRUE` and running inside RStudio, runs the dataset tiling
+#'   as an RStudio Background Job in the Jobs tab, keeping the current R session free.
+#'   Defaults to `FALSE`.
 #' @param verbose Logical. Whether to print progress and statistics. Defaults to `TRUE`.
 #' @param progress Logical. Whether to show a CLI progress bar. Defaults to `TRUE`.
 #' @param ... Additional arguments.
 #'
-#' @return A `yolo_dataset_tiled` object (inheriting from `yolo_dataset`) pointing to the generated dataset directory.
+#' @return A `yolo_dataset_tiled` object (inheriting from `yolo_dataset`) pointing to the generated dataset directory (or the RStudio Job ID invisibly when `as_job = TRUE`).
 #' @export
 #' @examplesIf interactive()
 #' library(pliman)
@@ -5964,6 +5972,7 @@ yolo_dataset_tiling <- function(data = NULL,
                                 min_area_ratio = 0.50,
                                 assign_by = c("center_or_overlap", "center_and_overlap", "center", "overlap"),
                                 min_box_size = 4,
+                                mask_truncated = TRUE,
                                 include_empty = TRUE,
                                 max_bg_ratio = NULL,
                                 split_ratio = c(0.70, 0.20, 0.10),
@@ -5971,6 +5980,7 @@ yolo_dataset_tiling <- function(data = NULL,
                                 bg_col = "black",
                                 class_names = NULL,
                                 seed = 42,
+                                as_job = FALSE,
                                 verbose = TRUE,
                                 progress = TRUE,
                                 ...) {
@@ -5983,6 +5993,79 @@ yolo_dataset_tiling <- function(data = NULL,
   }
 
   extra_args <- list(...)
+  if ("as_job" %in% names(extra_args)) as_job <- isTRUE(extra_args$as_job)
+
+  # 0. Support for RStudio Background Jobs (as_job = TRUE)
+  if (isTRUE(as_job)) {
+    if (!requireNamespace("rstudioapi", quietly = TRUE) || !rstudioapi::isAvailable()) {
+      cli::cli_alert_warning("RStudio Job API is not available (not running inside interactive RStudio). Proceeding with dataset tiling in current session.")
+    } else {
+      mc <- match.call(expand.dots = TRUE)
+      eval_env <- parent.frame()
+      evaluated_args <- list()
+      arg_names <- setdiff(names(mc), c("", "as_job"))
+      for (arg_name in arg_names) {
+        arg_val <- tryCatch(eval(mc[[arg_name]], envir = eval_env), error = function(e) mc[[arg_name]])
+        evaluated_args[[arg_name]] <- arg_val
+      }
+      evaluated_args$as_job <- FALSE
+
+      job_dir <- file.path(tempdir(), "yolo_jobs")
+      if (!dir.exists(job_dir)) dir.create(job_dir, recursive = TRUE, showWarnings = FALSE)
+
+      time_stamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
+      job_script_path <- file.path(job_dir, paste0("yolo_tiling_job_", time_stamp, ".R"))
+      job_args_rds <- file.path(job_dir, paste0("yolo_tiling_args_", time_stamp, ".rds"))
+
+      saveRDS(list(args = evaluated_args, getwd = getwd()), job_args_rds)
+
+      target_name <- tryCatch({
+        if (!is.null(evaluated_args$out_dir) && is.character(evaluated_args$out_dir) && nzchar(evaluated_args$out_dir[1])) {
+          basename(evaluated_args$out_dir[1])
+        } else {
+          d_arg <- if (!is.null(evaluated_args$data)) evaluated_args$data else evaluated_args$path
+          basename(.yolo_get_dir(d_arg))
+        }
+      }, error = function(e) "dataset")
+      j_name <- paste0("YOLO Dataset Tiling: ", target_name)
+
+      job_code <- paste0(
+        "# Auto-generated RStudio Background Job by pliman::yolo_dataset_tiling()\n",
+        "library(pliman)\n",
+        "cat('================================================================\\n')\n",
+        "cat('   pliman YOLO Dataset Tiling - RStudio Background Job\\n')\n",
+        "cat('================================================================\\n\\n')\n",
+        "job_info <- readRDS(", base::deparse(job_args_rds), ")\n",
+        "setwd(job_info$getwd)\n",
+        "res <- do.call(pliman::yolo_dataset_tiling, job_info$args)\n",
+        "target_dir <- if (!is.null(res$dir)) res$dir else job_info$args$out_dir\n",
+        "if (!is.null(target_dir) && dir.exists(target_dir)) {\n",
+        "  save_path <- file.path(target_dir, 'dataset_tiled.rds')\n",
+        "  saveRDS(res, save_path)\n",
+        "  cat('\\n[OK] Tiled dataset S3 object successfully saved to:\\n  ', save_path, '\\n')\n",
+        "}\n",
+        "cat('\\n[OK] YOLO Dataset Tiling Job finished successfully!\\n')\n"
+      )
+      writeLines(job_code, job_script_path)
+
+      job_id <- rstudioapi::jobRunScript(
+        path = job_script_path,
+        name = j_name,
+        workingDir = getwd(),
+        importEnv = FALSE
+      )
+
+      cli::cli_h2("YOLO Dataset Tiling (pliman)")
+      cli::cli_alert_success("Dataset tiling has been dispatched to RStudio's {.strong Jobs} tab!")
+      cli::cli_ul(c(
+        "Job name: {.val {j_name}}",
+        "Working directory: {.path {getwd()}}",
+        "Target: {.val {target_name}}"
+      ))
+      cli::cli_alert_info("Your R console is free! You can track live tiling progress in the {.strong Jobs} tab.")
+      return(invisible(job_id))
+    }
+  }
   if (!is.null(extra_args$train_prop) && is.numeric(extra_args$train_prop)) {
     tp <- extra_args$train_prop[1]
     if (tp >= 1.0) {
@@ -6368,6 +6451,127 @@ yolo_dataset_tiling <- function(data = NULL,
           )
         } else {
           list(class_ids = integer(0), polygons = list())
+        }
+
+        #Build local YOLO label lines and optionally mask out discarded border objects
+        if (isTRUE(mask_truncated)) {
+          t_dims <- dim(tile_img)
+          tw_im <- t_dims[1]
+          th_im <- t_dims[2]
+          nch_im <- if (length(t_dims) >= 3L) t_dims[3] else 1L
+          is_raw_tile <- is.raw(tile_img)
+          max_val <- if (!is_raw_tile && max(tile_img, na.rm = TRUE) <= 1.0) 1.0 else 255.0
+          fill_vals <- if (is_raw_tile) {
+            as.raw(pmax(0L, pmin(255L, as.integer(round(bg_num)))))
+          } else if (max_val <= 1.0) {
+            as.numeric(bg_num) / 255.0
+          } else {
+            as.numeric(bg_num)
+          }
+
+          # 1. Mask truncated boxes excluded from the tile's labels
+          if (nrow(boxes_mat) > 0L) {
+            for (bi in seq_len(nrow(boxes_mat))) {
+              b_x1 <- boxes_mat[bi, 2]; b_y1 <- boxes_mat[bi, 3]
+              b_x2 <- boxes_mat[bi, 4]; b_y2 <- boxes_mat[bi, 5]
+              orig_w <- b_x2 - b_x1; orig_h <- b_y2 - b_y1
+              if (orig_w <= 0 || orig_h <= 0) next
+              ix1 <- max(b_x1, t_x1); ix2 <- min(b_x2, t_x2)
+              iy1 <- max(b_y1, t_y1); iy2 <- min(b_y2, t_y2)
+              iw <- ix2 - ix1; ih <- iy2 - iy1
+              if (iw <= 0 || ih <= 0) next
+              ratio <- (iw * ih) / (orig_w * orig_h)
+              cx <- (b_x1 + b_x2) * 0.5; cy <- (b_y1 + b_y2) * 0.5
+              center_in <- (cx >= t_x1 && cx <= t_x2 && cy >= t_y1 && cy <= t_y2)
+              area_ok <- (ratio >= min_area_ratio)
+              keep_b <- switch(
+                as.character(mode_int),
+                "0" = center_in || area_ok,
+                "1" = center_in,
+                "2" = area_ok,
+                "3" = center_in && area_ok,
+                center_in || area_ok
+              )
+              if (keep_b && iw >= min_box_size && ih >= min_box_size) next
+              px1 <- max(1L, min(tw_im, as.integer(floor(ix1 - t_x1)) + 1L))
+              px2 <- max(1L, min(tw_im, as.integer(ceiling(ix2 - t_x1))))
+              py1 <- max(1L, min(th_im, as.integer(floor(iy1 - t_y1)) + 1L))
+              py2 <- max(1L, min(th_im, as.integer(ceiling(iy2 - t_y1))))
+              if (px2 >= px1 && py2 >= py1) {
+                if (length(t_dims) >= 3L) {
+                  for (ch in seq_len(nch_im)) {
+                    tile_img[px1:px2, py1:py2, ch] <- fill_vals[((ch - 1L) %% length(fill_vals)) + 1L]
+                  }
+                } else {
+                  tile_img[px1:px2, py1:py2] <- fill_vals[1L]
+                }
+              }
+            }
+          }
+
+          # 2. Mask truncated polygons excluded from the tile's labels (rasterizing polygon scanlines)
+          if (length(polys_list) > 0L) {
+            kept_bboxes <- if (length(res_p$polygons) > 0L) {
+              lapply(res_p$polygons, function(coords_norm) {
+                xs_n <- coords_norm[seq(1L, length(coords_norm), by = 2L)] * tile_w
+                ys_n <- coords_norm[seq(2L, length(coords_norm), by = 2L)] * tile_h
+                c(min(xs_n), min(ys_n), max(xs_n), max(ys_n))
+              })
+            } else list()
+
+            for (pi in seq_along(polys_list)) {
+              p_coords <- polys_list[[pi]]
+              px_all <- p_coords[seq(1L, length(p_coords), by = 2L)]
+              py_all <- p_coords[seq(2L, length(p_coords), by = 2L)]
+              if (max(px_all) <= t_x1 || min(px_all) >= t_x2 || max(py_all) <= t_y1 || min(py_all) >= t_y2) next
+              lx_all <- pmax(0, pmin(tile_w, px_all - t_x1))
+              ly_all <- pmax(0, pmin(tile_h, py_all - t_y1))
+              cur_bb <- c(min(lx_all), min(ly_all), max(lx_all), max(ly_all))
+              if ((cur_bb[3] - cur_bb[1]) < 1 || (cur_bb[4] - cur_bb[2]) < 1) next
+              is_kept <- FALSE
+              for (kb in kept_bboxes) {
+                if (abs(kb[1] - cur_bb[1]) < 1.5 && abs(kb[2] - cur_bb[2]) < 1.5 &&
+                    abs(kb[3] - cur_bb[3]) < 1.5 && abs(kb[4] - cur_bb[4]) < 1.5) {
+                  is_kept <- TRUE
+                  break
+                }
+              }
+              if (is_kept) next
+              # Scanline polygon fill in local tile coordinates (px_local, py_local)
+              lx_poly <- px_all - t_x1
+              ly_poly <- py_all - t_y1
+              n_v <- length(lx_poly)
+              y_min_p <- max(1L, min(th_im, as.integer(floor(min(ly_poly))) + 1L))
+              y_max_p <- max(1L, min(th_im, as.integer(ceiling(max(ly_poly)))))
+              if (y_max_p >= y_min_p && n_v >= 3L) {
+                lx_next <- c(lx_poly[-1L], lx_poly[1L])
+                ly_next <- c(ly_poly[-1L], ly_poly[1L])
+                for (yy in y_min_p:y_max_p) {
+                  y_c <- yy - 0.5
+                  cross <- (ly_poly <= y_c & ly_next > y_c) | (ly_next <= y_c & ly_poly > y_c)
+                  if (any(cross)) {
+                    x_ints <- sort(lx_poly[cross] + (y_c - ly_poly[cross]) / (ly_next[cross] - ly_poly[cross]) * (lx_next[cross] - lx_poly[cross]))
+                    n_int <- length(x_ints)
+                    if (n_int >= 2L) {
+                      for (k_i in seq(1L, n_int - 1L, by = 2L)) {
+                        x_s <- max(1L, min(tw_im, as.integer(floor(x_ints[k_i])) + 1L))
+                        x_e <- max(1L, min(tw_im, as.integer(ceiling(x_ints[k_i + 1L]))))
+                        if (x_e >= x_s) {
+                          if (length(t_dims) >= 3L) {
+                            for (ch in seq_len(nch_im)) {
+                              tile_img[x_s:x_e, yy, ch] <- fill_vals[((ch - 1L) %% length(fill_vals)) + 1L]
+                            }
+                          } else {
+                            tile_img[x_s:x_e, yy] <- fill_vals[1L]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
 
         # Build local YOLO label lines

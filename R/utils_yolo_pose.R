@@ -710,6 +710,11 @@ yolo_dataset_pose_preview <- function(dir = ".",
   if (length(img_files) == 0L) {
     cli::cli_abort("No image files found in {.path {dir_path}} for split {.val {split}}.")
   }
+  num_part <- suppressWarnings(as.numeric(gsub(".*?([0-9]+)[^0-9]*$", "\\1", basename(img_files))))
+  prefix_part <- gsub("[0-9]+[^0-9]*$", "", basename(img_files))
+  img_files <- img_files[order(prefix_part, ifelse(is.na(num_part), 0, num_part), img_files)]
+  full_split_files <- img_files
+  norm_full_split <- normalizePath(full_split_files, winslash = "/", mustWork = FALSE)
 
   # Subsetting
   if (!is.null(which)) {
@@ -899,7 +904,9 @@ yolo_dataset_pose_preview <- function(dir = ".",
 
     # Title
     if (isTRUE(title)) {
-      graphics::title(sprintf("%s (%d object%s)", stem, n_objs, if (n_objs == 1) "" else "s"),
+      img_idx <- match(normalizePath(im_path, winslash = "/", mustWork = FALSE), norm_full_split)
+      idx_prefix <- if (!is.na(img_idx)) sprintf("[%d] ", img_idx) else ""
+      graphics::title(sprintf("%s%s (%d object%s)", idx_prefix, stem, n_objs, if (n_objs == 1) "" else "s"),
                       cex.main = 1.05, font.main = 2, col.main = "#222222")
     }
   }

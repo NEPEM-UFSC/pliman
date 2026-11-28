@@ -17,6 +17,7 @@ yolo_dataset_tiling(
   min_area_ratio = 0.5,
   assign_by = c("center_or_overlap", "center_and_overlap", "center", "overlap"),
   min_box_size = 4,
+  mask_truncated = TRUE,
   include_empty = TRUE,
   max_bg_ratio = NULL,
   split_ratio = c(0.7, 0.2, 0.1),
@@ -24,6 +25,7 @@ yolo_dataset_tiling(
   bg_col = "black",
   class_names = NULL,
   seed = 42,
+  as_job = FALSE,
   verbose = TRUE,
   progress = TRUE,
   ...
@@ -54,6 +56,12 @@ If \code{NULL} (default) and \code{prop} is \code{NULL}, all available images ar
 
 \item{min_box_size}{Minimum width/height in pixels for a cropped bounding box in the tile (default: \code{4}).}
 
+\item{mask_truncated}{Logical. If \code{TRUE} (default), objects truncated by the tile boundary that fail the
+preservation criterion (i.e. are excluded from the tile's \code{.txt} labels because their preserved area is
+below \code{min_area_ratio} and/or their center falls outside the tile) have their remaining visible pixels in
+the tile image masked out with \code{bg_col}. This prevents unannotated partial objects on tile edges from
+acting as false-negative background penalties during YOLO training.}
+
 \item{include_empty}{Logical. Whether to generate empty \code{.txt} files and keep background tiles containing no objects (default: \code{TRUE}).}
 
 \item{max_bg_ratio}{Optional numeric fraction. Maximum ratio of background tiles relative to object tiles. If \code{NULL} (default), keeps all background tiles.}
@@ -68,6 +76,10 @@ If \code{NULL} (default) and \code{prop} is \code{NULL}, all available images ar
 
 \item{seed}{Optional integer seed for reproducible splitting (default: \code{42}).}
 
+\item{as_job}{Logical. If \code{TRUE} and running inside RStudio, runs the dataset tiling
+as an RStudio Background Job in the Jobs tab, keeping the current R session free.
+Defaults to \code{FALSE}.}
+
 \item{verbose}{Logical. Whether to print progress and statistics. Defaults to \code{TRUE}.}
 
 \item{progress}{Logical. Whether to show a CLI progress bar. Defaults to \code{TRUE}.}
@@ -75,7 +87,7 @@ If \code{NULL} (default) and \code{prop} is \code{NULL}, all available images ar
 \item{...}{Additional arguments.}
 }
 \value{
-A \code{yolo_dataset_tiled} object (inheriting from \code{yolo_dataset}) pointing to the generated dataset directory.
+A \code{yolo_dataset_tiled} object (inheriting from \code{yolo_dataset}) pointing to the generated dataset directory (or the RStudio Job ID invisibly when \code{as_job = TRUE}).
 }
 \description{
 \code{yolo_dataset_tiling()} slices high-resolution images into uniform overlapping tiles
