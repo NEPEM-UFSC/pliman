@@ -14,7 +14,7 @@ yolo_dataset_tiling(
   tile_size = 640L,
   overlap = 0.2,
   n_tiles = NULL,
-  min_area_ratio = 0.5,
+  min_area_ratio = 0.2,
   assign_by = c("center_or_overlap", "center_and_overlap", "center", "overlap"),
   min_box_size = 4,
   mask_truncated = TRUE,
@@ -52,7 +52,7 @@ If \code{NULL} (default) and \code{prop} is \code{NULL}, all available images ar
 
 \item{n_tiles}{Optional integer or numeric vector of length 2 giving exact number of tiles per axis (e.g. \code{n_tiles = 5} or \code{n_tiles = c(5, 5)}). If provided, overrides \code{overlap}.}
 
-\item{min_area_ratio}{Minimum proportion of original object area preserved when truncated by a tile boundary (default: \code{0.50}, i.e., 50\%).}
+\item{min_area_ratio}{Minimum proportion of original object area preserved when truncated by a tile boundary (default: \code{0.20}, i.e., 20\%).}
 
 \item{assign_by}{Criterion for keeping truncated annotations: \code{"center_or_overlap"} (default, keeps if center is inside tile OR area ratio >= \code{min_area_ratio}), \code{"center_and_overlap"} (keeps only if center is inside AND area ratio >= \code{min_area_ratio}), \code{"center"} (only if center is inside), or \code{"overlap"} (only if area ratio >= \code{min_area_ratio}).}
 
@@ -107,9 +107,10 @@ A \code{yolo_dataset_tiled} object (inheriting from \code{yolo_dataset}) pointin
 (sliding window) suitable for training YOLO object detection and instance segmentation models.
 
 It maps and adapts all existing YOLO bounding boxes (or polygons) to the local coordinate
-system of each tile, applying the standard truncation/preservation criterion: keeping
-objects whose center falls within the tile or whose intersection preserves at least 50\%
-of the original area (configurable via \code{min_area_ratio} and \code{assign_by}).
+system of each tile, applying the truncation/preservation criterion: keeping
+objects whose center falls within the tile or whose intersection preserves at least 20\%
+of the original area (configurable via \code{min_area_ratio} and \code{assign_by}), while masking
+out discarded border fragments when \code{mask_truncated = TRUE}.
 
 Crucially, data splitting across \code{train}, \code{val}, and \code{test} is performed at the \strong{source image}
 level (or inherited from existing split directories), ensuring that all tiles derived from the

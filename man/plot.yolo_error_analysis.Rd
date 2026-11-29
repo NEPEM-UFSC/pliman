@@ -4,7 +4,7 @@
 \alias{plot.yolo_error_analysis}
 \title{Plot TIDE Prediction Error Decomposition}
 \usage{
-plot.yolo_error_analysis(x, by_class = FALSE, col = NULL, ...)
+\method{plot}{yolo_error_analysis}(x, by_class = FALSE, col = NULL, ...)
 }
 \arguments{
 \item{x}{An object of class \code{yolo_error_analysis}.}

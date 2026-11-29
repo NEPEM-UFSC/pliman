@@ -7,7 +7,7 @@
 \usage{
 image_transpose(img)
 
-t.image(x)
+\method{t}{image}(x)
 }
 \arguments{
 \item{img, x}{An \code{image} object or 2D/3D array.}

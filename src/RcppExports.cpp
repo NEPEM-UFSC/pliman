@@ -3095,6 +3095,17 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// tracker_configure_cpp
+void tracker_configure_cpp(SEXP tracker, Rcpp::List config);
+RcppExport SEXP _pliman_tracker_configure_cpp(SEXP trackerSEXP, SEXP configSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type tracker(trackerSEXP);
+    Rcpp::traits::input_parameter< Rcpp::List >::type config(configSEXP);
+    tracker_configure_cpp(tracker, config);
+    return R_NilValue;
+END_RCPP
+}
 // tracker_update_cpp
 Rcpp::List tracker_update_cpp(SEXP tracker, Rcpp::NumericVector xmin, Rcpp::NumericVector ymin, Rcpp::NumericVector xmax, Rcpp::NumericVector ymax, Rcpp::CharacterVector labels, Rcpp::NumericVector scores, Rcpp::Nullable<Rcpp::NumericVector> count_line, Rcpp::Nullable<Rcpp::NumericVector> roi, double max_dist, double min_iou, int max_lost, int max_history, double current_time, int frame_w, int frame_h, Rcpp::Nullable<Rcpp::IntegerVector> class_ids, Rcpp::Nullable<Rcpp::IntegerVector> mask_ids, bool interpolate_box, bool interpolate_mask, int min_hits);
 RcppExport SEXP _pliman_tracker_update_cpp(SEXP trackerSEXP, SEXP xminSEXP, SEXP yminSEXP, SEXP xmaxSEXP, SEXP ymaxSEXP, SEXP labelsSEXP, SEXP scoresSEXP, SEXP count_lineSEXP, SEXP roiSEXP, SEXP max_distSEXP, SEXP min_iouSEXP, SEXP max_lostSEXP, SEXP max_historySEXP, SEXP current_timeSEXP, SEXP frame_wSEXP, SEXP frame_hSEXP, SEXP class_idsSEXP, SEXP mask_idsSEXP, SEXP interpolate_boxSEXP, SEXP interpolate_maskSEXP, SEXP min_hitsSEXP) {
@@ -3691,6 +3702,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_pliman_process_memory_cpp", (DL_FUNC) &_pliman_pliman_process_memory_cpp, 0},
     {"_pliman_update_tracker_cpp", (DL_FUNC) &_pliman_update_tracker_cpp, 21},
     {"_pliman_tracker_create_cpp", (DL_FUNC) &_pliman_tracker_create_cpp, 0},
+    {"_pliman_tracker_configure_cpp", (DL_FUNC) &_pliman_tracker_configure_cpp, 2},
     {"_pliman_tracker_update_cpp", (DL_FUNC) &_pliman_tracker_update_cpp, 21},
     {"_pliman_tracker_velocities_cpp", (DL_FUNC) &_pliman_tracker_velocities_cpp, 1},
     {"_pliman_tracker_n_tracks_cpp", (DL_FUNC) &_pliman_tracker_n_tracks_cpp, 1},

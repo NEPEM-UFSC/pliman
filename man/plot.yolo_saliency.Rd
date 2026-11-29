@@ -4,13 +4,7 @@
 \alias{plot.yolo_saliency}
 \title{Plot YOLO Saliency Heatmap}
 \usage{
-plot.yolo_saliency(
-  x,
-  col_palette = x$col_palette,
-  alpha = x$alpha,
-  show_box = TRUE,
-  ...
-)
+\method{plot}{yolo_saliency}(x, col_palette = x$col_palette, alpha = x$alpha, show_box = TRUE, ...)
 }
 \arguments{
 \item{x}{An object of class \code{yolo_saliency}.}

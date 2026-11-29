@@ -749,6 +749,127 @@ frame_to_img <- function(video,
   }
 }
 
+#' Settings of the trackers used by video_detect_dl()
+#'
+#' Builds the `tracker_control` list of [video_detect_dl()]. Arguments left as `NULL`
+#' take the value of the chosen `tracker`, shown in the table below.
+#'
+#' | setting | ocsort_byte (default) | ocsort | bytetrack | sort | simple |
+#' |:--|:--|:--|:--|:--|:--|
+#' | `motion` | kalman | kalman | kalman | kalman | linear |
+#' | `assignment` | hungarian | hungarian | hungarian | hungarian | greedy |
+#' | `second_pass` | TRUE | FALSE | TRUE | FALSE | FALSE |
+#' | `oru`, `ocm`, `ocr` | TRUE | TRUE | FALSE | FALSE | FALSE |
+#' | `fuse_score` | FALSE | FALSE | TRUE | FALSE | FALSE |
+#' | `distance_stage` | FALSE | FALSE | FALSE | FALSE | TRUE |
+#' | `match_iou` | 0.3 | 0.3 | 0.2 | 0.3 | 0.25 |
+#' | `max_lost` | 30 | 30 | 30 | 30 | 15 |
+#'
+#' @param motion Motion model, `"linear"` (exponentially smoothed constant velocity) or
+#'   `"kalman"` (constant-velocity Kalman filter on centre, width and height).
+#' @param assignment `"greedy"` or `"hungarian"` (optimal).
+#' @param second_pass ByteTrack second association of low-score detections. Tracks seen
+#'   only once are then removed as soon as they miss a frame.
+#' @param oru,ocm,ocr OC-SORT observation-centric re-update, momentum and recovery.
+#'   `oru` needs `motion = "kalman"`.
+#' @param fuse_score Multiply the IoU by the detection score in the first association.
+#' @param distance_stage Add a final centroid-distance association (within `max_dist`),
+#'   useful for small or fast objects whose boxes do not overlap between frames.
+#' @param high_thresh Score from which a detection takes part in the main association.
+#'   Defaults to `conf_threshold`.
+#' @param low_thresh Lowest score used by the second pass (default 0.1).
+#' @param new_track_thresh Score needed to start a track. Defaults to `high_thresh`.
+#' @param match_iou Minimum IoU (times the score if `fuse_score`) of the main association.
+#' @param second_iou Minimum IoU of the ByteTrack second pass (default 0.5).
+#' @param max_lost Inferred frames an unmatched track is kept.
+#' @param max_dist Largest centroid distance, in pixels, of the distance stage (default
+#'   150; the `"simple"` tracker does not use values below 150).
+#' @param delta_t Observation interval used to estimate the direction of motion (`ocm`).
+#' @param inertia Weight of the direction consistency term (`ocm`).
+#'
+#' @return A named list with the settings that were supplied.
+#' @export
+#' @examples
+#' video_tracker_control(max_lost = 60, low_thresh = 0.05)
+video_tracker_control <- function(motion = NULL,
+                                  assignment = NULL,
+                                  second_pass = NULL,
+                                  oru = NULL,
+                                  ocm = NULL,
+                                  ocr = NULL,
+                                  fuse_score = NULL,
+                                  distance_stage = NULL,
+                                  high_thresh = NULL,
+                                  low_thresh = NULL,
+                                  new_track_thresh = NULL,
+                                  match_iou = NULL,
+                                  second_iou = NULL,
+                                  max_lost = NULL,
+                                  max_dist = NULL,
+                                  delta_t = NULL,
+                                  inertia = NULL) {
+  if (!is.null(motion)) motion <- match.arg(motion, c("linear", "kalman"))
+  if (!is.null(assignment)) assignment <- match.arg(assignment, c("greedy", "hungarian"))
+  out <- mget(names(formals()), envir = environment())
+  out[!vapply(out, is.null, logical(1))]
+}
+
+# Merge the preset of `tracker`, the legacy `...` arguments (max_dist, min_iou,
+# max_lost) and the user's `tracker_control` into the list sent to the C++ tracker.
+.resolve_tracker_config <- function(tracker, control, conf_threshold, dots) {
+  if (is.null(control)) control <- list()
+  if (!is.list(control) || (length(control) > 0L && (is.null(names(control)) || any(!nzchar(names(control)))))) {
+    cli::cli_abort("{.arg tracker_control} must be a named list; see {.fn video_tracker_control}.")
+  }
+  unknown <- setdiff(names(control), names(formals(video_tracker_control)))
+  if (length(unknown) > 0L) {
+    cli::cli_abort("Unknown {.arg tracker_control} setting{?s}: {.val {unknown}}.")
+  }
+  control <- do.call(video_tracker_control, control)
+  oc <- tracker %in% c("ocsort", "ocsort_byte")
+  byte <- tracker %in% c("bytetrack", "ocsort_byte")
+  simple <- tracker == "simple"
+  cfg <- list(
+    motion = if (simple) "linear" else "kalman",
+    assignment = if (simple) "greedy" else "hungarian",
+    second_pass = byte,
+    oru = oc,
+    ocm = oc,
+    ocr = oc,
+    fuse_score = tracker == "bytetrack",
+    distance_stage = simple,
+    high_thresh = conf_threshold,
+    low_thresh = 0.1,
+    new_track_thresh = NULL,
+    match_iou = if (simple) 0.25 else if (tracker == "bytetrack") 0.2 else 0.3,
+    second_iou = 0.5,
+    max_lost = if (simple) 15L else 30L,
+    max_dist = 150,
+    delta_t = 3L,
+    inertia = 0.2
+  )
+  if ("max_dist" %in% names(dots)) cfg$max_dist <- as.numeric(dots$max_dist)
+  if ("min_iou" %in% names(dots)) cfg$match_iou <- as.numeric(dots$min_iou)
+  if ("max_lost" %in% names(dots)) cfg$max_lost <- as.integer(dots$max_lost)
+  for (nm in names(control)) cfg[[nm]] <- control[[nm]]
+  if (is.null(cfg$new_track_thresh)) cfg$new_track_thresh <- cfg$high_thresh
+  cfg$max_lost <- as.integer(cfg$max_lost)
+  cfg$delta_t <- as.integer(cfg$delta_t)
+  cfg$kalman <- cfg$motion == "kalman"
+  cfg$hungarian <- cfg$assignment == "hungarian"
+  if (cfg$oru && !cfg$kalman) {
+    cli::cli_alert_warning("{.code oru} needs {.code motion = \"kalman\"} and is ignored.")
+    cfg$oru <- FALSE
+  }
+  # The untouched "simple" preset runs the original association code
+  structural <- c("motion", "assignment", "second_pass", "oru", "ocm", "ocr", "fuse_score",
+                  "distance_stage", "high_thresh", "low_thresh", "new_track_thresh",
+                  "second_iou", "delta_t", "inertia")
+  cfg$extended <- !simple || any(names(control) %in% structural)
+  cfg$method <- if (simple && cfg$extended) "custom" else tracker
+  cfg
+}
+
 #' Real-Time Video Object Detection with YOLO (ONNX Runtime)
 #'
 #' Performs real-time object detection and tracking on video files (.mp4, .avi,
@@ -853,21 +974,30 @@ frame_to_img <- function(video,
 #' }
 #'
 #' \subsection{Multi-Object Tracking and Unique Entity Counting}{
-#' When `track = TRUE`, a C++ tracking-by-detection tracker in the SORT lineage associates
-#' detections across inferred frames. It is a greedy two-stage IoU-and-distance tracker with a
-#' constant-velocity motion model (it is not a Kalman filter and does not implement ByteTrack or
-#' BoT-SORT). On each inferred frame, every track is predicted forward by its velocity; detections
-#' of the same class are matched first by IoU with the predicted box (pairs with IoU >= `min_iou`,
-#' default 0.25, highest first) and then, for what is left, by centroid distance (<= `max_dist`,
-#' default 150 px, closest first). Matched tracks update their velocity by exponential smoothing
-#' (\eqn{v \leftarrow 0.7 v_{obs} + 0.3 v_{prev}}{v <- 0.7 v_obs + 0.3 v_prev}); unmatched tracks
-#' are coasted by their velocity for up to `max_lost` (default 15) inferred frames; unmatched
-#' detections start new tracks, which are drawn and counted only after `min_frames` hits.
-#' `min_iou`, `max_dist`, `max_lost` and `max_history` can be passed through `...`. There is no
-#' covariance estimate, no globally optimal (Hungarian) assignment, no second pass over
-#' low-confidence detections, no camera-motion compensation and no appearance (re-identification)
-#' features, so identities may switch after long occlusions, abrupt direction changes, in dense
-#' crowds or with a moving camera.
+#' When `track = TRUE`, a C++ tracking-by-detection tracker associates detections of the
+#' same class across inferred frames. The method is chosen with `tracker`:
+#' \itemize{
+#'   \item `"ocsort_byte"` (default): `"ocsort"` plus the low-score second pass of
+#'     `"bytetrack"`. It is the most complete option.
+#'   \item `"ocsort"`: `"sort"` plus observation-centric re-update, momentum and recovery.
+#'   \item `"bytetrack"`: `"sort"` plus a second association pass over low-score
+#'     detections, with score-weighted IoU in the first pass.
+#'   \item `"sort"`: constant-velocity Kalman filter and optimal (Hungarian) assignment
+#'     on the IoU between predicted and detected boxes.
+#'   \item `"simple"`: the former tracker. Greedy IoU association followed by greedy
+#'     centroid-distance association (`max_dist`, default 150 px), with an exponentially
+#'     smoothed velocity instead of a Kalman filter.
+#' }
+#' In all of them, unmatched tracks are carried by the motion model for up to `max_lost`
+#' inferred frames, and new tracks are drawn and counted only after `min_frames` hits.
+#' Individual components and thresholds are set with [video_tracker_control()];
+#' `min_iou`, `max_dist`, `max_lost` and `max_history` passed through `...` are still
+#' honoured. These are implementations of the published association rules inside this
+#' pipeline, not ports of the reference code (for instance, the returned boxes are the
+#' detected ones, not the filtered ones). None of the methods compensates camera motion or
+#' uses appearance (re-identification) features. The methods other than `"simple"` rely on
+#' box overlap between consecutive inferred frames, so very small or fast objects that do
+#' not overlap may need `distance_stage = TRUE`, a smaller `infer_every` or `"simple"`.
 #' \itemize{
 #'   \item \strong{Unique Objects (\eqn{U})}: Persistent IDs (\verb{#1}, \verb{#2}, ...) track physical entities over time,
 #'     preventing double-counting when calculating true entity abundance:
@@ -928,6 +1058,14 @@ frame_to_img <- function(video,
 #'   to retain all detections.
 #' @param interpolate_box Logical. Whether to temporally interpolate bounding box positions for tracked objects across briefly lost or occluded frames using velocity motion vectors (default `FALSE`). In practice, a confirmed track that misses a detection on an inferred frame keeps being drawn at its velocity-extrapolated position for up to `max_lost` inferred frames.
 #' @param interpolate_mask Logical. Whether to interpolate instance segmentation masks alongside interpolated bounding boxes (default `FALSE`).
+#' @param tracker Association method used when tracking: `"ocsort_byte"` (default),
+#'   `"ocsort"`, `"bytetrack"`, `"sort"` or `"simple"`; see the tracking section. Passing
+#'   this argument with a value other than `"simple"` turns `track` on. With
+#'   `"ocsort_byte"` and `"bytetrack"` the network is run with the confidence
+#'   `low_thresh` (default 0.1) while tracking, so that weak detections can extend
+#'   existing tracks; they never start a track.
+#' @param tracker_control Named list overriding individual settings of `tracker`, usually
+#'   built with [video_tracker_control()].
 #' @param trail Logical. Whether to draw historical trajectory motion trail lines behind tracked objects when `track = TRUE`. Defaults to `FALSE`.
 #' @param cex Size factor for label text (default `1.0`). Use smaller values (e.g., `cex = 0.2` or `0.5`)
 #'   to reduce text size for dense scenes or many objects.
@@ -1222,7 +1360,11 @@ video_detect_dl <- function(video = 0,
                             max_det = 0,
                             as_job = FALSE,
                             verbose = TRUE,
+                            tracker = c("ocsort_byte", "ocsort", "bytetrack", "sort", "simple"),
+                            tracker_control = list(),
                             ...) {
+  tracker_given <- !missing(tracker) || !missing(tracker_control)
+  tracker <- match.arg(tracker)
   if (isTRUE(as_job)) {
     if (requireNamespace("rstudioapi", quietly = TRUE) && rstudioapi::isAvailable() && rstudioapi::hasFun("jobRunScript")) {
       call_args <- match.call(expand.dots = TRUE)
@@ -1515,9 +1657,20 @@ video_detect_dl <- function(video = 0,
   if (!"show_class" %in% names(dots) && !"show_labels" %in% names(dots) && f_scale_obj <= 0.3 && (isTRUE(track) || !is.null(count_line))) {
     show_class <- FALSE
   }
-  track_max_dist <- if ("max_dist" %in% names(dots)) as.numeric(dots$max_dist) else 150.0
-  track_min_iou <- if ("min_iou" %in% names(dots)) as.numeric(dots$min_iou) else 0.25
-  track_max_lost <- if ("max_lost" %in% names(dots)) as.integer(dots$max_lost) else 15L
+  # Asking for a specific tracker implies tracking
+  if (tracker_given && (tracker != "simple" || length(tracker_control) > 0L)) {
+    track <- TRUE
+  }
+  trk_cfg <- .resolve_tracker_config(tracker, tracker_control, conf_threshold, dots)
+  track_max_dist <- trk_cfg$max_dist
+  track_min_iou <- trk_cfg$match_iou
+  track_max_lost <- trk_cfg$max_lost
+  # ByteTrack needs the low-score detections too; the tracker separates them again
+  det_conf_threshold <- if (trk_cfg$second_pass && (isTRUE(track) || !is.null(count_line))) {
+    min(conf_threshold, trk_cfg$low_thresh)
+  } else {
+    conf_threshold
+  }
   track_max_history <- if ("max_history" %in% names(dots)) as.integer(dots$max_history) else 30L
   if ("interpolate_box" %in% names(dots)) interpolate_box <- dots$interpolate_box
   if ("interp_box" %in% names(dots)) interpolate_box <- dots$interp_box
@@ -1892,7 +2045,7 @@ video_detect_dl <- function(video = 0,
         tensor_vec = bm_feed,
         orig_w = feed_w,
         orig_h = feed_h,
-        conf_threshold = conf_threshold,
+        conf_threshold = det_conf_threshold,
         iou_threshold = iou_threshold,
         model_path = model_file,
         lib_path = lib_path,
@@ -1933,7 +2086,7 @@ video_detect_dl <- function(video = 0,
       tensor_vec = bm_feed,
       orig_w = feed_w,
       orig_h = feed_h,
-      conf_threshold = conf_threshold,
+      conf_threshold = det_conf_threshold,
       iou_threshold = iou_threshold,
       model_path = model_file,
       lib_path = lib_path,
@@ -1966,7 +2119,7 @@ video_detect_dl <- function(video = 0,
         tile_y = as.integer(rep(ys, each = length(xs))),
         tile_w = as.integer(sw),
         tile_h = as.integer(sh),
-        conf_threshold = conf_threshold,
+        conf_threshold = det_conf_threshold,
         iou_threshold = iou_threshold,
         model_path = model_file,
         lib_path = lib_path,
@@ -1998,7 +2151,7 @@ video_detect_dl <- function(video = 0,
           tensor_vec = tile_bm,
           orig_w = sw,
           orig_h = sh,
-          conf_threshold = conf_threshold,
+          conf_threshold = det_conf_threshold,
           iou_threshold = iou_threshold,
           model_path = model_file,
           lib_path = lib_path,
@@ -2065,8 +2218,28 @@ video_detect_dl <- function(video = 0,
   # pointer (state is updated in place; only per-frame outputs come back to R), instead
   # of round-tripping the full state list through R on every frame.
   track_state <- tracker_create_cpp()
+  if (trk_cfg$extended) {
+    tracker_configure_cpp(track_state, trk_cfg)
+    if (isTRUE(verbose)) cli::cli_alert_info("Tracker: {.val {trk_cfg$method}}.")
+  }
   total_count_val <- 0L
   in_zone_val <- 0L
+  # Frames without any detection must still advance the extended trackers, so that
+  # lost tracks age and the motion model keeps one step per inferred frame.
+  .age_tracker <- function(t_now, fw, fh, line, zone) {
+    if (!trk_cfg$extended || !(isTRUE(track) || !is.null(count_line)) ||
+        tracker_n_tracks_cpp(track_state) == 0L) {
+      return(NULL)
+    }
+    tracker_update_cpp(
+      tracker = track_state, xmin = numeric(0), ymin = numeric(0), xmax = numeric(0),
+      ymax = numeric(0), labels = character(0), scores = numeric(0), count_line = line,
+      roi = zone, max_dist = track_max_dist, min_iou = track_min_iou,
+      max_lost = track_max_lost, max_history = track_max_history, current_time = t_now,
+      frame_w = fw, frame_h = fh, interpolate_box = FALSE, interpolate_mask = FALSE,
+      min_hits = min_hits_val
+    )
+  }
 
   # ============================================================================
   # MODE A: LIVE WEBCAM STREAMING (NATIVE C++ MEDIA FOUNDATION)
@@ -2383,6 +2556,8 @@ video_detect_dl <- function(video = 0,
               }
             }
 
+            det_rows <- df_b$orig_idx
+
             if ((isTRUE(track) || !is.null(count_line))) {
               t_trk_start <- Sys.time()
               track_res <- NULL
@@ -2510,9 +2685,22 @@ video_detect_dl <- function(video = 0,
               df_b <- .populate_seg_stats_df(df_b, raw_res, num_boxes_orig)
             }
 
+            if ((isTRUE(track) || !is.null(count_line)) && is.matrix(raw_res$keypoints) &&
+                nrow(raw_res$keypoints) == length(det_rows) && nrow(df_b) > 0L) {
+              # the tracker may drop or reorder detections
+              kp_rows <- match(df_b$orig_idx, det_rows)
+              if (!anyNA(kp_rows)) raw_res$keypoints <- raw_res$keypoints[kp_rows, , drop = FALSE]
+            }
+
             has_kpts <- !is.null(raw_res$keypoints) && is.matrix(raw_res$keypoints) && ncol(raw_res$keypoints) == 51 && nrow(raw_res$keypoints) == nrow(df_b)
             if (has_kpts) {
               kpt_mat_pass <- raw_res$keypoints
+            }
+          } else {
+            aged <- .age_tracker(round(t_elapsed, 3), orig_w, orig_h, line_coords, roi_coords)
+            if (!is.null(aged)) {
+              total_count_val <- aged$total_count
+              in_zone_val <- aged$in_zone
             }
           }
 
@@ -3191,6 +3379,8 @@ video_detect_dl <- function(video = 0,
               }
             }
 
+            det_rows <- df_b$orig_idx
+
             if ((isTRUE(track) || !is.null(count_line))) {
               t_trk_start <- Sys.time()
               track_res <- NULL
@@ -3319,6 +3509,13 @@ video_detect_dl <- function(video = 0,
               df_b <- .populate_seg_stats_df(df_b, raw_res, num_boxes_orig)
             }
 
+            if ((isTRUE(track) || !is.null(count_line)) && is.matrix(raw_res$keypoints) &&
+                nrow(raw_res$keypoints) == length(det_rows) && nrow(df_b) > 0L) {
+              # the tracker may drop or reorder detections
+              kp_rows <- match(df_b$orig_idx, det_rows)
+              if (!anyNA(kp_rows)) raw_res$keypoints <- raw_res$keypoints[kp_rows, , drop = FALSE]
+            }
+
             has_kpts <- !is.null(raw_res$keypoints) && is.matrix(raw_res$keypoints) && ncol(raw_res$keypoints) == 51 && nrow(raw_res$keypoints) == nrow(df_b)
             if (has_kpts) {
               kpt_mat_pass <- raw_res$keypoints
@@ -3329,6 +3526,11 @@ video_detect_dl <- function(video = 0,
               xmin = numeric(0), ymin = numeric(0), xmax = numeric(0), ymax = numeric(0),
               label = character(0), score = numeric(0), class_id = integer(0)
             ), 0L)
+            aged <- .age_tracker(t_sec, src_w, src_h, line_coords, roi_coords)
+            if (!is.null(aged)) {
+              total_count_val <<- aged$total_count
+              in_zone_val <<- aged$in_zone
+            }
           }
 
           if (save_crops && nrow(df_b) > 0L) {
@@ -4198,6 +4400,10 @@ video_detect_dl <- function(video = 0,
     }
   }
   if (isTRUE(track)) res$min_frames <- min_frames
+  if (isTRUE(track) || !is.null(count_line)) {
+    res$tracker <- trk_cfg$method
+    res$tracker_control <- trk_cfg
+  }
   if (!is.null(all_kpts) && nrow(all_kpts) > 0) res$keypoints <- all_kpts
   if (!is.null(roi)) {
     res$roi <- roi

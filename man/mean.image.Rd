@@ -4,7 +4,7 @@
 \alias{mean.image}
 \title{Mean method for \code{image} objects}
 \usage{
-mean.image(x, ..., na.rm = FALSE)
+\method{mean}{image}(x, ..., na.rm = FALSE)
 }
 \arguments{
 \item{x}{An \code{image} object.}

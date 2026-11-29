@@ -4,7 +4,7 @@
 \alias{as.raster.image}
 \title{Convert \code{image} to standard R raster matrix}
 \usage{
-as.raster.image(x, ...)
+\method{as.raster}{image}(x, ...)
 }
 \arguments{
 \item{x}{An \code{image} object.}

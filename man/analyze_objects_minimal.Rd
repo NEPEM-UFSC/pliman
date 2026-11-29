@@ -72,7 +72,7 @@ analyze_objects_minimal(
   ...
 )
 
-plot.anal_obj_ls_minimal(
+\method{plot}{anal_obj_ls_minimal}(
   x,
   which = "measure",
   measure = "area",

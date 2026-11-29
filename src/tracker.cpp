@@ -4,6 +4,8 @@
 #include <cmath>
 #include <algorithm>
 #include <map>
+#include <deque>
+#include "tracker_assoc.h"
 
 using namespace Rcpp;
 
@@ -119,6 +121,32 @@ struct TrackObj {
   int hits;
   int consecutive_hits;
   bool confirmed;
+  // Used only by the extended trackers ("sort", "bytetrack", "ocsort")
+  plmtrk::KalmanBox kf;        // current filter
+  plmtrk::KalmanBox kf_obs;    // filter right after the last observation (OC-SORT ORU)
+  bool kf_ready = false;
+  double obs_cx = 0.0, obs_cy = 0.0, obs_w = 0.0, obs_h = 0.0;  // last observation
+  double dir_x = 0.0, dir_y = 0.0;                             // observed motion direction
+  std::deque<std::pair<int, std::pair<double, double> > > obs;  // (step, centre)
+};
+
+// Association settings. The default (`extended = false`) is the "simple" tracker.
+struct TrackerConfig {
+  bool extended = false;
+  bool kalman = false;
+  bool hungarian = false;
+  bool second_pass = false;     // ByteTrack: second pass over low-score detections
+  bool oru = false;             // OC-SORT: observation-centric re-update
+  bool ocm = false;             // OC-SORT: observation-centric momentum
+  bool ocr = false;             // OC-SORT: observation-centric recovery
+  bool fuse_score = false;
+  bool distance_stage = false;
+  double high_thresh = 0.25;
+  double low_thresh = 0.10;
+  double new_track_thresh = 0.25;
+  double second_iou = 0.5;
+  int delta_t = 3;
+  double inertia = 0.2;
 };
 
 struct CrossingEvent {
@@ -129,6 +157,8 @@ struct CrossingEvent {
 };
 
 struct TrackerState {
+  TrackerConfig cfg;
+  int step = 0;   // number of update calls (one per inferred frame)
   int next_id = 1;
   int total_count = 0;
   std::vector<TrackObj> tracks;
@@ -220,7 +250,9 @@ static Rcpp::List tracker_state_to_list(const TrackerState& S) {
 }
 
 static void tracker_state_from_list(Rcpp::List state, TrackerState& S, int min_hits) {
+  const TrackerConfig cfg = S.cfg;
   S = TrackerState();
+  S.cfg = cfg;
   if (state.containsElementNamed("next_id")) S.next_id = Rcpp::as<int>(state["next_id"]);
   if (state.containsElementNamed("total_count")) S.total_count = Rcpp::as<int>(state["total_count"]);
 
@@ -303,6 +335,284 @@ static void tracker_state_from_list(Rcpp::List state, TrackerState& S, int min_h
   }
 }
 
+// Remember an observation (detection) of a track.
+static void track_store_observation(TrackObj& t, const TrackerConfig& cfg, int step,
+                                    double cx, double cy, double w, double h) {
+  if (!t.obs.empty()) {
+    // direction from the observation delta_t steps back to the new one
+    std::pair<double, double> ref = t.obs.back().second;
+    for (const auto& o : t.obs) {
+      if (o.first >= step - cfg.delta_t) {
+        ref = o.second;
+        break;
+      }
+    }
+    const double dx = cx - ref.first, dy = cy - ref.second;
+    const double len = std::sqrt(dx * dx + dy * dy);
+    if (len > 1e-6) {
+      t.dir_x = dx / len;
+      t.dir_y = dy / len;
+    }
+  }
+  t.obs.push_back(std::make_pair(step, std::make_pair(cx, cy)));
+  while ((int)t.obs.size() > cfg.delta_t + 1) t.obs.pop_front();
+  t.obs_cx = cx;
+  t.obs_cy = cy;
+  t.obs_w = w;
+  t.obs_h = h;
+}
+
+// SORT / ByteTrack / OC-SORT association and state update for one frame.
+// Fills det_matched / det_to_track / track_matched for the shared code that follows.
+static void tracker_associate_extended(
+    TrackerState& S,
+    const Rcpp::NumericVector& xmin, const Rcpp::NumericVector& ymin,
+    const Rcpp::NumericVector& xmax, const Rcpp::NumericVector& ymax,
+    const std::vector<std::string>& det_labels,
+    const std::vector<double>& det_score,
+    const std::vector<double>& ncx, const std::vector<double>& ncy,
+    const Rcpp::IntegerVector& cids, bool has_cids,
+    const Rcpp::IntegerVector& mids, bool has_mids,
+    double max_dist, double match_iou, int max_lost, int max_history, int min_hits,
+    std::vector<bool>& det_matched, std::vector<bool>& track_matched,
+    std::vector<int>& det_to_track
+) {
+  const TrackerConfig& cfg = S.cfg;
+  std::vector<TrackObj>& tracks = S.tracks;
+  const int num_dets = (int)det_labels.size();
+  const int num_tracks = (int)tracks.size();
+  const int step = S.step;
+
+  // 1. Predict every track
+  std::vector<double> pcx(num_tracks), pcy(num_tracks), pw(num_tracks), ph(num_tracks);
+  for (int i = 0; i < num_tracks; ++i) {
+    TrackObj& t = tracks[i];
+    if (cfg.kalman) {
+      if (!t.kf_ready) {
+        const double w = t.xmax - t.xmin, h = t.ymax - t.ymin;
+        t.kf.init(t.cx, t.cy, w, h);
+        t.kf_obs = t.kf;
+        t.kf_ready = true;
+        if (t.obs.empty()) track_store_observation(t, cfg, step - 1, t.cx, t.cy, w, h);
+      }
+      t.kf.predict(t.lost > 0);
+      pcx[i] = t.kf.cx.x;
+      pcy[i] = t.kf.cy.x;
+      pw[i] = std::max(0.0, t.kf.w.x);
+      ph[i] = std::max(0.0, t.kf.h.x);
+    } else {
+      pcx[i] = t.cx + t.vx;
+      pcy[i] = t.cy + t.vy;
+      pw[i] = t.xmax - t.xmin;
+      ph[i] = t.ymax - t.ymin;
+    }
+  }
+
+  // 2. Split detections by score
+  std::vector<int> high, low;
+  for (int j = 0; j < num_dets; ++j) {
+    if (det_score[j] >= cfg.high_thresh) {
+      high.push_back(j);
+    } else if (cfg.second_pass && det_score[j] >= cfg.low_thresh) {
+      low.push_back(j);
+    }
+  }
+
+  // ByteTrack treats a track seen only once as tentative: it is matched last and is
+  // removed as soon as it misses a frame.
+  auto tentative = [&](int i) { return cfg.second_pass && tracks[i].hits <= 1; };
+
+  auto accept = [&](const std::vector<plmtrk::Candidate>& cand) {
+    const std::vector<plmtrk::Candidate> sel =
+      plmtrk::assign_pairs(cand, num_tracks, num_dets, cfg.hungarian);
+    for (const plmtrk::Candidate& c : sel) {
+      if (track_matched[c.row] || det_matched[c.col]) continue;
+      track_matched[c.row] = true;
+      det_matched[c.col] = true;
+      det_to_track[c.col] = c.row;
+    }
+  };
+
+  // IoU based candidates between a set of tracks and a set of detections
+  auto iou_stage = [&](const std::vector<int>& trk, const std::vector<int>& det,
+                       double thresh, bool use_last_obs, bool fuse, bool momentum) {
+    std::vector<plmtrk::Candidate> cand;
+    for (int i : trk) {
+      const TrackObj& t = tracks[i];
+      const bool lo = use_last_obs && t.obs_w > 0.0;
+      const double cx = lo ? t.obs_cx : pcx[i], cy = lo ? t.obs_cy : pcy[i];
+      const double w = lo ? t.obs_w : pw[i], h = lo ? t.obs_h : ph[i];
+      for (int j : det) {
+        if (det_matched[j] || t.label != det_labels[j]) continue;
+        const double iou = compute_iou(cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0,
+                                       xmin[j], ymin[j], xmax[j], ymax[j]);
+        const double sim = fuse ? iou * det_score[j] : iou;
+        if (sim < thresh || iou <= 0.0) continue;
+        double gain = sim - thresh + 1e-6;
+        if (momentum && (t.dir_x != 0.0 || t.dir_y != 0.0) && !t.obs.empty()) {
+          std::pair<double, double> ref = t.obs.back().second;
+          for (const auto& o : t.obs) {
+            if (o.first >= step - cfg.delta_t) {
+              ref = o.second;
+              break;
+            }
+          }
+          const double dx = ncx[j] - ref.first, dy = ncy[j] - ref.second;
+          const double len = std::sqrt(dx * dx + dy * dy);
+          if (len > 1e-6) {
+            const double c = std::max(-1.0, std::min(1.0, (dx * t.dir_x + dy * t.dir_y) / len));
+            const double half_pi = std::acos(0.0);
+            gain += cfg.inertia * det_score[j] * (half_pi - std::acos(c)) / (2.0 * half_pi);
+          }
+        }
+        cand.push_back({i, j, std::max(gain, 1e-9)});
+      }
+    }
+    accept(cand);
+  };
+
+  auto unmatched_tracks = [&](bool want_tentative, bool only_tracked) {
+    std::vector<int> v;
+    for (int i = 0; i < num_tracks; ++i) {
+      if (track_matched[i] || tentative(i) != want_tentative) continue;
+      if (only_tracked && tracks[i].lost > 0) continue;
+      v.push_back(i);
+    }
+    return v;
+  };
+
+  // 3. First association: established tracks x high-score detections
+  iou_stage(unmatched_tracks(false, false), high, match_iou, false, cfg.fuse_score, cfg.ocm);
+  // 4. ByteTrack: tracks seen in the previous frame x low-score detections
+  if (cfg.second_pass) {
+    iou_stage(unmatched_tracks(false, true), low, cfg.second_iou, false, false, false);
+  }
+  // 5. OC-SORT recovery: compare with the last observation instead of the prediction
+  if (cfg.ocr) {
+    iou_stage(unmatched_tracks(false, false), high, match_iou, true, false, false);
+  }
+  // 6. Tentative tracks x remaining high-score detections
+  if (cfg.second_pass) {
+    iou_stage(unmatched_tracks(true, false), high, std::max(match_iou, 0.3), false, cfg.fuse_score, false);
+  }
+  // 7. Optional centroid-distance stage (small or fast objects with no box overlap)
+  if (cfg.distance_stage) {
+    std::vector<plmtrk::Candidate> cand;
+    for (int i = 0; i < num_tracks; ++i) {
+      if (track_matched[i]) continue;
+      for (int j : high) {
+        if (det_matched[j] || tracks[i].label != det_labels[j]) continue;
+        const double dx = pcx[i] - ncx[j], dy = pcy[i] - ncy[j];
+        const double d = std::sqrt(dx * dx + dy * dy);
+        if (d <= max_dist) cand.push_back({i, j, max_dist - d + 1e-6});
+      }
+    }
+    accept(cand);
+  }
+
+  auto push_history = [&](TrackObj& t, double x, double y) {
+    t.history_x.push_back(x);
+    t.history_y.push_back(y);
+    if ((int)t.history_x.size() > max_history) {
+      t.history_x.erase(t.history_x.begin());
+      t.history_y.erase(t.history_y.begin());
+    }
+  };
+
+  // 8. Update matched tracks
+  for (int j = 0; j < num_dets; ++j) {
+    if (!det_matched[j]) continue;
+    const int i = det_to_track[j];
+    TrackObj& t = tracks[i];
+    const double w = xmax[j] - xmin[j], h = ymax[j] - ymin[j];
+    const bool was_lost = t.lost > 0;
+    const double last_cx = t.obs.empty() ? t.cx : t.obs_cx;
+    const double last_cy = t.obs.empty() ? t.cy : t.obs_cy;
+
+    if (cfg.kalman) {
+      if (cfg.oru && was_lost) {
+        // OC-SORT: rewind to the last observation and filter a virtual straight path
+        const int gap = t.lost + 1;
+        const double ow = t.obs_w, oh = t.obs_h;
+        t.kf = t.kf_obs;
+        for (int k = 1; k <= gap; ++k) {
+          const double f = (double)k / (double)gap;
+          t.kf.predict(false);
+          t.kf.update(last_cx + f * (ncx[j] - last_cx), last_cy + f * (ncy[j] - last_cy),
+                      ow + f * (w - ow), oh + f * (h - oh));
+        }
+      } else {
+        t.kf.update(ncx[j], ncy[j], w, h);
+      }
+      t.kf_obs = t.kf;
+      t.vx = t.kf.cx.v;
+      t.vy = t.kf.cy.v;
+    } else {
+      const double gap = (double)(t.lost + 1);
+      const double cur_vx = (ncx[j] - last_cx) / gap;
+      const double cur_vy = (ncy[j] - last_cy) / gap;
+      if (t.age <= 1) {
+        t.vx = cur_vx;
+        t.vy = cur_vy;
+      } else {
+        t.vx = 0.7 * cur_vx + 0.3 * t.vx;
+        t.vy = 0.7 * cur_vy + 0.3 * t.vy;
+      }
+    }
+
+    // A recovered track is tested against the counting line along the path from its
+    // last observation, so a crossing made while it was hidden is not missed.
+    t.prev_cx = was_lost ? last_cx : t.cx;
+    t.prev_cy = was_lost ? last_cy : t.cy;
+    t.cx = ncx[j];
+    t.cy = ncy[j];
+    t.xmin = xmin[j];
+    t.ymin = ymin[j];
+    t.xmax = xmax[j];
+    t.ymax = ymax[j];
+    t.lost = 0;
+    t.age += 1;
+    t.hits += 1;
+    t.consecutive_hits += 1;
+    if (t.hits >= min_hits || t.consecutive_hits >= min_hits) t.confirmed = true;
+    t.score = det_score[j];
+    t.class_id = (has_cids && j < cids.size()) ? cids[j] : 0;
+    t.mask_id = (has_mids && j < mids.size()) ? mids[j] : (j + 1);
+    t.mask_shift_x = 0.0;
+    t.mask_shift_y = 0.0;
+    if (t.count_flash > 0) t.count_flash -= 1;
+    track_store_observation(t, cfg, step, ncx[j], ncy[j], w, h);
+    push_history(t, ncx[j], ncy[j]);
+  }
+
+  // 9. Coast unmatched tracks
+  for (int i = 0; i < num_tracks; ++i) {
+    if (track_matched[i]) continue;
+    TrackObj& t = tracks[i];
+    const bool drop = tentative(i);
+    t.lost += 1;
+    if (drop) t.lost = std::max(t.lost, max_lost + 1);
+    t.consecutive_hits = 0;
+    if (t.count_flash > 0) t.count_flash -= 1;
+    const double dx = pcx[i] - t.cx, dy = pcy[i] - t.cy;
+    t.prev_cx = t.cx;
+    t.prev_cy = t.cy;
+    t.cx = pcx[i];
+    t.cy = pcy[i];
+    t.xmin = pcx[i] - pw[i] / 2.0;
+    t.xmax = pcx[i] + pw[i] / 2.0;
+    t.ymin = pcy[i] - ph[i] / 2.0;
+    t.ymax = pcy[i] + ph[i] / 2.0;
+    if (cfg.kalman) {
+      t.vx = t.kf.cx.v;
+      t.vy = t.kf.cy.v;
+    }
+    t.mask_shift_x += dx;
+    t.mask_shift_y += dy;
+    push_history(t, t.cx, t.cy);
+  }
+}
+
 static Rcpp::List tracker_step(
     TrackerState& S,
     Rcpp::NumericVector xmin,
@@ -361,6 +671,13 @@ static Rcpp::List tracker_step(
     ncy[j] = (ymin[j] + ymax[j]) / 2.0;
   }
 
+  S.step += 1;
+  const bool extended = S.cfg.extended;
+  std::vector<double> det_score(num_dets);
+  for (int j = 0; j < num_dets; ++j) {
+    det_score[j] = (!Rcpp::NumericVector::is_na(scores[j])) ? scores[j] : 0.8;
+  }
+
   // Precompute track predicted positions using linear velocity
   std::vector<double> pred_cx(num_tracks), pred_cy(num_tracks);
   std::vector<double> pred_xmin(num_tracks), pred_ymin(num_tracks);
@@ -387,8 +704,14 @@ static Rcpp::List tracker_step(
     double score;
   };
 
-  // Two-step Global Optimal Matching:
-  if (num_tracks > 0 && num_dets > 0) {
+  if (extended) {
+    tracker_associate_extended(S, xmin, ymin, xmax, ymax, det_labels, det_score, ncx, ncy,
+                               cids, has_cids, mids, has_mids, max_dist, min_iou, max_lost,
+                               max_history, min_hits, det_matched, track_matched, det_to_track);
+  }
+
+  // "simple" tracker: two-stage greedy matching
+  if (!extended && num_tracks > 0 && num_dets > 0) {
     // Step 1: IoU matching with predicted bounding boxes (highest IoU first)
     std::vector<MatchPair> iou_pairs;
     for (int i = 0; i < num_tracks; ++i) {
@@ -450,7 +773,7 @@ static Rcpp::List tracker_step(
   }
 
   // Update matched tracks state and velocity
-  for (int j = 0; j < num_dets; ++j) {
+  for (int j = 0; !extended && j < num_dets; ++j) {
     if (det_matched[j]) {
       int i = det_to_track[j];
       double cur_vx = ncx[j] - tracks[i].cx;
@@ -495,7 +818,7 @@ static Rcpp::List tracker_step(
   }
 
   // Increment lost count for unmatched tracks and linearly propagate position
-  for (int i = 0; i < num_tracks; ++i) {
+  for (int i = 0; !extended && i < num_tracks; ++i) {
     if (!track_matched[i]) {
       tracks[i].lost += 1;
       tracks[i].consecutive_hits = 0;
@@ -634,6 +957,8 @@ static Rcpp::List tracker_step(
 
   // Create new tracks for unmatched detections
   for (int j = 0; j < num_dets; ++j) {
+    // Extended trackers start tracks only from sufficiently confident detections
+    if (extended && det_score[j] < S.cfg.new_track_thresh) continue;
     if (!det_matched[j]) {
       TrackObj nt;
       nt.id = next_id++;
@@ -664,6 +989,16 @@ static Rcpp::List tracker_step(
       nt.mask_id = (has_mids && j < mids.size()) ? mids[j] : (j + 1);
       nt.mask_shift_x = 0.0;
       nt.mask_shift_y = 0.0;
+
+      if (extended) {
+        const double w = xmax[j] - xmin[j], h = ymax[j] - ymin[j];
+        if (S.cfg.kalman) {
+          nt.kf.init(nt.cx, nt.cy, w, h);
+          nt.kf_obs = nt.kf;
+          nt.kf_ready = true;
+        }
+        track_store_observation(nt, S.cfg, S.step, nt.cx, nt.cy, w, h);
+      }
 
       tracks.push_back(nt);
       det_to_track[j] = (int)tracks.size() - 1;
@@ -961,6 +1296,33 @@ SEXP tracker_create_cpp() {
   return ptr;
 }
 
+// Set the association settings (a list as built by .resolve_tracker_config()).
+// [[Rcpp::export]]
+void tracker_configure_cpp(SEXP tracker, Rcpp::List config) {
+  TrackerConfig& c = tracker_from_xptr(tracker)->cfg;
+  auto flag = [&](const char* nm, bool& x) {
+    if (config.containsElementNamed(nm)) x = Rcpp::as<bool>(config[nm]);
+  };
+  auto num = [&](const char* nm, double& x) {
+    if (config.containsElementNamed(nm)) x = Rcpp::as<double>(config[nm]);
+  };
+  flag("extended", c.extended);
+  flag("kalman", c.kalman);
+  flag("hungarian", c.hungarian);
+  flag("second_pass", c.second_pass);
+  flag("oru", c.oru);
+  flag("ocm", c.ocm);
+  flag("ocr", c.ocr);
+  flag("fuse_score", c.fuse_score);
+  flag("distance_stage", c.distance_stage);
+  num("high_thresh", c.high_thresh);
+  num("low_thresh", c.low_thresh);
+  num("new_track_thresh", c.new_track_thresh);
+  num("second_iou", c.second_iou);
+  num("inertia", c.inertia);
+  if (config.containsElementNamed("delta_t")) c.delta_t = std::max(1, Rcpp::as<int>(config["delta_t"]));
+}
+
 // [[Rcpp::export]]
 Rcpp::List tracker_update_cpp(
     SEXP tracker,
@@ -1022,7 +1384,10 @@ void tracker_import_state_cpp(SEXP tracker, Rcpp::List state, int min_hits = 1) 
 
 // [[Rcpp::export]]
 void tracker_reset_cpp(SEXP tracker) {
-  *tracker_from_xptr(tracker) = TrackerState();
+  TrackerState* S = tracker_from_xptr(tracker);
+  const TrackerConfig cfg = S->cfg;
+  *S = TrackerState();
+  S->cfg = cfg;
 }
 
 // ---------------------------------------------------------------------------

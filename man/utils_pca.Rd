@@ -18,7 +18,7 @@ get_biplot(
   expand = NULL
 )
 
-plot.pca(x, type = "var", which = "contrib", axis = 1, ...)
+\method{plot}{pca}(x, type = "var", which = "contrib", axis = 1, ...)
 }
 \arguments{
 \item{x}{\itemize{

@@ -50,9 +50,13 @@ Rcpp::List pliman_clock_info_cpp() {
   }
   double tick_ns = 1e9 * static_cast<double>(steady_clock::period::num) /
     static_cast<double>(steady_clock::period::den);
+  // Copy the value: binding the static member by reference (as Rcpp::Named does)
+  // makes unoptimised builds (-O0, devtools::load_all/document) emit a second
+  // definition of it, which fails to link on Windows (static libstdc++).
+  const bool is_steady = steady_clock::is_steady;
   return Rcpp::List::create(
     Rcpp::Named("clock") = "std::chrono::steady_clock",
-    Rcpp::Named("is_steady") = steady_clock::is_steady,
+    Rcpp::Named("is_steady") = is_steady,
     Rcpp::Named("tick_ns") = tick_ns,
     Rcpp::Named("resolution_ns") = min_step * 1e6
   );

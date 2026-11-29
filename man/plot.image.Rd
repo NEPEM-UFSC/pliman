@@ -4,7 +4,7 @@
 \alias{plot.image}
 \title{Plot method for \code{image} objects}
 \usage{
-plot.image(
+\method{plot}{image}(
   x,
   y = NULL,
   colormode = NULL,

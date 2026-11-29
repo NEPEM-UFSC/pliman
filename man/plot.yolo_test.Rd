@@ -4,7 +4,7 @@
 \alias{plot.yolo_test}
 \title{Plot Diagnostic and Validation Graphs for YOLO Test Results}
 \usage{
-plot.yolo_test(
+\method{plot}{yolo_test}(
   x,
   which = c("all", "confusion", "counts", "pr", "iou", "f1"),
   ncol = NULL,

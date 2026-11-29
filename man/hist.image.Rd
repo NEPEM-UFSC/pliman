@@ -4,7 +4,7 @@
 \alias{hist.image}
 \title{Compute and Plot Histogram for an \code{image} Object}
 \usage{
-hist.image(
+\method{hist}{image}(
   x,
   nbins = 256,
   plot = TRUE,

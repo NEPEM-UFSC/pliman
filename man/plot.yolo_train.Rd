@@ -4,7 +4,7 @@
 \alias{plot.yolo_train}
 \title{Plot Diagnostic Evaluations and Performance Curves for YOLO Models}
 \usage{
-plot.yolo_train(
+\method{plot}{yolo_train}(
   x,
   which = c("all", "metrics", "confusion_matrix_norm", "confusion_matrix", "pr_curve",
     "f1_curve", "results", "labels"),

@@ -262,6 +262,10 @@
 #' @param crop_to_objects Logical. If `TRUE`, crops the image to the bounding box containing all detected objects plus a margin (default: `FALSE`).
 #' @param crop_margin Numeric. Margin fraction added around the object bounding box when `crop_to_objects = TRUE` (default: `0.05`, i.e., 5%).
 #' @param box_margin Safety margin (padding proportion) added around detected bounding boxes before segmenting with Meta SAM 2.1 (e.g. `0.05` expands 5% on each side). Prevents masks from cutting off object borders. Defaults to `0.05` (5%).
+#'   It is used only for segmentation with SAM: with `task = "detect"`, the boxes written to
+#'   the labels are the detected boxes, without margin (in earlier versions they were
+#'   enlarged by `box_margin` on each side, i.e. 10% wider and taller with the default).
+#'   To expand detection labels on purpose, pass `pad` (fraction per side) through `...`.
 #' @param sahi Logical. If `TRUE`, applies Slicing-Aided Hyper Inference (SAHI) during YOLO pre-labeling,
 #'   dividing high-resolution images into overlapping slices to detect small and crowded objects with high precision. Defaults to `FALSE`.
 #' @param slice_height,slice_width Integer dimensions (in pixels) for SAHI slices. Defaults to `640`.
@@ -583,6 +587,12 @@ yolo_dataset_export <- function(img,
   }
   if ("box_margin" %in% names(dots)) box_margin <- as.numeric(dots$box_margin[1])
   if ("margin" %in% names(dots)) box_margin <- as.numeric(dots$margin[1])
+  # Padding of the boxes written as detection labels. `box_margin` is a safety margin for
+  # SAM 2.1 only; applying it to detection labels made every box 2 * box_margin larger
+  # than the object (10% with the default). Boxes can still be expanded on purpose with
+  # `pad` (fraction per side) passed through `...`.
+  det_pad <- if ("pad" %in% names(dots)) as.numeric(dots$pad[1]) else 0
+  if (!is.finite(det_pad) || det_pad < 0) det_pad <- 0
   if ("sahi" %in% names(dots)) sahi <- isTRUE(dots$sahi)
   if ("sahi_if" %in% names(dots)) sahi_if <- dots$sahi_if
   sahi_metric <- match.arg(sahi_metric)
@@ -612,7 +622,7 @@ yolo_dataset_export <- function(img,
     "show_polygon", "polygon", "show_points", "points", "point", "show_point", "labels",
     "lower_size", "upper_size", "size_mode", "sahi", "sahi_if", "sahi_metric", "sahi_if_empty", "slice_height", "slice_width",
     "overlap_height_ratio", "overlap_width_ratio", "match_metric", "match_threshold", "full_image_inference",
-    "as_job"
+    "as_job", "pad"
   ))]
   split_ratio <- as.numeric(split_ratio)
   if (length(split_ratio) == 1L) {
@@ -1266,7 +1276,8 @@ yolo_dataset_export <- function(img,
       }
 
       if (identical(task, "detect")) {
-        pad_val <- if (is.numeric(box_margin) && length(box_margin) >= 1L && !is.na(box_margin[1]) && box_margin[1] > 0) box_margin[1] else 0
+        # detection labels are the detected boxes, without the SAM safety margin
+        pad_val <- det_pad
         if (isTRUE(sahi)) {
           y_res <- image_detect_sahi(
             curr_img,

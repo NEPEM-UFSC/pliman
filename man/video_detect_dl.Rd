@@ -93,6 +93,8 @@ video_detect_dl(
   max_det = 0,
   as_job = FALSE,
   verbose = TRUE,
+  tracker = c("ocsort_byte", "ocsort", "bytetrack", "sort", "simple"),
+  tracker_control = list(),
   ...
 )
 
@@ -184,6 +186,8 @@ video_detect(
   max_det = 0,
   as_job = FALSE,
   verbose = TRUE,
+  tracker = c("ocsort_byte", "ocsort", "bytetrack", "sort", "simple"),
+  tracker_control = list(),
   ...
 )
 }
@@ -408,6 +412,16 @@ after non-maximum suppression, highest scores first. \code{0} (default) keeps al
 
 \item{verbose}{Logical. Whether to show progress messages.}
 
+\item{tracker}{Association method used when tracking: \code{"ocsort_byte"} (default),
+\code{"ocsort"}, \code{"bytetrack"}, \code{"sort"} or \code{"simple"}; see the tracking section. Passing
+this argument with a value other than \code{"simple"} turns \code{track} on. With
+\code{"ocsort_byte"} and \code{"bytetrack"} the network is run with the confidence
+\code{low_thresh} (default 0.1) while tracking, so that weak detections can extend
+existing tracks; they never start a track.}
+
+\item{tracker_control}{Named list overriding individual settings of \code{tracker}, usually
+built with \code{\link[=video_tracker_control]{video_tracker_control()}}.}
+
 \item{...}{Additional arguments passed to graphics plotting functions or aliases
 (\code{camera}, \code{cam}, \code{device}, \code{infer}, \code{inference}, \code{save}, \code{return_df}, \code{return_detections}).}
 }
@@ -554,21 +568,30 @@ Quantifies the proportional dominance of the most abundant single class in the a
 }
 
 \subsection{Multi-Object Tracking and Unique Entity Counting}{
-When \code{track = TRUE}, a C++ tracking-by-detection tracker in the SORT lineage associates
-detections across inferred frames. It is a greedy two-stage IoU-and-distance tracker with a
-constant-velocity motion model (it is not a Kalman filter and does not implement ByteTrack or
-BoT-SORT). On each inferred frame, every track is predicted forward by its velocity; detections
-of the same class are matched first by IoU with the predicted box (pairs with IoU >= \code{min_iou},
-default 0.25, highest first) and then, for what is left, by centroid distance (<= \code{max_dist},
-default 150 px, closest first). Matched tracks update their velocity by exponential smoothing
-(\eqn{v \leftarrow 0.7 v_{obs} + 0.3 v_{prev}}{v <- 0.7 v_obs + 0.3 v_prev}); unmatched tracks
-are coasted by their velocity for up to \code{max_lost} (default 15) inferred frames; unmatched
-detections start new tracks, which are drawn and counted only after \code{min_frames} hits.
-\code{min_iou}, \code{max_dist}, \code{max_lost} and \code{max_history} can be passed through \code{...}. There is no
-covariance estimate, no globally optimal (Hungarian) assignment, no second pass over
-low-confidence detections, no camera-motion compensation and no appearance (re-identification)
-features, so identities may switch after long occlusions, abrupt direction changes, in dense
-crowds or with a moving camera.
+When \code{track = TRUE}, a C++ tracking-by-detection tracker associates detections of the
+same class across inferred frames. The method is chosen with \code{tracker}:
+\itemize{
+\item \code{"ocsort_byte"} (default): \code{"ocsort"} plus the low-score second pass of
+\code{"bytetrack"}. It is the most complete option.
+\item \code{"ocsort"}: \code{"sort"} plus observation-centric re-update, momentum and recovery.
+\item \code{"bytetrack"}: \code{"sort"} plus a second association pass over low-score
+detections, with score-weighted IoU in the first pass.
+\item \code{"sort"}: constant-velocity Kalman filter and optimal (Hungarian) assignment
+on the IoU between predicted and detected boxes.
+\item \code{"simple"}: the former tracker. Greedy IoU association followed by greedy
+centroid-distance association (\code{max_dist}, default 150 px), with an exponentially
+smoothed velocity instead of a Kalman filter.
+}
+In all of them, unmatched tracks are carried by the motion model for up to \code{max_lost}
+inferred frames, and new tracks are drawn and counted only after \code{min_frames} hits.
+Individual components and thresholds are set with \code{\link[=video_tracker_control]{video_tracker_control()}};
+\code{min_iou}, \code{max_dist}, \code{max_lost} and \code{max_history} passed through \code{...} are still
+honoured. These are implementations of the published association rules inside this
+pipeline, not ports of the reference code (for instance, the returned boxes are the
+detected ones, not the filtered ones). None of the methods compensates camera motion or
+uses appearance (re-identification) features. The methods other than \code{"simple"} rely on
+box overlap between consecutive inferred frames, so very small or fast objects that do
+not overlap may need \code{distance_stage = TRUE}, a smaller \code{infer_every} or \code{"simple"}.
 \itemize{
 \item \strong{Unique Objects (\eqn{U})}: Persistent IDs (\verb{#1}, \verb{#2}, ...) track physical entities over time,
 preventing double-counting when calculating true entity abundance:

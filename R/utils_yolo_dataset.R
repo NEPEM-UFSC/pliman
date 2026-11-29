@@ -1548,6 +1548,112 @@ yolo_dataset_combine <- yolo_dataset_merge
 }
 
 
+# Random zoom (scale) augmentation that keeps the canvas size, as in Ultralytics'
+# `scale` hyper-parameter. With `f > 1` the image is enlarged and a random W x H window is
+# cropped; with `f < 1` it is shrunk and pasted at a random position on a `bg_col` canvas.
+# Labels (boxes, polygons, oriented boxes and keypoints) are mapped with the same affine
+# transform; objects cut by the border are kept only when at least `min_area` of their
+# area remains visible, and keypoints that leave the image become absent (v = 0).
+.yolo_scale_image_labels <- function(img, lines, f, bg_col = "white", min_area = 0.10) {
+  W <- dim(img)[1]
+  H <- dim(img)[2]
+  Ws <- max(1L, as.integer(round(W * f)))
+  Hs <- max(1L, as.integer(round(H * f)))
+  cm <- attr(img, "colormode") %||% "Color"
+  rs <- image_resize(img, width = Ws, height = Hs, filter = "bilinear", verbose = FALSE)
+  src <- image_data(rs)
+  if (length(dim(src)) == 2L) dim(src) <- c(dim(src), 1L)
+  nch <- dim(src)[3]
+
+  if (f >= 1) {
+    ox <- if (Ws > W) sample.int(Ws - W + 1L, 1L) - 1L else 0L
+    oy <- if (Hs > H) sample.int(Hs - H + 1L, 1L) - 1L else 0L
+    out <- src[ox + seq_len(min(W, Ws)), oy + seq_len(min(H, Hs)), , drop = FALSE]
+    tx <- -ox
+    ty <- -oy
+  } else {
+    px <- sample.int(W - Ws + 1L, 1L) - 1L
+    py <- sample.int(H - Hs + 1L, 1L) - 1L
+    bg <- if (is.numeric(bg_col)) {
+      rep_len(as.numeric(bg_col), nch)
+    } else {
+      tryCatch(grDevices::col2rgb(bg_col)[, 1] / 255, error = function(e) rep(1, 3))
+    }
+    bg <- rep_len(bg, nch)
+    out <- if (is.raw(src)) raw(W * H * nch) else numeric(W * H * nch)
+    dim(out) <- c(W, H, nch)
+    for (k in seq_len(nch)) {
+      out[, , k] <- if (is.raw(src)) as.raw(round(bg[k] * 255)) else bg[k]
+    }
+    out[px + seq_len(Ws), py + seq_len(Hs), ] <- src
+    tx <- px
+    ty <- py
+  }
+  if (nch == 1L) dim(out) <- dim(out)[1:2]
+  out_im <- as_image(out, colormode = cm)
+
+  sx <- Ws / W
+  sy <- Hs / H
+  W_out <- dim(out)[1]
+  H_out <- dim(out)[2]
+  fmt <- function(v) sprintf("%.6f", v)
+  new_lines <- character(0)
+  for (ln in lines) {
+    vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1]]))
+    if (length(vals) < 5L || anyNA(vals)) next
+    cid <- as.integer(vals[1])
+    is_pose <- length(vals) > 5L && (length(vals) - 5L) %% 3L == 0L
+    if (length(vals) == 5L || is_pose) {
+      x1 <- (vals[2] - vals[4] / 2) * W * sx + tx
+      x2 <- (vals[2] + vals[4] / 2) * W * sx + tx
+      y1 <- (vals[3] - vals[5] / 2) * H * sy + ty
+      y2 <- (vals[3] + vals[5] / 2) * H * sy + ty
+      cx1 <- max(0, x1); cx2 <- min(W_out, x2)
+      cy1 <- max(0, y1); cy2 <- min(H_out, y2)
+      if ((cx2 - cx1) < 2 || (cy2 - cy1) < 2) next
+      full <- max(1e-9, (x2 - x1) * (y2 - y1))
+      if ((cx2 - cx1) * (cy2 - cy1) / full < min_area) next
+      box <- fmt(c((cx1 + cx2) / (2 * W_out), (cy1 + cy2) / (2 * H_out),
+                   (cx2 - cx1) / W_out, (cy2 - cy1) / H_out))
+      if (!is_pose) {
+        new_lines <- c(new_lines, paste(c(cid, box), collapse = " "))
+      } else {
+        k_raw <- vals[6:length(vals)]
+        nk <- length(k_raw) %/% 3L
+        k_out <- character(nk * 3L)
+        for (k in seq_len(nk)) {
+          kx <- k_raw[(k - 1L) * 3L + 1L] * W * sx + tx
+          ky <- k_raw[(k - 1L) * 3L + 2L] * H * sy + ty
+          kv <- as.integer(k_raw[(k - 1L) * 3L + 3L])
+          if (kv > 0L && kx >= 0 && kx <= W_out && ky >= 0 && ky <= H_out) {
+            k_out[(k - 1L) * 3L + 1:2] <- fmt(c(kx / W_out, ky / H_out))
+          } else {
+            k_out[(k - 1L) * 3L + 1:2] <- fmt(c(0, 0))
+            kv <- 0L
+          }
+          k_out[(k - 1L) * 3L + 3L] <- as.character(kv)
+        }
+        new_lines <- c(new_lines, paste(c(cid, box, k_out), collapse = " "))
+      }
+    } else {
+      # polygon or oriented box: class x1 y1 x2 y2 ...
+      co <- vals[-1]
+      xs <- co[seq(1, length(co), by = 2)] * W * sx + tx
+      ys <- co[seq(2, length(co), by = 2)] * H * sy + ty
+      bw <- max(xs) - min(xs); bh <- max(ys) - min(ys)
+      vw <- min(W_out, max(xs)) - max(0, min(xs))
+      vh <- min(H_out, max(ys)) - max(0, min(ys))
+      if (vw < 2 || vh < 2) next
+      if (vw * vh / max(1e-9, bw * bh) < min_area) next
+      nx <- pmax(0, pmin(1, xs / W_out))
+      ny <- pmax(0, pmin(1, ys / H_out))
+      new_lines <- c(new_lines, paste(c(cid, fmt(as.vector(rbind(nx, ny)))), collapse = " "))
+    }
+  }
+  list(image = out_im, labels = new_lines)
+}
+
+
 # ==============================================================================
 # 4. OFFLINE DATA AUGMENTATION (yolo_dataset_augment)
 # ==============================================================================
@@ -1556,8 +1662,8 @@ yolo_dataset_combine <- yolo_dataset_merge
 #' @aliases yolo_dataset_aug
 #' @description
 #' `yolo_dataset_augment()` applies robust offline geometric and photometric augmentations
-#' (horizontal/vertical flips, 90/180/270 rotations, brightness, contrast, noise, and blur)
-#' to a YOLO dataset. Crucially, all bounding boxes and segmentation polygon vertices
+#' (horizontal/vertical flips, 90/180/270 rotations, random zoom (`scale`), brightness,
+#' contrast, noise, and blur) to a YOLO dataset. Crucially, all bounding boxes and segmentation polygon vertices
 #' are dynamically recomputed with mathematical precision to match the transformed images.
 #'
 #' Augmentations are exclusively applied to the `train/` split, strictly keeping `val/`
@@ -1575,7 +1681,7 @@ yolo_dataset_combine <- yolo_dataset_merge
 #'   \item \code{copies = 3L}: Generates \strong{3 distinct augmented variants per original training image} (quadrupling training size).
 #' }
 #'
-#' The parameters (\code{rotate}, \code{flip_h}, \code{flip_v}, \code{brightness},
+#' The parameters (\code{rotate}, \code{flip_h}, \code{flip_v}, \code{scale}, \code{brightness},
 #' \code{contrast}, \code{noise}, \code{blur}) define the \emph{pool of eligible transformations}.
 #' Rather than generating a full Cartesian grid product of all possible combinations, the
 #' function samples a unique combination of transformations for each copy requested.
@@ -1608,6 +1714,20 @@ yolo_dataset_combine <- yolo_dataset_merge
 #' @param perspective_z Numeric vector of length 2 giving `c(min, max)` roll angle range around Z in degrees (default: `c(20, 40)`).
 #'   If given as a positive range (e.g. `c(15, 30)`), samples random positive or negative rolls between 20 and 40 degrees.
 #' @param perspective_scale Numeric vector of length 2 giving `c(min, max)` zoom scale range (default: `c(0.95, 1.05)`).
+#' @param scale Random zoom (scale) augmentation that keeps the image size, equivalent to the
+#'   `scale` hyper-parameter of Ultralytics. Objects appear at other sizes, which makes the
+#'   model robust to the distance between camera and objects. Can be `FALSE` (default),
+#'   `TRUE` (zoom factor sampled uniformly from `scale_range`), a single number `s`
+#'   (Ultralytics convention: factor sampled from `c(1 - s, 1 + s)`, e.g. `scale = 0.5`
+#'   gives `0.5` to `1.5`), or a numeric range `c(min, max)`. With a factor above 1 the
+#'   image is enlarged and a random window of the original size is cropped; below 1 it is
+#'   shrunk and pasted at a random position on a `bg_col` canvas. Boxes, polygons and
+#'   keypoints are recomputed. Defined after the other arguments for backward compatibility.
+#' @param scale_range Numeric vector of length 2 giving `c(min, max)` zoom factors used when
+#'   `scale = TRUE` (default: `c(0.5, 1.5)`).
+#' @param scale_min_area Minimum fraction (between 0 and 1) of an object's area that must
+#'   remain inside the image after a zoom-in crop for the object to be kept (default `0.10`,
+#'   as in Ultralytics).
 #' @param bg_col Background fill color for exposed canvas (default: `"white"`).
 #' @param brightness Logical. Allow random brightness jitter (default: `FALSE`).
 #' @param brightness_range Numeric vector of length 2 giving `c(min, max)` brightness scaling factors (default: `c(0.6, 1.2)`).
@@ -1688,6 +1808,9 @@ yolo_dataset_combine <- yolo_dataset_merge
 #'                                 permute = TRUE,
 #'                                 permute_prob = 0.5,
 #'                                 permute_fill = "border_slices")
+#'
+#' # 6. Random zoom between 0.5x and 1.5x (objects closer to and farther from the camera)
+#' ds_scale <- yolo_dataset_augment("dataset_cafe", scale = 0.5, bg_col = "grey45")
 yolo_dataset_augment <- function(data,
                                  out_dir = NULL,
                                  total_imgs = NULL,
@@ -1737,6 +1860,9 @@ yolo_dataset_augment <- function(data,
                                  verbose = TRUE,
                                  progress = TRUE,
                                  as_job = FALSE,
+                                 scale = FALSE,
+                                 scale_range = c(0.5, 1.5),
+                                 scale_min_area = 0.10,
                                  ...) {
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
@@ -2288,12 +2414,36 @@ yolo_dataset_augment <- function(data,
   persp_sampler <- .get_perspective_sampler(perspective, perspective_x, perspective_y, perspective_z, perspective_scale)
   is_fixed_rot <- is.numeric(rotate) && length(rotate) == 1L && rotate[1] != 0
 
+  # Zoom (scale) limits: TRUE -> scale_range; s -> c(1 - s, 1 + s); c(min, max) -> range
+  scale_lims <- if (isTRUE(scale)) {
+    range(as.numeric(scale_range))
+  } else if (is.numeric(scale) && length(scale) == 1L && scale > 0) {
+    c(max(0.05, 1 - scale), 1 + scale)
+  } else if (is.numeric(scale) && length(scale) >= 2L) {
+    range(as.numeric(scale))
+  } else {
+    NULL
+  }
+  if (!is.null(scale_lims)) {
+    scale_lims[1] <- max(0.05, scale_lims[1])
+    if (diff(scale_lims) <= 0 && abs(scale_lims[1] - 1) < 1e-6) scale_lims <- NULL
+  }
+  scale_min_area <- max(0, min(1, as.numeric(scale_min_area[1])))
+  .sample_scale <- function() {
+    if (is.null(scale_lims)) return(1)
+    f <- if (diff(scale_lims) == 0) scale_lims[1] else runif(1, scale_lims[1], scale_lims[2])
+    # a factor within 2% of 1 would be a wasted copy: draw once more
+    if (abs(f - 1) < 0.02 && diff(scale_lims) > 0) f <- runif(1, scale_lims[1], scale_lims[2])
+    f
+  }
+
   .sample_chosen_ops <- function() {
     eligible_ops <- character(0)
     if (isTRUE(flip_h)) eligible_ops <- c(eligible_ops, "flip_h")
     if (isTRUE(flip_v)) eligible_ops <- c(eligible_ops, "flip_v")
     if (!isFALSE(rotate) && !identical(rotate, 0)) eligible_ops <- c(eligible_ops, "rot")
     if (!is.null(persp_sampler)) eligible_ops <- c(eligible_ops, "persp")
+    if (!is.null(scale_lims)) eligible_ops <- c(eligible_ops, "scale")
     if (isTRUE(brightness)) eligible_ops <- c(eligible_ops, "bright")
     if (isTRUE(contrast)) eligible_ops <- c(eligible_ops, "contrast")
     if (isTRUE(noise)) eligible_ops <- c(eligible_ops, "noise")
@@ -2304,6 +2454,7 @@ yolo_dataset_augment <- function(data,
       return(list(
         do_fh = FALSE, do_fv = FALSE, do_rot = FALSE, ang = 0,
         do_persp = FALSE, persp_pars = NULL,
+        do_scale = FALSE, sfac = 1,
         do_bright = FALSE, do_contrast = FALSE, do_noise = FALSE,
         do_blur = FALSE, do_cutout = FALSE
       ))
@@ -2322,6 +2473,7 @@ yolo_dataset_augment <- function(data,
       do_fv <- "flip_v" %in% chosen
       do_rot <- "rot" %in% chosen
       do_persp <- "persp" %in% chosen
+      do_scale <- "scale" %in% chosen
       do_bright <- "bright" %in% chosen
       do_contrast <- "contrast" %in% chosen
       do_noise <- "noise" %in% chosen
@@ -2359,6 +2511,7 @@ yolo_dataset_augment <- function(data,
       do_rot <- (ang != 0) && (is_fixed_rot || runif(1) > 0.35)
       persp_pars <- if (!is.null(persp_sampler)) persp_sampler() else NULL
       do_persp <- !is.null(persp_pars) && (runif(1) > 0.4)
+      do_scale <- !is.null(scale_lims) && (runif(1) > 0.4)
       do_bright <- isTRUE(brightness) && (runif(1) > 0.35)
       do_contrast <- isTRUE(contrast) && (runif(1) > 0.4)
       do_noise <- isTRUE(noise) && (runif(1) > 0.45)
@@ -2366,7 +2519,7 @@ yolo_dataset_augment <- function(data,
       do_cutout <- isTRUE(cutout) && (runif(1) > 0.4)
 
       # Ensure at least one eligible transformation is performed
-      if (!do_fh && !do_fv && (!do_rot || ang == 0) && !do_persp && !do_bright && !do_contrast && !do_noise && !do_blur && !do_cutout) {
+      if (!do_fh && !do_fv && (!do_rot || ang == 0) && !do_persp && !do_scale && !do_bright && !do_contrast && !do_noise && !do_blur && !do_cutout) {
         forced <- .sample_one(eligible_ops)
         if (forced == "flip_h") do_fh <- TRUE
         else if (forced == "flip_v") do_fv <- TRUE
@@ -2379,6 +2532,7 @@ yolo_dataset_augment <- function(data,
           do_persp <- TRUE
           persp_pars <- if (!is.null(persp_sampler)) persp_sampler() else NULL
         }
+        else if (forced == "scale") do_scale <- TRUE
         else if (forced == "bright") do_bright <- TRUE
         else if (forced == "contrast") do_contrast <- TRUE
         else if (forced == "noise") do_noise <- TRUE
@@ -2390,6 +2544,7 @@ yolo_dataset_augment <- function(data,
     list(
       do_fh = do_fh, do_fv = do_fv, do_rot = do_rot, ang = ang,
       do_persp = do_persp, persp_pars = persp_pars,
+      do_scale = do_scale, sfac = if (do_scale) .sample_scale() else 1,
       do_bright = do_bright, do_contrast = do_contrast, do_noise = do_noise,
       do_blur = do_blur, do_cutout = do_cutout
     )
@@ -2557,6 +2712,10 @@ yolo_dataset_augment <- function(data,
           if (do_rot && ang != 0) {
             cur_im <- image_rotate(cur_im, angle = ang, bg_col = bg_col, plot = FALSE)
           }
+          if (isTRUE(ops$do_scale)) {
+            cur_im <- .yolo_scale_image_labels(cur_im, character(0), ops$sfac, bg_col = bg_col,
+                                               min_area = scale_min_area)$image
+          }
 
           if (do_contrast) {
             c_lim <- if (length(contrast_range) == 1L) {
@@ -2615,6 +2774,7 @@ yolo_dataset_augment <- function(data,
             ang_str <- if (ang_r < 0) paste0("_", abs(ang_r)) else as.character(ang_r)
             applied_ops <- c(applied_ops, paste0("rot", ang_str))
           }
+          if (isTRUE(ops$do_scale)) applied_ops <- c(applied_ops, sprintf("scale%03d", round(ops$sfac * 100)))
           if (do_bright) applied_ops <- c(applied_ops, "bright")
           if (do_contrast) applied_ops <- c(applied_ops, "contrast")
           if (do_noise) applied_ops <- c(applied_ops, "noise")
@@ -2801,6 +2961,14 @@ yolo_dataset_augment <- function(data,
         cur_lines <- .yolo_transform_annotations(cur_lines, W_in, H_in, W_out, H_out, M_rot)
       }
 
+      # 5. Random zoom (scale), keeping the image size
+      if (isTRUE(ops$do_scale)) {
+        sc_res <- .yolo_scale_image_labels(cur_im, cur_lines, ops$sfac, bg_col = bg_col,
+                                           min_area = scale_min_area)
+        cur_im <- sc_res$image
+        cur_lines <- sc_res$labels
+      }
+
       if (do_contrast) {
         c_lim <- if (length(contrast_range) == 1L) {
           as.numeric(contrast_range)
@@ -2859,6 +3027,7 @@ yolo_dataset_augment <- function(data,
         ang_str <- if (ang_r < 0) paste0("_", abs(ang_r)) else as.character(ang_r)
         applied_ops <- c(applied_ops, paste0("rot", ang_str))
       }
+      if (isTRUE(ops$do_scale)) applied_ops <- c(applied_ops, sprintf("scale%03d", round(ops$sfac * 100)))
       if (do_bright) applied_ops <- c(applied_ops, "bright")
       if (do_contrast) applied_ops <- c(applied_ops, "contrast")
       if (do_noise) applied_ops <- c(applied_ops, "noise")
@@ -5976,9 +6145,10 @@ yolo_dataset_stats <- function(data, verbose = TRUE) {
 #' (sliding window) suitable for training YOLO object detection and instance segmentation models.
 #'
 #' It maps and adapts all existing YOLO bounding boxes (or polygons) to the local coordinate
-#' system of each tile, applying the standard truncation/preservation criterion: keeping
-#' objects whose center falls within the tile or whose intersection preserves at least 50%
-#' of the original area (configurable via `min_area_ratio` and `assign_by`).
+#' system of each tile, applying the truncation/preservation criterion: keeping
+#' objects whose center falls within the tile or whose intersection preserves at least 20%
+#' of the original area (configurable via `min_area_ratio` and `assign_by`), while masking
+#' out discarded border fragments when `mask_truncated = TRUE`.
 #'
 #' Crucially, data splitting across `train`, `val`, and `test` is performed at the **source image**
 #' level (or inherited from existing split directories), ensuring that all tiles derived from the
@@ -5997,7 +6167,7 @@ yolo_dataset_stats <- function(data, verbose = TRUE) {
 #' @param tile_size Integer or numeric vector of length 2 giving `c(width, height)`. Standard multiple of 32 (default: `640L`).
 #' @param overlap Numeric fraction of overlap between adjacent tiles (default: `0.20`, i.e., 20%). Ignored if `n_tiles` is set.
 #' @param n_tiles Optional integer or numeric vector of length 2 giving exact number of tiles per axis (e.g. `n_tiles = 5` or `n_tiles = c(5, 5)`). If provided, overrides `overlap`.
-#' @param min_area_ratio Minimum proportion of original object area preserved when truncated by a tile boundary (default: `0.50`, i.e., 50%).
+#' @param min_area_ratio Minimum proportion of original object area preserved when truncated by a tile boundary (default: `0.20`, i.e., 20%).
 #' @param assign_by Criterion for keeping truncated annotations: `"center_or_overlap"` (default, keeps if center is inside tile OR area ratio >= `min_area_ratio`), `"center_and_overlap"` (keeps only if center is inside AND area ratio >= `min_area_ratio`), `"center"` (only if center is inside), or `"overlap"` (only if area ratio >= `min_area_ratio`).
 #' @param min_box_size Minimum width/height in pixels for a cropped bounding box in the tile (default: `4`).
 #' @param mask_truncated Logical. If `TRUE` (default), objects truncated by the tile boundary that fail the
@@ -6060,7 +6230,7 @@ yolo_dataset_tiling <- function(data = NULL,
                                 tile_size = 640L,
                                 overlap = 0.20,
                                 n_tiles = NULL,
-                                min_area_ratio = 0.50,
+                                min_area_ratio = 0.20,
                                 assign_by = c("center_or_overlap", "center_and_overlap", "center", "overlap"),
                                 min_box_size = 4,
                                 mask_truncated = TRUE,

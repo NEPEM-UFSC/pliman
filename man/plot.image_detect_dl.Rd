@@ -4,7 +4,7 @@
 \alias{plot.image_detect_dl}
 \title{Plot method for \code{image_detect_dl} objects}
 \usage{
-plot.image_detect_dl(
+\method{plot}{image_detect_dl}(
   x,
   img = NULL,
   col = NULL,

@@ -4,7 +4,7 @@
 \alias{plot.image_shp}
 \title{S3 method \code{plot} for \code{image_shp} objects}
 \usage{
-plot.image_shp(
+\method{plot}{image_shp}(
   x,
   img = NULL,
   col_line = "black",

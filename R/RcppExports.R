@@ -1116,6 +1116,10 @@ tracker_create_cpp <- function() {
     .Call(`_pliman_tracker_create_cpp`)
 }
 
+tracker_configure_cpp <- function(tracker, config) {
+    invisible(.Call(`_pliman_tracker_configure_cpp`, tracker, config))
+}
+
 tracker_update_cpp <- function(tracker, xmin, ymin, xmax, ymax, labels, scores, count_line = NULL, roi = NULL, max_dist = 120.0, min_iou = 0.25, max_lost = 15L, max_history = 30L, current_time = -1.0, frame_w = 0L, frame_h = 0L, class_ids = NULL, mask_ids = NULL, interpolate_box = TRUE, interpolate_mask = TRUE, min_hits = 1L) {
     .Call(`_pliman_tracker_update_cpp`, tracker, xmin, ymin, xmax, ymax, labels, scores, count_line, roi, max_dist, min_iou, max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids, interpolate_box, interpolate_mask, min_hits)
 }
