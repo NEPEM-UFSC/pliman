@@ -689,6 +689,31 @@ rgb_to_hsb_cpp <- function(R_sexp, G_sexp, B_sexp) {
     .Call(`_pliman_rgb_to_hsb_cpp`, R_sexp, G_sexp, B_sexp)
 }
 
+#' Contours of the labels of an instance label image (fast)
+#'
+#' Same output as `extract_contours_cpp()`: a list with one slot per label value
+#' (`NULL` for absent labels) holding the boundary of the largest 8-connected piece of
+#' that label, as an integer matrix with columns `x` and `y`. Each label is processed
+#' only inside its bounding region, and labels are processed in parallel.
+#' @keywords internal
+#' @noRd
+instance_contours_cpp <- function(labels) {
+    .Call(`_pliman_instance_contours_cpp`, labels)
+}
+
+#' Every piece of each instance mask, for drawing (fast)
+#'
+#' Same output as the R helper `.mask_contour_parts()` (before this function existed):
+#' for each instance `k` in `1..num_inst`, an empty list when its mask (inside its box
+#' plus an 8-pixel margin) has fewer than two 8-connected pieces or none large enough,
+#' and otherwise the contours (double matrices with columns `x`, `y`) of the pieces with
+#' at least `max(50, 0.02 * n)` pixels, largest first.
+#' @keywords internal
+#' @noRd
+instance_contour_parts_cpp <- function(labels, num_inst, use_boxes, xmin, ymin, xmax, ymax) {
+    .Call(`_pliman_instance_contour_parts_cpp`, labels, num_inst, use_boxes, xmin, ymin, xmax, ymax)
+}
+
 median_filter_cpp <- function(img_sexp, nrow, ncol, nch, radius) {
     .Call(`_pliman_median_filter_cpp`, img_sexp, nrow, ncol, nch, radius)
 }

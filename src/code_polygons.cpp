@@ -1014,35 +1014,39 @@ DataFrame poly_measures_cpp(List contours, bool calc_pcv = false) {
         }
     }
 
-    return DataFrame::create(
-        Named("x") = wrap(mass_x),
-        Named("y") = wrap(mass_y),
-        Named("area") = wrap(area),
-        Named("area_ch") = wrap(area_ch),
-        Named("perimeter") = wrap(perimeter),
-        Named("radius_mean") = wrap(radius_mean),
-        Named("radius_min") = wrap(radius_min),
-        Named("radius_max") = wrap(radius_max),
-        Named("radius_sd") = wrap(radius_sd),
-        Named("radius_ratio") = wrap(radius_ratio),
-        Named("diam_mean") = wrap(diam_mean),
-        Named("diam_min") = wrap(diam_min),
-        Named("diam_max") = wrap(diam_max),
-        Named("caliper") = wrap(caliper),
-        Named("length") = wrap(length_m),
-        Named("width") = wrap(width_m),
-        Named("solidity") = wrap(solidity),
-        Named("convexity") = wrap(convexity),
-        Named("elongation") = wrap(elongation),
-        Named("circularity") = wrap(circularity),
-        Named("circularity_haralick") = wrap(circularity_haralick),
-        Named("circularity_norm") = wrap(circularity_norm),
-        Named("eccentricity") = wrap(eccentricity),
-        Named("maj_axis") = wrap(maj_axis),
-        Named("min_axis") = wrap(min_axis),
-        Named("theta") = wrap(theta),
-        Named("pcv") = wrap(pcv)
-    );
+    // The data frame is assembled directly (list + class + compact row names).
+    // DataFrame::create() with this many columns goes through R's as.data.frame(),
+    // which took most of the time of this function for a few dozen objects; the
+    // result is identical.
+    const std::vector<double>* cols[] = {
+        &mass_x, &mass_y, &area, &area_ch, &perimeter, &radius_mean, &radius_min,
+        &radius_max, &radius_sd, &radius_ratio, &diam_mean, &diam_min, &diam_max,
+        &caliper, &length_m, &width_m, &solidity, &convexity, &elongation,
+        &circularity, &circularity_haralick, &circularity_norm, &eccentricity,
+        &maj_axis, &min_axis, &theta, &pcv
+    };
+    const char* col_names[] = {
+        "x", "y", "area", "area_ch", "perimeter", "radius_mean", "radius_min",
+        "radius_max", "radius_sd", "radius_ratio", "diam_mean", "diam_min", "diam_max",
+        "caliper", "length", "width", "solidity", "convexity", "elongation",
+        "circularity", "circularity_haralick", "circularity_norm", "eccentricity",
+        "maj_axis", "min_axis", "theta", "pcv"
+    };
+    const int n_cols = (int)(sizeof(col_names) / sizeof(col_names[0]));
+    List out(n_cols);
+    CharacterVector names(n_cols);
+    for (int j = 0; j < n_cols; j++) {
+        out[j] = NumericVector(cols[j]->begin(), cols[j]->end());
+        names[j] = col_names[j];
+    }
+    out.attr("names") = names;
+    out.attr("class") = "data.frame";
+    if (n_contours > 0) {
+        out.attr("row.names") = IntegerVector::create(NA_INTEGER, -n_contours);
+    } else {
+        out.attr("row.names") = IntegerVector(0);
+    }
+    return out;
 }
 
 // [[Rcpp::export]]

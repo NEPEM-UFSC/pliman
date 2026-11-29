@@ -34,3 +34,4 @@ __pycache__
 ^src/.*\.dll$
 ^src/.*\.so$
 ^texput\.log$
+^\.claude$

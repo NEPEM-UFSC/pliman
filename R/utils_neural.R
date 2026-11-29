@@ -3282,19 +3282,25 @@ setup_onnx <- function(models = c("u2netp", "yolo26s", "dinov2"),
   # 5.7 Filter small artifacts / retain largest object
   if (min_area <= 0) {
     lbls <- bwlabel_cpp(mask)
-    if (max(lbls) > 0) {
+    n_lbl <- max(lbls)
+    if (n_lbl > 0) {
       # tabulate() on the integer labels instead of table(): no factor conversion of
-      # the full-resolution vector (same result: first label with the largest count)
-      tbl <- tabulate(lbls[lbls > 0])
+      # the full-resolution vector (same result: first label with the largest count).
+      # tabulate() ignores the 0 background, so no subset of the image is needed.
+      tbl <- tabulate(lbls, nbins = n_lbl)
       largest_id <- which.max(tbl)
       mask <- (lbls == largest_id)
     }
   } else {
     lbls <- bwlabel_cpp(mask)
-    if (max(lbls) > 0) {
-      tbl <- tabulate(lbls[lbls > 0])
-      keep_ids <- which(tbl >= min_area)
-      mask <- matrix(lbls %in% keep_ids, nrow = orig_w, ncol = orig_h)
+    n_lbl <- max(lbls)
+    if (n_lbl > 0) {
+      # tabulate() ignores the 0 background, so the full-resolution subset
+      # lbls[lbls > 0] is not needed; the kept labels are then looked up in a table
+      # instead of with %in% (same result, a fraction of the time on large images)
+      tbl <- tabulate(lbls, nbins = n_lbl)
+      keep_lut <- c(FALSE, tbl >= min_area)
+      mask <- matrix(keep_lut[lbls + 1L], nrow = orig_w, ncol = orig_h)
     }
   }
 
@@ -5504,7 +5510,8 @@ image_remove_bg_dl <- function(img,
   )
   summary_str <- .format_detection_summary(df_boxes$label)
   labels_img <- as_image(lbl_mat, colormode = "Grayscale", storage = "integer")
-  contornos <- extract_contours_cpp(lbl_mat)
+  # same output as extract_contours_cpp(), computed per label region and in parallel
+  contornos <- instance_contours_cpp(lbl_mat)
   feats <- if (length(contornos) > 0L) {
     tryCatch(poly_measures(contornos), error = function(e) data.frame())
   } else {
@@ -5799,10 +5806,13 @@ image_remove_bg_dl <- function(img,
   } else NULL
 
   contornos <- if (num_boxes > 0 && !is.null(lbl_mat) && is.matrix(lbl_mat)) {
-    extract_contours_cpp(lbl_mat)
+    # same output as extract_contours_cpp(), but each label is traced only inside its
+    # own region and labels run in parallel (instance masks cover a small part of the
+    # image, so a full-image scan per call was most of the cost)
+    instance_contours_cpp(lbl_mat)
   } else list()
 
-  # `extract_contours_cpp()` returns one slot per label id, so slot k belongs to
+  # `extract_contours_cpp()` (and `instance_contours_cpp()`) returns one slot per label id, so slot k belongs to
   # instance k and is NULL when that instance has no pixels left -- which happens when
   # it is fully overlapped by a higher-scoring instance (overlapping pixels keep the
   # best-scoring label) or when morphology removed its mask.
@@ -7422,7 +7432,7 @@ image_segment_dl <- function(img,
       } else if (isTRUE(mask) && !is.null(gs_res$labels) && num_inst > 0) {
         lbl_mat <- image_data(gs_res$labels)
         if (is.matrix(lbl_mat) && nrow(lbl_mat) == orig_w && ncol(lbl_mat) == orig_h) {
-          conts_all <- extract_contours_cpp(lbl_mat)
+          conts_all <- instance_contours_cpp(lbl_mat)
         }
       }
 
@@ -8659,6 +8669,14 @@ image_detect_dl <- function(img,
   nr <- nrow(lbl); nc <- ncol(lbl)
   use_boxes <- is.data.frame(boxes) && nrow(boxes) >= num_inst &&
     all(c("xmin", "ymin", "xmax", "ymax") %in% names(boxes))
+  # Compiled version (same output, all instances in one call and in parallel). The R
+  # implementation below is kept as a fallback.
+  fast <- tryCatch({
+    num <- function(v) if (use_boxes) as.numeric(boxes[[v]]) else numeric(0)
+    instance_contour_parts_cpp(lbl, as.integer(num_inst), use_boxes,
+                               num("xmin"), num("ymin"), num("xmax"), num("ymax"))
+  }, error = function(e) NULL)
+  if (!is.null(fast)) return(fast)
   lapply(seq_len(num_inst), function(k) {
     # Work inside the object's box (plus a margin) instead of the whole image: the
     # cost then scales with the object, not with the image (17 objects on a 2 MP

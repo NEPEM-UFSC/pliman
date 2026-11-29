@@ -853,8 +853,21 @@ frame_to_img <- function(video,
 #' }
 #'
 #' \subsection{Multi-Object Tracking and Unique Entity Counting}{
-#' When `track = TRUE`, a spatial-temporal Kalman filter tracking algorithm (SORT/ByteTrack)
-#' associates detections across consecutive frames using Intersection over Union (IoU) cost matrices:
+#' When `track = TRUE`, a C++ tracking-by-detection tracker in the SORT lineage associates
+#' detections across inferred frames. It is a greedy two-stage IoU-and-distance tracker with a
+#' constant-velocity motion model (it is not a Kalman filter and does not implement ByteTrack or
+#' BoT-SORT). On each inferred frame, every track is predicted forward by its velocity; detections
+#' of the same class are matched first by IoU with the predicted box (pairs with IoU >= `min_iou`,
+#' default 0.25, highest first) and then, for what is left, by centroid distance (<= `max_dist`,
+#' default 150 px, closest first). Matched tracks update their velocity by exponential smoothing
+#' (\eqn{v \leftarrow 0.7 v_{obs} + 0.3 v_{prev}}{v <- 0.7 v_obs + 0.3 v_prev}); unmatched tracks
+#' are coasted by their velocity for up to `max_lost` (default 15) inferred frames; unmatched
+#' detections start new tracks, which are drawn and counted only after `min_frames` hits.
+#' `min_iou`, `max_dist`, `max_lost` and `max_history` can be passed through `...`. There is no
+#' covariance estimate, no globally optimal (Hungarian) assignment, no second pass over
+#' low-confidence detections, no camera-motion compensation and no appearance (re-identification)
+#' features, so identities may switch after long occlusions, abrupt direction changes, in dense
+#' crowds or with a moving camera.
 #' \itemize{
 #'   \item \strong{Unique Objects (\eqn{U})}: Persistent IDs (\verb{#1}, \verb{#2}, ...) track physical entities over time,
 #'     preventing double-counting when calculating true entity abundance:
@@ -913,7 +926,7 @@ frame_to_img <- function(video,
 #'   tracking, it is also the number of hits a track needs before its box/point is drawn,
 #'   which suppresses flickering false positives. Defaults to `20L`. Set to `0` or `NULL`
 #'   to retain all detections.
-#' @param interpolate_box Logical. Whether to temporally interpolate bounding box positions for tracked objects across briefly lost or occluded frames using velocity motion vectors (default `FALSE`).
+#' @param interpolate_box Logical. Whether to temporally interpolate bounding box positions for tracked objects across briefly lost or occluded frames using velocity motion vectors (default `FALSE`). In practice, a confirmed track that misses a detection on an inferred frame keeps being drawn at its velocity-extrapolated position for up to `max_lost` inferred frames.
 #' @param interpolate_mask Logical. Whether to interpolate instance segmentation masks alongside interpolated bounding boxes (default `FALSE`).
 #' @param trail Logical. Whether to draw historical trajectory motion trail lines behind tracked objects when `track = TRUE`. Defaults to `FALSE`.
 #' @param cex Size factor for label text (default `1.0`). Use smaller values (e.g., `cex = 0.2` or `0.5`)
@@ -942,7 +955,8 @@ frame_to_img <- function(video,
 #'   either `"vertical"` (default) or `"horizontal"`. Can also be passed as `count_line_dir`.
 #' @param count_line_label Optional label displayed along the counting line (default `NULL`, no text).
 #' @param count_direction Character string specifying which crossing direction(s) trigger counting
-#'   when `count_line` is set: `"both"` (default), `"forward"`, or `"backward"`.
+#'   when `count_line` is set: `"both"` (default), `"forward"`, or `"backward"`. `"forward"` is a
+#'   left-to-right crossing of a vertical line or a top-to-bottom crossing of a horizontal line.
 #' @param roi Optional Region of Interest coordinates. Can be specified as a numeric vector of
 #'   length 2 `c(min, max)` in relative coordinates (`0` to `1`) combined with `roi_orientation`
 #'   (e.g., `roi = c(0.2, 0.8), roi_orientation = "vertical"`), or legacy 4-element coordinates `c(xmin, ymin, xmax, ymax)`.
@@ -1002,8 +1016,10 @@ frame_to_img <- function(video,
 #'   or `"horizontal"` (sleek capsule pill bar).
 #' @param infer_every Integer stride for neural network inference (default `1L`, running inference on every frame).
 #'   Setting e.g. `infer_every = 2L` (or using alias `stride = 2` / `skip_frames = 1`) runs the heavy neural network
-#'   on odd frames and smoothly propagates tracks and detections on intermediate frames, cutting compute time in half
-#'   and maximizing real-time video display smoothness up to the camera's physical frame rate.
+#'   on the first frame and on every `infer_every`-th frame; the intermediate frames reuse (hold) the
+#'   detections, tracks and masks of the last inferred frame without re-running the tracker, cutting
+#'   compute time roughly by the stride factor. Track velocities, `max_lost` and the crossing test
+#'   therefore operate per inferred frame, so fast objects need a smaller stride.
 #' @param max_frames Optional maximum number of frames to process. Default is `NULL` (all frames).
 #' @param fps Target framerate for video output. If `NULL` (default), matches the source video or camera.
 #' @param col Optional color or palette for bounding boxes. If `NULL`, distinct colors are assigned.
@@ -1070,7 +1086,7 @@ frame_to_img <- function(video,
 #'     hardware; FP16 models ([yolo_export_fp16()]) only help on GPUs with native
 #'     half-precision throughput (e.g. Tensor Cores).
 #'   \item `imgsz`: inference cost grows roughly with the square of the input size.
-#'   \item `infer_every`: run the model every *k* frames and propagate tracks in between.
+#'   \item `infer_every`: run the model every *k* frames and hold the last result in between.
 #'   \item `fps`: subsample the video before inference.
 #'   \item `show = FALSE`, `telemetry = "none"` and `save_video = FALSE` remove the drawing
 #'     and display work; outside Windows `show = TRUE` renders through the R graphics
@@ -4161,10 +4177,15 @@ video_detect_dl <- function(video = 0,
         ev_df <- ev_df[ev_df$id %in% valid_track_ids, , drop = FALSE]
       }
       if ("direction" %in% names(ev_df)) {
+        # The C++ tracker records the sign of the crossing as "A_to_B" / "B_to_A";
+        # map it to the documented "forward" / "backward" values ("enter_roi" is kept).
+        ev_df$direction <- as.character(ev_df$direction)
+        ev_df$direction[ev_df$direction == "A_to_B"] <- "forward"
+        ev_df$direction[ev_df$direction == "B_to_A"] <- "backward"
         res$forward_count <- sum(ev_df$direction == "forward", na.rm = TRUE)
         res$backward_count <- sum(ev_df$direction == "backward", na.rm = TRUE)
         if (count_direction != "both") {
-          ev_df <- ev_df[ev_df$direction == count_direction, , drop = FALSE]
+          ev_df <- ev_df[ev_df$direction %in% c(count_direction, "enter_roi"), , drop = FALSE]
         }
       }
       res$crossings <- ev_df

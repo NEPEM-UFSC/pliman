@@ -223,7 +223,7 @@ tracking, it is also the number of hits a track needs before its box/point is dr
 which suppresses flickering false positives. Defaults to \code{20L}. Set to \code{0} or \code{NULL}
 to retain all detections.}
 
-\item{interpolate_box}{Logical. Whether to temporally interpolate bounding box positions for tracked objects across briefly lost or occluded frames using velocity motion vectors (default \code{FALSE}).}
+\item{interpolate_box}{Logical. Whether to temporally interpolate bounding box positions for tracked objects across briefly lost or occluded frames using velocity motion vectors (default \code{FALSE}). In practice, a confirmed track that misses a detection on an inferred frame keeps being drawn at its velocity-extrapolated position for up to \code{max_lost} inferred frames.}
 
 \item{interpolate_mask}{Logical. Whether to interpolate instance segmentation masks alongside interpolated bounding boxes (default \code{FALSE}).}
 
@@ -269,7 +269,8 @@ either \code{"vertical"} (default) or \code{"horizontal"}. Can also be passed as
 \item{count_line_label}{Optional label displayed along the counting line (default \code{NULL}, no text).}
 
 \item{count_direction}{Character string specifying which crossing direction(s) trigger counting
-when \code{count_line} is set: \code{"both"} (default), \code{"forward"}, or \code{"backward"}.}
+when \code{count_line} is set: \code{"both"} (default), \code{"forward"}, or \code{"backward"}. \code{"forward"} is a
+left-to-right crossing of a vertical line or a top-to-bottom crossing of a horizontal line.}
 
 \item{roi}{Optional Region of Interest coordinates. Can be specified as a numeric vector of
 length 2 \code{c(min, max)} in relative coordinates (\code{0} to \code{1}) combined with \code{roi_orientation}
@@ -370,8 +371,10 @@ or \code{"horizontal"} (sleek capsule pill bar).}
 
 \item{infer_every}{Integer stride for neural network inference (default \code{1L}, running inference on every frame).
 Setting e.g. \code{infer_every = 2L} (or using alias \code{stride = 2} / \code{skip_frames = 1}) runs the heavy neural network
-on odd frames and smoothly propagates tracks and detections on intermediate frames, cutting compute time in half
-and maximizing real-time video display smoothness up to the camera's physical frame rate.}
+on the first frame and on every \code{infer_every}-th frame; the intermediate frames reuse (hold) the
+detections, tracks and masks of the last inferred frame without re-running the tracker, cutting
+compute time roughly by the stride factor. Track velocities, \code{max_lost} and the crossing test
+therefore operate per inferred frame, so fast objects need a smaller stride.}
 
 \item{max_frames}{Optional maximum number of frames to process. Default is \code{NULL} (all frames).}
 
@@ -551,8 +554,21 @@ Quantifies the proportional dominance of the most abundant single class in the a
 }
 
 \subsection{Multi-Object Tracking and Unique Entity Counting}{
-When \code{track = TRUE}, a spatial-temporal Kalman filter tracking algorithm (SORT/ByteTrack)
-associates detections across consecutive frames using Intersection over Union (IoU) cost matrices:
+When \code{track = TRUE}, a C++ tracking-by-detection tracker in the SORT lineage associates
+detections across inferred frames. It is a greedy two-stage IoU-and-distance tracker with a
+constant-velocity motion model (it is not a Kalman filter and does not implement ByteTrack or
+BoT-SORT). On each inferred frame, every track is predicted forward by its velocity; detections
+of the same class are matched first by IoU with the predicted box (pairs with IoU >= \code{min_iou},
+default 0.25, highest first) and then, for what is left, by centroid distance (<= \code{max_dist},
+default 150 px, closest first). Matched tracks update their velocity by exponential smoothing
+(\eqn{v \leftarrow 0.7 v_{obs} + 0.3 v_{prev}}{v <- 0.7 v_obs + 0.3 v_prev}); unmatched tracks
+are coasted by their velocity for up to \code{max_lost} (default 15) inferred frames; unmatched
+detections start new tracks, which are drawn and counted only after \code{min_frames} hits.
+\code{min_iou}, \code{max_dist}, \code{max_lost} and \code{max_history} can be passed through \code{...}. There is no
+covariance estimate, no globally optimal (Hungarian) assignment, no second pass over
+low-confidence detections, no camera-motion compensation and no appearance (re-identification)
+features, so identities may switch after long occlusions, abrupt direction changes, in dense
+crowds or with a moving camera.
 \itemize{
 \item \strong{Unique Objects (\eqn{U})}: Persistent IDs (\verb{#1}, \verb{#2}, ...) track physical entities over time,
 preventing double-counting when calculating true entity abundance:
@@ -598,7 +614,7 @@ FPS reflects steady-state speed. The main levers are:
 hardware; FP16 models (\code{\link[=yolo_export_fp16]{yolo_export_fp16()}}) only help on GPUs with native
 half-precision throughput (e.g. Tensor Cores).
 \item \code{imgsz}: inference cost grows roughly with the square of the input size.
-\item \code{infer_every}: run the model every \emph{k} frames and propagate tracks in between.
+\item \code{infer_every}: run the model every \emph{k} frames and hold the last result in between.
 \item \code{fps}: subsample the video before inference.
 \item \code{show = FALSE}, \code{telemetry = "none"} and \code{save_video = FALSE} remove the drawing
 and display work; outside Windows \code{show = TRUE} renders through the R graphics

@@ -130,13 +130,27 @@ pliman_gpu_provider <- function(provider = NULL,
 # rebuilt, and the CUDA build also contains the CPU provider.
 .onnx_lib_override <- function() {
   ev <- Sys.getenv("PLIMAN_ONNX_LIB", "")
-  if (nzchar(ev) && file.exists(ev)) return(normalizePath(ev, winslash = "/"))
   prov <- tolower(Sys.getenv("PLIMAN_GPU_PROVIDER", "auto"))
-  if (prov %in% c("cuda", "tensorrt")) {
-    p <- file.path(pliman_onnx_dir(), "cuda", .onnx_lib_name())
-    if (file.exists(p)) return(normalizePath(p, winslash = "/"))
+  # Called on every inference: the resolved path is cached for the current settings
+  # (normalizePath() and pliman_onnx_dir() cost ~0.7 ms per call on Windows), and the
+  # cached file is still checked to exist.
+  key <- paste0("onnx_lib_override::", ev, "::", prov)
+  if (exists(key, envir = .onnx_meta_cache, inherits = FALSE)) {
+    hit <- get(key, envir = .onnx_meta_cache, inherits = FALSE)
+    if (is.null(hit) || file.exists(hit)) return(hit)
   }
-  NULL
+  res <- NULL
+  if (nzchar(ev) && file.exists(ev)) {
+    res <- normalizePath(ev, winslash = "/")
+  } else if (prov %in% c("cuda", "tensorrt")) {
+    p <- file.path(pliman_onnx_dir(), "cuda", .onnx_lib_name())
+    if (file.exists(p)) res <- normalizePath(p, winslash = "/")
+  }
+  # a missing library is not cached, so that installing it takes effect at once
+  if (!is.null(res) || !(prov %in% c("cuda", "tensorrt") || nzchar(ev))) {
+    assign(key, res, envir = .onnx_meta_cache)
+  }
+  res
 }
 
 .onnx_lib_name <- function() {

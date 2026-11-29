@@ -1734,6 +1734,34 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// instance_contours_cpp
+List instance_contours_cpp(IntegerMatrix labels);
+RcppExport SEXP _pliman_instance_contours_cpp(SEXP labelsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< IntegerMatrix >::type labels(labelsSEXP);
+    rcpp_result_gen = Rcpp::wrap(instance_contours_cpp(labels));
+    return rcpp_result_gen;
+END_RCPP
+}
+// instance_contour_parts_cpp
+List instance_contour_parts_cpp(IntegerMatrix labels, int num_inst, bool use_boxes, NumericVector xmin, NumericVector ymin, NumericVector xmax, NumericVector ymax);
+RcppExport SEXP _pliman_instance_contour_parts_cpp(SEXP labelsSEXP, SEXP num_instSEXP, SEXP use_boxesSEXP, SEXP xminSEXP, SEXP yminSEXP, SEXP xmaxSEXP, SEXP ymaxSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< IntegerMatrix >::type labels(labelsSEXP);
+    Rcpp::traits::input_parameter< int >::type num_inst(num_instSEXP);
+    Rcpp::traits::input_parameter< bool >::type use_boxes(use_boxesSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type xmin(xminSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type ymin(yminSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type xmax(xmaxSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type ymax(ymaxSEXP);
+    rcpp_result_gen = Rcpp::wrap(instance_contour_parts_cpp(labels, num_inst, use_boxes, xmin, ymin, xmax, ymax));
+    return rcpp_result_gen;
+END_RCPP
+}
 // median_filter_cpp
 SEXP median_filter_cpp(SEXP img_sexp, int nrow, int ncol, int nch, int radius);
 RcppExport SEXP _pliman_median_filter_cpp(SEXP img_sexpSEXP, SEXP nrowSEXP, SEXP ncolSEXP, SEXP nchSEXP, SEXP radiusSEXP) {
@@ -3571,6 +3599,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_stitch_pair_cpp", (DL_FUNC) &_pliman_stitch_pair_cpp, 5},
     {"_pliman_compute_index_means_cpp", (DL_FUNC) &_pliman_compute_index_means_cpp, 3},
     {"_pliman_rgb_to_hsb_cpp", (DL_FUNC) &_pliman_rgb_to_hsb_cpp, 3},
+    {"_pliman_instance_contours_cpp", (DL_FUNC) &_pliman_instance_contours_cpp, 1},
+    {"_pliman_instance_contour_parts_cpp", (DL_FUNC) &_pliman_instance_contour_parts_cpp, 7},
     {"_pliman_median_filter_cpp", (DL_FUNC) &_pliman_median_filter_cpp, 5},
     {"_pliman_median_filter_binary_cpp", (DL_FUNC) &_pliman_median_filter_binary_cpp, 5},
     {"_pliman_erode_external_cpp", (DL_FUNC) &_pliman_erode_external_cpp, 3},

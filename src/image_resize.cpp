@@ -128,35 +128,38 @@ static void resample_vertical(const double* __restrict__ src,
                               const FilterTable& ft) {
   const std::ptrdiff_t src_plane = (std::ptrdiff_t)oW * H;
   const std::ptrdiff_t dst_plane = (std::ptrdiff_t)oW * oH;
-  const int total_cols = nch * oW;
+  const int total_rows = nch * oH;
 
+  // One output row at a time, with the inner loop over contiguous x. The former loop
+  // walked each output column top to bottom (a stride of oW elements per step), which
+  // missed the cache at every read and made this pass several times slower than the
+  // horizontal one on large images. Each output value is the same sum, accumulated in
+  // the same order of k, so the result is bit-identical.
 #ifdef _OPENMP
-  #pragma omp parallel for if((long long)total_cols * oH > 100000) schedule(static)
+  #pragma omp parallel for if((long long)total_rows * oW > 100000) schedule(static)
 #endif
-  for (int abs_c = 0; abs_c < total_cols; ++abs_c) {
-    const int ch = abs_c / oW;
-    const int x  = abs_c % oW;
+  for (int abs_r = 0; abs_r < total_rows; ++abs_r) {
+    const int ch = abs_r / oH;
+    const int oy = abs_r % oH;
+    const FilterEntry& e = ft.entries[oy];
+    const double* w = ft.weights.data() + ft.offsets[oy];
+    const double* __restrict__ src_ch = src + (std::ptrdiff_t)ch * src_plane;
+    T* __restrict__ dst_row = dst + (std::ptrdiff_t)ch * dst_plane + (std::ptrdiff_t)oy * oW;
 
-    const double* __restrict__ src_base = src + (std::ptrdiff_t)ch * src_plane + x;
-    T*            __restrict__ dst_base = dst + (std::ptrdiff_t)ch * dst_plane + x;
-
-    for (int oy = 0; oy < oH; ++oy) {
-      const FilterEntry& e = ft.entries[oy];
-      const double* w = ft.weights.data() + ft.offsets[oy];
-
+    for (int x = 0; x < oW; ++x) {
       double acc = 0.0;
       for (int k = 0; k < e.count; ++k) {
-        acc += w[k] * src_base[(std::ptrdiff_t)(e.start + k) * oW];
+        acc += w[k] * src_ch[(std::ptrdiff_t)(e.start + k) * oW + x];
       }
-      
+
       if constexpr (std::is_same_v<T, Rbyte>) {
         if (acc < 0.0) acc = 0.0;
         else if (acc > 255.0) acc = 255.0;
-        dst_base[(std::ptrdiff_t)oy * oW] = (T)std::round(acc);
+        dst_row[x] = (T)std::round(acc);
       } else {
         if (acc < 0.0) acc = 0.0;
         else if (acc > 1.0) acc = 1.0;
-        dst_base[(std::ptrdiff_t)oy * oW] = (T)acc;
+        dst_row[x] = (T)acc;
       }
     }
   }
@@ -368,7 +371,8 @@ Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size,
   }
   const bool identity = (ow == W && oh == H);
 
-  Rcpp::NumericVector out((R_xlen_t)3 * S * S);
+  // every element is written below, so the vector is not zero-filled first
+  Rcpp::NumericVector out(Rcpp::no_init((R_xlen_t)3 * S * S));
   double* out_ptr = out.begin();
   FilterTable ft_h, ft_v;
   if (!identity) {
