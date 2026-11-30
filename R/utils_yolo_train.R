@@ -2996,6 +2996,19 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
       "images"
     }
 
+    # Index of the image within its split folder, in the natural order used by
+    # yolo_dataset_preview(), so that `which = <index>, split = <split>` reopens it
+    if (!exists(".split_order_cache", inherits = FALSE)) .split_order_cache <- list()
+    if (is.null(.split_order_cache[[img_dir]])) {
+      sp_fl <- list.files(img_dir, pattern = "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$",
+                          ignore.case = TRUE, full.names = TRUE)
+      np_o <- suppressWarnings(as.numeric(gsub(".*?([0-9]+)[^0-9]*$", "\\1", basename(sp_fl))))
+      pp_o <- gsub("[0-9]+[^0-9]*$", "", basename(sp_fl))
+      sp_fl <- sp_fl[order(pp_o, ifelse(is.na(np_o), 0, np_o), sp_fl)]
+      .split_order_cache[[img_dir]] <- normalizePath(sp_fl, winslash = "/", mustWork = FALSE)
+    }
+    split_idx <- match(target_img_path, .split_order_cache[[img_dir]])
+
     # Resolve target label path
     cand_lbl_same <- file.path(img_dir, paste0(base_stem, ".txt"))
     cand_lbl_yolo <- file.path(sub("((/|\\\\))images((/|\\\\)|$)", "\\1labels\\3", img_dir), paste0(base_stem, ".txt"))
@@ -3556,18 +3569,21 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
         show_labels = show_labels,
         show_indices = show_indices,
         point_pch = point_pch,
-        point_cex = point_cex
+        point_cex = point_cex,
+        img_idx = split_idx
       )
 
       repeat {
         n_cur <- nrow(boxes)
         cat("\n")
+        # which = position in its split, as shown by yolo_dataset_preview()
+        which_txt <- if (!is.na(split_idx)) sprintf(" (which = %d)", split_idx) else ""
         header_title <- if (total_subset < total_imgs) {
-          sprintf("YOLO Dataset Image Editor [%s | %s | %d/%d (Dataset #%d/%d) | %d obj%s]",
-                  base_stem, split_name, step_i, total_subset, curr_idx, total_imgs, n_cur, if (n_cur == 1) "" else "s")
+          sprintf("YOLO Dataset Image Editor [%s | %s%s | %d/%d (Dataset #%d/%d) | %d obj%s]",
+                  base_stem, split_name, which_txt, step_i, total_subset, curr_idx, total_imgs, n_cur, if (n_cur == 1) "" else "s")
         } else {
-          sprintf("YOLO Dataset Image Editor [%s | %s | Image %d of %d | %d obj%s]",
-                  base_stem, split_name, curr_idx, total_imgs, n_cur, if (n_cur == 1) "" else "s")
+          sprintf("YOLO Dataset Image Editor [%s | %s%s | Image %d of %d | %d obj%s]",
+                  base_stem, split_name, which_txt, curr_idx, total_imgs, n_cur, if (n_cur == 1) "" else "s")
         }
         active_cl_name <- if (active_class_idx <= length(class_names)) class_names[active_class_idx] else class_names[1]
         active_cl_id <- if (active_class_idx <= length(class_id)) class_id[active_class_idx] else class_id[1]
@@ -3731,7 +3747,8 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
           polygons <- list()
           cli::cli_alert_success("Cleared all objects. Image is now set as negative/background.")
           .yolo_render_edit_canvas(curr_img, boxes, polygons, base_stem, split_name, task, rainbow,
-                                   show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex)
+                                   show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex,
+                                   img_idx = split_idx)
           next
         }
 
@@ -3790,7 +3807,8 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
             if (nrow(boxes) > 0L) boxes$index <- seq_len(nrow(boxes))
             cli::cli_alert_success("Deleted object(s): {.val {del_idx}}. {nrow(boxes)} remaining.")
             .yolo_render_edit_canvas(curr_img, boxes, polygons, base_stem, split_name, task, rainbow,
-                                     show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex)
+                                     show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex,
+                                   img_idx = split_idx)
           } else {
             cli::cli_alert_warning("No matching object indices found.")
           }
@@ -3839,7 +3857,8 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
               if (nrow(boxes) > 0L) boxes$index <- seq_len(nrow(boxes))
               cli::cli_alert_success("Removed {length(del_indices)} object(s). {nrow(boxes)} remaining.")
               .yolo_render_edit_canvas(curr_img, boxes, polygons, base_stem, split_name, task, rainbow,
-                                       show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex)
+                                       show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex,
+                                   img_idx = split_idx)
             } else {
               cli::cli_alert_warning("No object was close to the clicked point(s).")
             }
@@ -3911,7 +3930,8 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
           if (n_added > 0L) {
             cli::cli_alert_success("Finished adding boxes! Added {n_added} new box{?es} ({nrow(boxes)} total).")
             .yolo_render_edit_canvas(curr_img, boxes, polygons, base_stem, split_name, task, rainbow,
-                                     show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex)
+                                     show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex,
+                                   img_idx = split_idx)
           } else {
             cli::cli_alert_info("No boxes added.")
           }
@@ -3992,7 +4012,8 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
             show_labels = show_labels,
             show_indices = show_indices,
             point_pch = point_pch,
-            point_cex = point_cex
+            point_cex = point_cex,
+            img_idx = split_idx
           )
           grDevices::dev.off()
         }, error = function(e) NULL)
@@ -4094,16 +4115,19 @@ yolo_image_edit <- yolo_dataset_review
                                      show_labels = TRUE,
                                      show_indices = TRUE,
                                      point_pch = 19,
-                                     point_cex = 1.6) {
+                                     point_cex = 1.6,
+                                     img_idx = NA_integer_) {
   dims <- dim(img)
   img_w <- dims[1]
   img_h <- dims[2]
   n_objs <- if (is.data.frame(boxes)) nrow(boxes) else 0L
 
+  # "[index]" = position in its split, as in yolo_dataset_preview() (use with `which`)
+  idx_prefix <- if (length(img_idx) == 1L && !is.na(img_idx)) sprintf("[%d] ", as.integer(img_idx)) else ""
   title_str <- if (n_objs == 0L) {
-    sprintf("Image: %s [%s] | 0 objects (background)", img_name, split_name)
+    sprintf("%sImage: %s [%s] | 0 objects (background)", idx_prefix, img_name, split_name)
   } else {
-    sprintf("Image: %s [%s] | %d objects | Task: %s", img_name, split_name, n_objs, toupper(task))
+    sprintf("%sImage: %s [%s] | %d objects | Task: %s", idx_prefix, img_name, split_name, n_objs, toupper(task))
   }
   sub_str <- "[r] remove  |  [a] add box  |  [d <numbers>] delete  |  [Enter/c] save  |  [q] cancel"
 

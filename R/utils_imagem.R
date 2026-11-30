@@ -78,6 +78,76 @@
   }, character(1))
 }
 
+# Layout matrix for image_combine(design = ): letters (string) or integers (matrix);
+# areas are numbered 1..k in sorted order, "#"/"."/0/NA are empty cells.
+.parse_design <- function(design) {
+  if (is.character(design) && !is.matrix(design)) {
+    rows <- trimws(unlist(strsplit(paste(design, collapse = "\n"), "\n", fixed = TRUE)))
+    rows <- rows[nzchar(rows)]
+    cells <- strsplit(rows, "", fixed = TRUE)
+    if (length(unique(lengths(cells))) != 1L) {
+      cli::cli_abort("Every row of {.arg design} must have the same number of cells.")
+    }
+    m <- do.call(rbind, cells)
+    m[m %in% c("#", ".")] <- NA
+  } else if (is.matrix(design)) {
+    m <- design
+    m[!is.na(m) & m == 0] <- NA
+  } else {
+    cli::cli_abort("{.arg design} must be a string such as {.val AB\\nCD\\nEE} or a matrix.")
+  }
+  areas <- sort(unique(as.vector(m[!is.na(m)])))
+  out <- matrix(match(m, areas), nrow = nrow(m))
+  out[is.na(out)] <- 0L
+  # each area must be a rectangle, as in patchwork
+  for (k in seq_along(areas)) {
+    rc <- which(out == k, arr.ind = TRUE)
+    n_box <- (diff(range(rc[, 1])) + 1) * (diff(range(rc[, 2])) + 1)
+    if (nrow(rc) != n_box) {
+      cli::cli_abort("Area {.val {areas[k]}} of {.arg design} is not a rectangle.")
+    }
+  }
+  storage.mode(out) <- "integer"
+  out
+}
+
+# Draws a non-image panel of image_combine() into a PNG of `pin` inches at `ppi`
+# and returns it as an image
+.render_plot_panel <- function(x, call, env, pin, ppi, panel_scale = NULL) {
+  # A short cell (e.g. 1.5 in) leaves no room for the axes and titles of a base plot.
+  # The panel is drawn on a larger virtual page (at least 3 in on each side) with the
+  # same pixels, i.e. text and margins are shrunk by `panel_scale`.
+  if (is.null(panel_scale)) panel_scale <- max(1, 3 / pin[1L], 3 / pin[2L])
+  panel_scale <- max(0.1, panel_scale)
+  tmp <- tempfile(fileext = ".png")
+  cur <- grDevices::dev.cur()
+  grDevices::png(tmp, width = max(0.5, pin[1L]) * panel_scale,
+                 height = max(0.5, pin[2L]) * panel_scale,
+                 units = "in", res = ppi / panel_scale, bg = "white")
+  ok <- tryCatch({
+    if (!is.null(call)) {
+      eval(call, env)
+    } else if (inherits(x, c("gg", "ggplot"))) {
+      print(x)
+    } else if (inherits(x, "recordedplot")) {
+      grDevices::replayPlot(x)
+    } else if (is.function(x)) {
+      x()
+    } else {
+      plot(x)
+    }
+    TRUE
+  }, error = function(e) {
+    cli::cli_alert_warning("Could not draw a panel: {conditionMessage(e)}")
+    FALSE
+  }, finally = {
+    grDevices::dev.off()
+    if (cur > 1L) grDevices::dev.set(cur)
+  })
+  on.exit(unlink(tmp), add = TRUE)
+  image_import(tmp)
+}
+
 #'Combines images to a grid
 #'
 #'Combines several images to a grid
@@ -124,6 +194,31 @@
 #'   computes strip dimensions from the current graphics device aspect ratio so
 #'   panels align edge-to-edge without gaps. Can also be set explicitly as a
 #'   scalar or length-2 vector `c(row_width, col_height)`.
+#' @param design A free layout, as in `patchwork::plot_layout(design = )`. Either a
+#'   string with one line per row and one letter per cell, where repeating a letter
+#'   makes a panel span several cells and `#` leaves a cell empty (e.g.
+#'   `"AB\nCD\nEE"`: four panels in two rows and a fifth spanning both columns),
+#'   or an integer matrix as in [graphics::layout()] (`0` = empty). Panels fill the
+#'   areas in alphabetical (or numeric) order. Overrides `nrow` and `ncol`; `row_labels`
+#'   and `col_labels` are ignored. Defaults to `NULL`.
+#' @param widths,heights Relative widths of the columns and heights of the rows of
+#'   the grid (or of `design`), recycled as needed, e.g. `heights = c(1, 1, 0.4)` for a
+#'   short bottom row. Defaults to `NULL` (equal sizes).
+#' @param panel_scale Size of the page on which panels that are not images (plots)
+#'   are drawn, relative to their cell. Values above `1` shrink text, margins and
+#'   lines of those panels (e.g. `2` halves them). Defaults to `NULL`, which uses a
+#'   page of at least 3 inches on each side, so short cells still fit the axes.
+#' @details
+#' Besides images, any object with a `plot()` method (e.g. the result of
+#' [video_detect_dl()]) or a `ggplot` can be a panel, given directly or as a
+#' `plot(x, ...)` call. Panels that are not images are drawn off-screen at the size
+#' of their cell and the resolution of the current device (at least 150 ppi) and then
+#' placed in the grid, so plot methods that change `par()` or the layout do not break
+#' the grid. A list of images can be combined with other panels, e.g.
+#' `image_combine(imgs, plot(res, type = "abundance"), design = "AB\nCD\nEE")`.
+#'
+#' Images are no longer downsampled below the resolution of the current device, so
+#' large frames keep their detail when written to a high-resolution `png()`.
 #' @importFrom stats reshape IQR quantile
 #' @export
 #' @author Tiago Olivoto \email{tiagoolivoto@@gmail.com}
@@ -144,6 +239,10 @@
 #'
 #' # Automatic tags as in patchwork: (A), (B)
 #' image_combine(img1, img2, tag_levels = "A", tag_prefix = "(", tag_suffix = ")")
+#'
+#' # Free layout, as in patchwork: two images on top, a third spanning both columns
+#' image_combine(img1, img2, img1, design = "AB\nCC", heights = c(1, 0.5),
+#'               tag_levels = "a")
 image_combine <- function(...,
                           labels = NULL,
                           nrow = NULL,
@@ -165,7 +264,11 @@ image_combine <- function(...,
                           strip_size = NULL,
                           tag_levels = NULL,
                           tag_prefix = "",
-                          tag_suffix = "") {
+                          tag_suffix = "",
+                          design = NULL,
+                          widths = NULL,
+                          heights = NULL,
+                          panel_scale = NULL) {
   if (missing(col)) {
     col <- if (isTRUE(badge)) "white" else "black"
   }
@@ -215,18 +318,54 @@ image_combine <- function(...,
     first <- lst[[1L]]
     inherits(first, c("image", "Image")) || (is.list(first) && !is.null(first$img))
   }
-
-  if (length(dots) == 1L && is_img_list(dots[[1L]])) {
-    plots <- dots[[1L]]
-    if (inherits(plots, c("binary_list", "segment_list", "index_list",
-                           "img_mat_list", "palette_list"))) {
-      plots <- lapply(plots, function(x) x[[1L]])
-    }
-  } else {
-    plots <- dots
+  is_image_like <- function(x) {
+    inherits(x, c("image", "Image")) || is.matrix(x) || is.array(x)
   }
 
+  # One entry per panel. A list of images is spliced into its elements, so a list can
+  # be combined with other panels, e.g. image_combine(imgs, plot(res, type = "abundance")).
+  # `pcalls` keeps the deferred plot(...) call of each panel (NULL otherwise).
+  dcalls <- if (any(deferred)) {
+    lapply(seq_along(call_args), function(i) if (deferred[i]) call_args[[i]] else NULL)
+  } else {
+    vector("list", length(dots))
+  }
+  arg_nms <- names(dots)
+  plots <- list()
+  pcalls <- list()
+  pnames <- character(0)
+  for (i in seq_along(dots)) {
+    x <- dots[[i]]
+    if (is.null(dcalls[[i]]) && is_img_list(x)) {
+      if (inherits(x, c("binary_list", "segment_list", "index_list",
+                        "img_mat_list", "palette_list"))) {
+        x <- lapply(x, function(xx) xx[[1L]])
+      }
+      nm <- names(x)
+      if (is.null(nm)) {
+        nm <- if (length(dots) == 1L) as.character(seq_along(x)) else rep("", length(x))
+      }
+      plots <- c(plots, unname(as.list(x)))
+      pcalls <- c(pcalls, vector("list", length(x)))
+      pnames <- c(pnames, nm)
+    } else {
+      plots <- c(plots, list(x))
+      pcalls <- c(pcalls, list(dcalls[[i]]))
+      nm <- if (!is.null(arg_nms)) arg_nms[i] else if (length(call_args) == length(dots)) {
+        paste(deparse(call_args[[i]]), collapse = "")
+      } else {
+        as.character(i)
+      }
+      pnames <- c(pnames, nm)
+    }
+  }
+  names(plots) <- pnames
+  deferred <- !vapply(pcalls, is.null, logical(1))
+
   plots <- lapply(plots, get_img)
+  # panels that are not images (a video result, a ggplot, ...) are drawn into an
+  # off-screen PNG the size of their cell and then shown as an image
+  is_raster_panel <- !vapply(plots, is_image_like, logical(1))
 
   if (!is.null(tag_levels)) {
     if (!is.null(labels)) {
@@ -237,13 +376,45 @@ image_combine <- function(...,
   }
   if (!is.null(labels)) {
     names(plots) <- labels
-  } else if (is.null(names(plots)) && !is.null(call_args)) {
-    names(plots) <- sapply(call_args, deparse)
   }
 
   num_plots <- length(plots)
   if (num_plots == 0L) {
     return(return(NULL))
+  }
+
+  if (!is.null(design)) {
+    if (!is.null(row_labels) || !is.null(col_labels)) {
+      cli::cli_alert_warning("{.arg row_labels} and {.arg col_labels} are ignored when {.arg design} is given.")
+      row_labels <- col_labels <- NULL
+    }
+    l_mat <- .parse_design(design)
+    n_areas <- max(l_mat)
+    if (n_areas < num_plots) {
+      cli::cli_abort(c(
+        "{.arg design} has {n_areas} area{?s} for {num_plots} panel{?s}.",
+        "i" = "Add one letter per panel, e.g. {.code design = \"AB\\nCD\\nEE\"}."
+      ))
+    }
+    if (n_areas > num_plots) {
+      cli::cli_alert_warning("{.arg design} has {n_areas} areas for {num_plots} panels; the extra areas are left empty.")
+      l_mat[l_mat > num_plots] <- 0L
+    }
+    nrow <- base::nrow(l_mat)
+    ncol <- base::ncol(l_mat)
+  } else if (!is.null(widths) || !is.null(heights)) {
+    if (is.null(nrow) && is.null(ncol)) {
+      ncol <- ceiling(sqrt(num_plots))
+      nrow <- ceiling(num_plots / ncol)
+    } else if (is.null(ncol)) {
+      ncol <- ceiling(num_plots / nrow)
+    } else if (is.null(nrow)) {
+      nrow <- ceiling(num_plots / ncol)
+    }
+    l_mat <- matrix(c(seq_len(num_plots), rep(0L, max(0L, nrow * ncol - num_plots))),
+                    nrow = nrow, ncol = ncol, byrow = TRUE)
+  } else {
+    l_mat <- NULL
   }
 
   if (is.null(nrow) && is.null(ncol)) {
@@ -372,22 +543,50 @@ image_combine <- function(...,
       }
     }
     par(mar = mar)
+  } else if (!is.null(l_mat)) {
+    # free layout (design, widths, heights), as in patchwork::plot_layout()
+    w_vec <- if (is.null(widths)) rep(1, ncol(l_mat)) else rep_len(widths, ncol(l_mat))
+    h_vec <- if (is.null(heights)) rep(1, nrow(l_mat)) else rep_len(heights, nrow(l_mat))
+    op <- par(oma = oma, mar = mar)
+    on.exit({
+      try(par(op), silent = TRUE)
+      try(graphics::layout(1), silent = TRUE)
+    }, add = TRUE)
+    graphics::layout(l_mat, widths = w_vec, heights = h_vec)
+    par(mar = mar)
   } else {
     op <- par(mfrow = c(nrow, ncol), mar = mar, oma = oma)
     on.exit(par(op), add = TRUE)
   }
 
   idx_names <- if (is.null(names(plots))) as.character(seq_len(num_plots)) else names(plots)
+  idx_names[is.na(idx_names)] <- ""
+
+  # Resolution of the current device: images are not downsampled below it, and plot
+  # panels are rendered at it (at least 150 ppi, e.g. for pdf() devices).
+  dev_px <- tryCatch(grDevices::dev.size("px"), error = function(e) c(NA, NA))
+  dev_in <- tryCatch(grDevices::dev.size("in"), error = function(e) c(NA, NA))
+  ppi <- dev_px[1L] / dev_in[1L]
+  if (!is.finite(ppi) || ppi < 150) ppi <- 150
+  max_px <- max(2e6, prod(dev_px), na.rm = TRUE)
 
   for (i in seq_len(num_plots)) {
     img <- plots[[i]]
-    if (length(deferred) == num_plots && isTRUE(deferred[i])) {
+    if (isTRUE(is_raster_panel[i])) {
+      # open the cell, draw the plot off-screen at the cell size, then show it here
+      graphics::plot.new()
+      img <- .render_plot_panel(plots[[i]], pcalls[[i]], penv,
+                                pin = graphics::par("pin"), ppi = ppi,
+                                panel_scale = panel_scale)
+      graphics::par(new = TRUE)
+      plot(img, mar = mar, max_pixels = NULL)
+    } else if (isTRUE(deferred[i])) {
       # run the user's plot(...) call in this panel; add the panel margins unless given
-      e <- call_args[[i]]
+      e <- pcalls[[i]]
       if (is.null(e$mar)) e$mar <- mar
       eval(e, penv)
     } else {
-      plot(img, mar = mar)
+      plot(img, mar = mar, max_pixels = max_px)
     }
     if (isTRUE(verbose)) {
       lbl <- idx_names[i]
