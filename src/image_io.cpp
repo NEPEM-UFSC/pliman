@@ -2205,7 +2205,7 @@ void update_video_heatmap_cpp(Rcpp::NumericMatrix heatmap,
                               double decay = 0.98,
                               bool draw_on_bm = false,
                               Rcpp::Nullable<Rcpp::RawVector> bm = R_NilValue,
-                              double alpha = 0.40) {
+                              double alpha = 0.75) {
   int hm_w = heatmap.nrow();
   int hm_h = heatmap.ncol();
   if (hm_w <= 0 || hm_h <= 0) return;

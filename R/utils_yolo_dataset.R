@@ -4416,8 +4416,11 @@ yolo_dataset_convert <- function(input,
 #' @param copy Logical. Whether to copy image files to `out_dir` (default: `TRUE`).
 #' @param engine Execution engine: `"cpu"` (default) or `"gpu"`.
 #' @param device_id GPU device ID (default: `-1`).
-#' @param batch_size Integer. Maximum batch size of bounding boxes passed to SAM 2.1 decoder at once (default: `64L`).
-#'   Processing boxes in batches leverages GPU tensor cores for maximum throughput while staying safely within DirectML memory limits.
+#' @param batch_size Integer. Maximum batch size of bounding boxes passed to SAM 2.1 decoder at once (default: `16L`).
+#'   The decoder replicates the high-resolution image features (about 8 MB) for every
+#'   box in a batch, so larger batches run out of fast GPU memory. In one test (DirectML,
+#'   1280 x 1280 images), batches of 4-32 boxes cost about 25 ms per box and batches of
+#'   64 about 75 ms per box. The best value depends on the GPU and its memory.
 #' @param overwrite Logical. Whether to overwrite `out_dir` if it already exists (default: `FALSE`).
 #' @param resume Logical. If `TRUE`, resumes processing an existing dataset directory by skipping images that have already been converted (default: `FALSE`).
 #' @param as_job Logical. If `TRUE` and running inside RStudio, runs the conversion as an RStudio Background Job (default: `FALSE`).
@@ -4444,7 +4447,7 @@ yolo_dataset_to_segment <- function(data,
                                     copy = TRUE,
                                     engine = c("cpu", "gpu"),
                                     device_id = -1,
-                                    batch_size = 64L,
+                                    batch_size = 16L,
                                     overwrite = FALSE,
                                     resume = FALSE,
                                     as_job = FALSE,

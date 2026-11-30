@@ -4571,7 +4571,8 @@ image_remove_bg_dl <- function(img,
     lib_path = normalizePath(lib_file, winslash = "/", mustWork = FALSE),
     num_threads = as.integer(threads),
     use_gpu = sam_use_gpu,
-    device_id = as.integer(device_id)
+    device_id = as.integer(device_id),
+    batch_size = 16L   # fastest per box (see .sam_segment_boxes())
   )
 
   # 5. Post-process masks directly into a single multi-label matrix
@@ -4630,7 +4631,7 @@ image_remove_bg_dl <- function(img,
                                closing = 0,
                                min_area = 15,
                                n_points = 40L,
-                               batch_size = 64L,
+                               batch_size = 16L,
                                box_margin = 0.05,
                                engine = c("cpu", "gpu"),
                                device_id = -1,
@@ -4728,7 +4729,10 @@ image_remove_bg_dl <- function(img,
                                 std = c(0.229, 0.224, 0.225),
                                 letterbox = FALSE)
 
-  bs <- if (is.null(batch_size) || is.na(batch_size) || batch_size <= 0) 64L else as.integer(batch_size)
+  # 16 is the fastest per box: the SAM 2.1 decoder replicates the high-resolution
+  # features (8 MB) for every prompt, so larger batches (64: ~3x slower per box)
+  # hit GPU memory limits.
+  bs <- if (is.null(batch_size) || is.na(batch_size) || batch_size <= 0) 16L else as.integer(batch_size)
 
   raw_masks <- run_sam2_instances_cpp(
     tensor_vec = sam_tensor,

@@ -62,7 +62,7 @@ video_detect_dl(
   saturation = 1,
   contrast = 1,
   heatmap = FALSE,
-  heatmap_alpha = 0.4,
+  heatmap_alpha = 0.75,
   heatmap_decay = 0.98,
   sahi = FALSE,
   slice_height = NULL,
@@ -156,7 +156,7 @@ video_detect(
   saturation = 1,
   contrast = 1,
   heatmap = FALSE,
-  heatmap_alpha = 0.4,
+  heatmap_alpha = 0.75,
   heatmap_decay = 0.98,
   sahi = FALSE,
   slice_height = NULL,
@@ -332,7 +332,7 @@ e.g. \code{c(1920, 1080)} or \code{c(1280, 720)}. Default is \code{NULL} (uses n
 
 \item{heatmap}{Logical. Whether to render a cumulative spatial density heatmap overlay for detected objects. Defaults to \code{FALSE}.}
 
-\item{heatmap_alpha}{Numeric opacity in \verb{[0, 1]} for the spatial density heatmap overlay. Defaults to \code{0.40}.}
+\item{heatmap_alpha}{Numeric opacity in \verb{[0, 1]} for the spatial density heatmap overlay. Defaults to \code{0.75}.}
 
 \item{heatmap_decay}{Numeric decay factor in \verb{(0, 1]} controlling how quickly older detections fade from the heatmap per frame. Defaults to \code{0.98}.}
 

@@ -637,7 +637,7 @@ convert_frames_to_jpg_cpp <- function(src_files, dst_files, quality = 95L, remov
     .Call(`_pliman_convert_frames_to_jpg_cpp`, src_files, dst_files, quality, remove_src)
 }
 
-update_video_heatmap_cpp <- function(heatmap, xmin, ymin, xmax, ymax, scores, decay = 0.98, draw_on_bm = FALSE, bm = NULL, alpha = 0.40) {
+update_video_heatmap_cpp <- function(heatmap, xmin, ymin, xmax, ymax, scores, decay = 0.98, draw_on_bm = FALSE, bm = NULL, alpha = 0.75) {
     invisible(.Call(`_pliman_update_video_heatmap_cpp`, heatmap, xmin, ymin, xmax, ymax, scores, decay, draw_on_bm, bm, alpha))
 }
 

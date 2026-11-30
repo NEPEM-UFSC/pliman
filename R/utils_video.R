@@ -1131,7 +1131,7 @@ video_tracker_control <- function(motion = NULL,
 #' @param saturation Numeric color saturation multiplier applied in-place via native C++ OpenMP fixed-point arithmetic (default `1.0`). Values `> 1.0` (e.g., `1.3` or `1.5`) boost vividness on flat/washed-out `.raw` or log-profile footage with zero FPS penalty.
 #' @param contrast Numeric contrast multiplier around midpoint luma applied in-place via native C++ OpenMP fixed-point arithmetic (default `1.0`). Values `> 1.0` (e.g., `1.2` or `1.4`) enhance dynamic range on flat footage with zero FPS penalty.
 #' @param heatmap Logical. Whether to render a cumulative spatial density heatmap overlay for detected objects. Defaults to `FALSE`.
-#' @param heatmap_alpha Numeric opacity in `[0, 1]` for the spatial density heatmap overlay. Defaults to `0.40`.
+#' @param heatmap_alpha Numeric opacity in `[0, 1]` for the spatial density heatmap overlay. Defaults to `0.75`.
 #' @param heatmap_decay Numeric decay factor in `(0, 1]` controlling how quickly older detections fade from the heatmap per frame. Defaults to `0.98`.
 #' @param sahi Logical. Whether to enable SAHI (Slicing Aided Hyper Inference) tiled detection on each video frame for small/distant objects. Defaults to `FALSE`.
 #' @param slice_height Optional integer height of SAHI sliding window slices (in pixels). Defaults to `NULL` (auto-sized).
@@ -1336,7 +1336,7 @@ video_detect_dl <- function(video = 0,
                             saturation = 1,
                             contrast = 1,
                             heatmap = FALSE,
-                            heatmap_alpha = 0.40,
+                            heatmap_alpha = 0.75,
                             heatmap_decay = 0.98,
                             sahi = FALSE,
                             slice_height = NULL,
@@ -2792,13 +2792,28 @@ video_detect_dl <- function(video = 0,
         }
 
         if (heatmap && !is.null(heatmap_accum)) {
+          df_hm <- df_b
+          if (detect && nrow(df_hm) > 0L) {
+            if (!is.null(roi_coords) && isTRUE(hide_outside_roi)) {
+              if ("in_zone" %in% names(df_hm)) {
+                df_hm <- df_hm[isTRUE_vec <- !is.na(df_hm$in_zone) & df_hm$in_zone, , drop = FALSE]
+              } else {
+                cxs_hm <- (df_hm$xmin + df_hm$xmax) / 2
+                cys_hm <- (df_hm$ymin + df_hm$ymax) / 2
+                df_hm <- df_hm[cxs_hm >= roi_coords[1] & cxs_hm <= roi_coords[3] & cys_hm >= roi_coords[2] & cys_hm <= roi_coords[4], , drop = FALSE]
+              }
+            }
+            if (isTRUE(hide_counted) && "counted" %in% names(df_hm) && nrow(df_hm) > 0L) {
+              df_hm <- df_hm[is.na(df_hm$counted) | !df_hm$counted, , drop = FALSE]
+            }
+          }
           update_video_heatmap_cpp(
             heatmap = heatmap_accum,
-            xmin = if (detect && nrow(df_b) > 0) df_b$xmin else numeric(0),
-            ymin = if (detect && nrow(df_b) > 0) df_b$ymin else numeric(0),
-            xmax = if (detect && nrow(df_b) > 0) df_b$xmax else numeric(0),
-            ymax = if (detect && nrow(df_b) > 0) df_b$ymax else numeric(0),
-            scores = if (detect && nrow(df_b) > 0) df_b$score else numeric(0),
+            xmin = if (detect && nrow(df_hm) > 0) df_hm$xmin else numeric(0),
+            ymin = if (detect && nrow(df_hm) > 0) df_hm$ymin else numeric(0),
+            xmax = if (detect && nrow(df_hm) > 0) df_hm$xmax else numeric(0),
+            ymax = if (detect && nrow(df_hm) > 0) df_hm$ymax else numeric(0),
+            scores = if (detect && nrow(df_hm) > 0) df_hm$score else numeric(0),
             decay = heatmap_decay,
             draw_on_bm = isTRUE(show) || isTRUE(save_video),
             bm = bm,
@@ -3655,13 +3670,28 @@ video_detect_dl <- function(video = 0,
         }
 
         if (heatmap && !is.null(heatmap_accum)) {
+          df_hm <- df_b
+          if (detect && nrow(df_hm) > 0L) {
+            if (!is.null(roi_coords) && isTRUE(hide_outside_roi)) {
+              if ("in_zone" %in% names(df_hm)) {
+                df_hm <- df_hm[!is.na(df_hm$in_zone) & df_hm$in_zone, , drop = FALSE]
+              } else {
+                cxs_hm <- (df_hm$xmin + df_hm$xmax) / 2
+                cys_hm <- (df_hm$ymin + df_hm$ymax) / 2
+                df_hm <- df_hm[cxs_hm >= roi_coords[1] & cxs_hm <= roi_coords[3] & cys_hm >= roi_coords[2] & cys_hm <= roi_coords[4], , drop = FALSE]
+              }
+            }
+            if (isTRUE(hide_counted) && "counted" %in% names(df_hm) && nrow(df_hm) > 0L) {
+              df_hm <- df_hm[is.na(df_hm$counted) | !df_hm$counted, , drop = FALSE]
+            }
+          }
           update_video_heatmap_cpp(
             heatmap = heatmap_accum,
-            xmin = if (detect && nrow(df_b) > 0) df_b$xmin else numeric(0),
-            ymin = if (detect && nrow(df_b) > 0) df_b$ymin else numeric(0),
-            xmax = if (detect && nrow(df_b) > 0) df_b$xmax else numeric(0),
-            ymax = if (detect && nrow(df_b) > 0) df_b$ymax else numeric(0),
-            scores = if (detect && nrow(df_b) > 0) df_b$score else numeric(0),
+            xmin = if (detect && nrow(df_hm) > 0) df_hm$xmin else numeric(0),
+            ymin = if (detect && nrow(df_hm) > 0) df_hm$ymin else numeric(0),
+            xmax = if (detect && nrow(df_hm) > 0) df_hm$xmax else numeric(0),
+            ymax = if (detect && nrow(df_hm) > 0) df_hm$ymax else numeric(0),
+            scores = if (detect && nrow(df_hm) > 0) df_hm$score else numeric(0),
             decay = heatmap_decay,
             draw_on_bm = isTRUE(save_video) || use_native_win_b,
             bm = bm,
