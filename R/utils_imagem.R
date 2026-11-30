@@ -111,6 +111,62 @@
   out
 }
 
+# Size (pixels) of the file written by image_combine(file = ). Given `width` and/or
+# `height` in `units`; a missing side follows the natural aspect of the grid, built
+# from the images (cell = widest image, rows at the median image aspect).
+.combine_file_size <- function(imgs, wv, hv, width, height, units, dpi) {
+  to_px <- function(v) switch(units, px = v, `in` = v * dpi, cm = v / 2.54 * dpi, mm = v / 25.4 * dpi)
+  dims <- lapply(imgs, function(x) {
+    d <- dim(x)
+    if (!is.null(d) && length(d) >= 2L && all(d[1:2] > 0)) d[1:2] else NULL
+  })
+  dims <- Filter(Negate(is.null), dims)
+  if (length(dims) > 0L) {
+    cell_w <- max(vapply(dims, `[`, numeric(1), 1L))
+    asp <- stats::median(vapply(dims, function(d) d[2L] / d[1L], numeric(1)))
+  } else {
+    cell_w <- 7 * dpi / length(wv)
+    asp <- 1
+  }
+  nat_w <- sum(wv) * cell_w
+  nat_h <- sum(hv) * cell_w * asp
+  if (!is.null(width) && !is.null(height)) {
+    w <- to_px(width); h <- to_px(height)
+  } else if (!is.null(width)) {
+    w <- to_px(width); h <- w * nat_h / nat_w
+  } else if (!is.null(height)) {
+    h <- to_px(height); w <- h * nat_w / nat_h
+  } else {
+    w <- nat_w; h <- nat_h
+    big <- max(w, h) / 10000          # keep the automatic size reasonable
+    if (big > 1) { w <- w / big; h <- h / big }
+  }
+  c(round(w), round(h))
+}
+
+# Opens the graphics device of image_combine(file = ) from the file extension
+.open_combine_device <- function(file, w_px, h_px, dpi) {
+  ext <- tolower(tools::file_ext(file))
+  dir <- dirname(file)
+  if (!dir.exists(dir)) dir.create(dir, recursive = TRUE)
+  w_in <- w_px / dpi
+  h_in <- h_px / dpi
+  switch(ext,
+         png  = grDevices::png(file, width = w_px, height = h_px, res = dpi, bg = "white"),
+         jpg  = ,
+         jpeg = grDevices::jpeg(file, width = w_px, height = h_px, res = dpi, quality = 95, bg = "white"),
+         tif  = ,
+         tiff = grDevices::tiff(file, width = w_px, height = h_px, res = dpi, compression = "lzw", bg = "white"),
+         bmp  = grDevices::bmp(file, width = w_px, height = h_px, res = dpi, bg = "white"),
+         pdf  = grDevices::pdf(file, width = w_in, height = h_in),
+         svg  = grDevices::svg(file, width = w_in, height = h_in),
+         cli::cli_abort(c(
+           "Unsupported file extension {.val {ext}}.",
+           "i" = "Use one of {.val {c('png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'pdf', 'svg')}}."
+         )))
+  grDevices::dev.cur()
+}
+
 # Draws a non-image panel of image_combine() into a PNG of `pin` inches at `ppi`
 # and returns it as an image
 .render_plot_panel <- function(x, call, env, pin, ppi, panel_scale = NULL) {
@@ -208,6 +264,17 @@
 #'   are drawn, relative to their cell. Values above `1` shrink text, margins and
 #'   lines of those panels (e.g. `2` halves them). Defaults to `NULL`, which uses a
 #'   page of at least 3 inches on each side, so short cells still fit the axes.
+#' @param file Optional file name to save the grid instead of drawing it on the
+#'   current device. The format comes from the extension: `png`, `jpg`/`jpeg`,
+#'   `tif`/`tiff`, `bmp`, `pdf` or `svg` (images are embedded as rasters in `pdf`
+#'   and `svg`). Defaults to `NULL` (draw on the current device).
+#' @param width,height Size of the saved file, in `units`. When only one is given,
+#'   the other follows the aspect of the grid; when both are `NULL`, the size is
+#'   computed from the images (each cell as wide as the widest image, rows at the
+#'   median image aspect, scaled down to at most 10000 px). Used only with `file`.
+#' @param units Units of `width` and `height`: `"px"` (default), `"in"`, `"cm"` or
+#'   `"mm"`.
+#' @param dpi Resolution of the saved file, in dots per inch. Defaults to `300`.
 #' @details
 #' Besides images, any object with a `plot()` method (e.g. the result of
 #' [video_detect_dl()]) or a `ggplot` can be a panel, given directly or as a
@@ -222,7 +289,8 @@
 #' @importFrom stats reshape IQR quantile
 #' @export
 #' @author Tiago Olivoto \email{tiagoolivoto@@gmail.com}
-#' @return A grid with the images in `...`
+#' @return A grid with the images in `...` (invisibly, the list of panels), or,
+#'   when `file` is given, the file name invisibly.
 #' @examplesIf interactive()
 #' library(pliman)
 #' img1 <- image_pliman("sev_leaf.jpg")
@@ -243,6 +311,10 @@
 #' # Free layout, as in patchwork: two images on top, a third spanning both columns
 #' image_combine(img1, img2, img1, design = "AB\nCC", heights = c(1, 0.5),
 #'               tag_levels = "a")
+#'
+#' # Save to a file 17 cm wide at 600 dpi (the height follows the grid)
+#' image_combine(img1, img2, file = file.path(tempdir(), "grid.png"),
+#'               width = 17, units = "cm", dpi = 600)
 image_combine <- function(...,
                           labels = NULL,
                           nrow = NULL,
@@ -268,7 +340,13 @@ image_combine <- function(...,
                           design = NULL,
                           widths = NULL,
                           heights = NULL,
-                          panel_scale = NULL) {
+                          panel_scale = NULL,
+                          file = NULL,
+                          width = NULL,
+                          height = NULL,
+                          units = c("px", "in", "cm", "mm"),
+                          dpi = 300) {
+  units <- match.arg(units)
   if (missing(col)) {
     col <- if (isTRUE(badge)) "white" else "black"
   }
@@ -331,6 +409,20 @@ image_combine <- function(...,
     vector("list", length(dots))
   }
   arg_nms <- names(dots)
+  # A misspelled argument (e.g. `eights = c(1, 1, 0.4)`) falls into `...` and would
+  # become a panel: plain vectors are never panels, so stop with a hint.
+  for (i in seq_along(dots)) {
+    x <- dots[[i]]
+    if (is.null(dcalls[[i]]) && (is.null(x) || (is.atomic(x) && is.null(dim(x))))) {
+      nm <- if (!is.null(arg_nms) && nzchar(arg_nms[i])) arg_nms[i] else ""
+      known <- setdiff(names(formals(sys.function())), "...")
+      hint <- if (nzchar(nm)) known[utils::adist(nm, known) == min(utils::adist(nm, known))][1L] else NA
+      cli::cli_abort(c(
+        "Argument {if (nzchar(nm)) paste0('`', nm, '`') else i} of {.arg ...} is not an image or a plot.",
+        if (!is.na(hint)) c("i" = "Did you mean {.arg {hint}}?")
+      ))
+    }
+  }
   plots <- list()
   pcalls <- list()
   pnames <- character(0)
@@ -435,6 +527,20 @@ image_combine <- function(...,
 
   has_row_lbl <- !is.null(row_labels) && length(row_labels) > 0L
   has_col_lbl <- !is.null(col_labels) && length(col_labels) > 0L
+
+  # Save to a file: open the device now (it is closed after the panels are drawn)
+  file_dev <- NULL
+  if (!is.null(file)) {
+    n_c <- if (!is.null(l_mat)) base::ncol(l_mat) else ncol
+    n_r <- if (!is.null(l_mat)) base::nrow(l_mat) else nrow
+    wv <- if (is.null(widths)) rep(1, n_c) else rep_len(widths, n_c)
+    hv <- if (is.null(heights)) rep(1, n_r) else rep_len(heights, n_r)
+    sz <- .combine_file_size(plots[!is_raster_panel], wv, hv, width, height, units, dpi)
+    if (has_row_lbl) sz[1L] <- sz[1L] * (1 + 0.14 / sum(wv))
+    if (has_col_lbl) sz[2L] <- sz[2L] * (1 + 0.14 / sum(hv))
+    prev_dev <- grDevices::dev.cur()
+    file_dev <- .open_combine_device(file, sz[1L], sz[2L], dpi)
+  }
 
   if (has_row_lbl || has_col_lbl) {
     s_col <- if (is.null(strip_col)) if (isTRUE(badge)) col else "white" else strip_col
@@ -558,6 +664,13 @@ image_combine <- function(...,
     op <- par(mfrow = c(nrow, ncol), mar = mar, oma = oma)
     on.exit(par(op), add = TRUE)
   }
+  if (!is.null(file_dev)) {
+    # registered after the par()/layout() restores, so it runs after them
+    on.exit({
+      if (file_dev %in% grDevices::dev.list()) grDevices::dev.off(file_dev)
+      if (prev_dev > 1L && prev_dev %in% grDevices::dev.list()) grDevices::dev.set(prev_dev)
+    }, add = TRUE)
+  }
 
   idx_names <- if (is.null(names(plots))) as.character(seq_len(num_plots)) else names(plots)
   idx_names[is.na(idx_names)] <- ""
@@ -613,6 +726,10 @@ image_combine <- function(...,
         }
       }
     }
+  }
+  if (!is.null(file_dev)) {
+    cli::cli_alert_success("Saved {.path {file}} ({round(sz[1L])} x {round(sz[2L])} px at {dpi} dpi).")
+    return(invisible(file))
   }
   invisible(plots)
 }

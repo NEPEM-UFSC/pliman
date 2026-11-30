@@ -1050,6 +1050,13 @@ video_tracker_control <- function(motion = NULL,
 #'   fast real-time streaming and recording. Defaults to `TRUE`.
 #' @param output Optional output file path (e.g. `"annotated_video.mp4"`) to save the processed video.
 #' @param save_video Logical. Whether to save the processed video. Automatically `TRUE` if `output` is specified.
+#' @param bitrate Bitrate of the saved H.264 video, in megabits per second (e.g.
+#'   `bitrate = 40`). Defaults to `NULL`, which uses about 0.15 bit per pixel per frame,
+#'   between 1 and 20 Mbit/s (about 9 Mbit/s for 1080p at 30 fps). At a fixed bitrate,
+#'   frames with many annotations (hundreds of boxes over the whole frame) are
+#'   compressed harder and show block artifacts; raise it when frames will be
+#'   extracted for figures (e.g. with [frame_to_img()]). Applies to the native
+#'   Windows (Media Foundation) writer; ignored by the `av` fallback.
 #' @param return_data Logical. Whether to compute and return the detection dataset and ecological summary statistics (default `TRUE`). If `FALSE`, returns `invisible(NULL)`.
 #' @param track Logical. Whether to enable multi-object tracking and assign persistent IDs (`#1`, `#2`, etc.) across frames. Defaults to `FALSE`.
 #' @param min_frames Minimum number of frames an object must persist to be retained. When
@@ -1362,8 +1369,13 @@ video_detect_dl <- function(video = 0,
                             verbose = TRUE,
                             tracker = c("ocsort_byte", "ocsort", "bytetrack", "sort", "simple"),
                             tracker_control = list(),
+                            bitrate = NULL,
                             ...) {
   tracker_given <- !missing(tracker) || !missing(tracker_control)
+  if (!is.null(bitrate) && (!is.numeric(bitrate) || length(bitrate) != 1L || !is.finite(bitrate) || bitrate <= 0)) {
+    cli::cli_abort("{.arg bitrate} must be a positive number (megabits per second), e.g. {.code bitrate = 40}.")
+  }
+  writer_bitrate <- if (is.null(bitrate)) 0L else as.integer(round(bitrate * 1e6))
   tracker <- match.arg(tracker)
   if (isTRUE(as_job)) {
     if (requireNamespace("rstudioapi", quietly = TRUE) && rstudioapi::isAvailable() && rstudioapi::hasFun("jobRunScript")) {
@@ -2396,7 +2408,8 @@ video_detect_dl <- function(video = 0,
             video_path = out_video_file,
             width = orig_w,
             height = orig_h,
-            fps = rec_fps_init
+            fps = rec_fps_init,
+            bitrate = writer_bitrate
           ),
           error = function(e) NULL
         )
@@ -3041,7 +3054,8 @@ video_detect_dl <- function(video = 0,
             video_path = out_video_file,
             width = src_w,
             height = src_h,
-            fps = src_fps
+            fps = src_fps,
+            bitrate = writer_bitrate
           ),
           error = function(e) NULL
         )

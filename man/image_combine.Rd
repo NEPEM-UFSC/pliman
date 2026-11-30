@@ -26,7 +26,16 @@ image_combine(
   strip_size = NULL,
   tag_levels = NULL,
   tag_prefix = "",
-  tag_suffix = ""
+  tag_suffix = "",
+  design = NULL,
+  widths = NULL,
+  heights = NULL,
+  panel_scale = NULL,
+  file = NULL,
+  width = NULL,
+  height = NULL,
+  units = c("px", "in", "cm", "mm"),
+  dpi = 300
 )
 }
 \arguments{
@@ -89,12 +98,57 @@ per image can also be given. Ignored when \code{labels} is given. Defaults to \c
 \item{tag_prefix, tag_suffix}{Text added before and after each automatic tag,
 e.g. \code{tag_prefix = "("} and \code{tag_suffix = ")"} give \code{(a)}, \code{(b)}, ...
 Defaults to \code{""}.}
+
+\item{design}{A free layout, as in \code{patchwork::plot_layout(design = )}. Either a
+string with one line per row and one letter per cell, where repeating a letter
+makes a panel span several cells and \verb{#} leaves a cell empty (e.g.
+\code{"AB\\nCD\\nEE"}: four panels in two rows and a fifth spanning both columns),
+or an integer matrix as in \code{\link[graphics:layout]{graphics::layout()}} (\code{0} = empty). Panels fill the
+areas in alphabetical (or numeric) order. Overrides \code{nrow} and \code{ncol}; \code{row_labels}
+and \code{col_labels} are ignored. Defaults to \code{NULL}.}
+
+\item{widths, heights}{Relative widths of the columns and heights of the rows of
+the grid (or of \code{design}), recycled as needed, e.g. \code{heights = c(1, 1, 0.4)} for a
+short bottom row. Defaults to \code{NULL} (equal sizes).}
+
+\item{panel_scale}{Size of the page on which panels that are not images (plots)
+are drawn, relative to their cell. Values above \code{1} shrink text, margins and
+lines of those panels (e.g. \code{2} halves them). Defaults to \code{NULL}, which uses a
+page of at least 3 inches on each side, so short cells still fit the axes.}
+
+\item{file}{Optional file name to save the grid instead of drawing it on the
+current device. The format comes from the extension: \code{png}, \code{jpg}/\code{jpeg},
+\code{tif}/\code{tiff}, \code{bmp}, \code{pdf} or \code{svg} (images are embedded as rasters in \code{pdf}
+and \code{svg}). Defaults to \code{NULL} (draw on the current device).}
+
+\item{width, height}{Size of the saved file, in \code{units}. When only one is given,
+the other follows the aspect of the grid; when both are \code{NULL}, the size is
+computed from the images (each cell as wide as the widest image, rows at the
+median image aspect, scaled down to at most 10000 px). Used only with \code{file}.}
+
+\item{units}{Units of \code{width} and \code{height}: \code{"px"} (default), \code{"in"}, \code{"cm"} or
+\code{"mm"}.}
+
+\item{dpi}{Resolution of the saved file, in dots per inch. Defaults to \code{300}.}
 }
 \value{
-A grid with the images in \code{...}
+A grid with the images in \code{...} (invisibly, the list of panels), or,
+when \code{file} is given, the file name invisibly.
 }
 \description{
 Combines several images to a grid
+}
+\details{
+Besides images, any object with a \code{plot()} method (e.g. the result of
+\code{\link[=video_detect_dl]{video_detect_dl()}}) or a \code{ggplot} can be a panel, given directly or as a
+\code{plot(x, ...)} call. Panels that are not images are drawn off-screen at the size
+of their cell and the resolution of the current device (at least 150 ppi) and then
+placed in the grid, so plot methods that change \code{par()} or the layout do not break
+the grid. A list of images can be combined with other panels, e.g.
+\code{image_combine(imgs, plot(res, type = "abundance"), design = "AB\\nCD\\nEE")}.
+
+Images are no longer downsampled below the resolution of the current device, so
+large frames keep their detail when written to a high-resolution \code{png()}.
 }
 \examples{
 \dontshow{if (interactive()) withAutoprint(\{ # examplesIf}
@@ -113,6 +167,14 @@ image_combine(farm, plot(det, cex = 0.8, lwd = 0.5), mar = 0, tag_levels = "a", 
 
 # Automatic tags as in patchwork: (A), (B)
 image_combine(img1, img2, tag_levels = "A", tag_prefix = "(", tag_suffix = ")")
+
+# Free layout, as in patchwork: two images on top, a third spanning both columns
+image_combine(img1, img2, img1, design = "AB\nCC", heights = c(1, 0.5),
+              tag_levels = "a")
+
+# Save to a file 17 cm wide at 600 dpi (the height follows the grid)
+image_combine(img1, img2, file = file.path(tempdir(), "grid.png"),
+              width = 17, units = "cm", dpi = 600)
 \dontshow{\}) # examplesIf}
 }
 \author{

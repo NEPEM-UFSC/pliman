@@ -95,6 +95,7 @@ video_detect_dl(
   verbose = TRUE,
   tracker = c("ocsort_byte", "ocsort", "bytetrack", "sort", "simple"),
   tracker_control = list(),
+  bitrate = NULL,
   ...
 )
 
@@ -188,6 +189,7 @@ video_detect(
   verbose = TRUE,
   tracker = c("ocsort_byte", "ocsort", "bytetrack", "sort", "simple"),
   tracker_control = list(),
+  bitrate = NULL,
   ...
 )
 }
@@ -421,6 +423,14 @@ existing tracks; they never start a track.}
 
 \item{tracker_control}{Named list overriding individual settings of \code{tracker}, usually
 built with \code{\link[=video_tracker_control]{video_tracker_control()}}.}
+
+\item{bitrate}{Bitrate of the saved H.264 video, in megabits per second (e.g.
+\code{bitrate = 40}). Defaults to \code{NULL}, which uses about 0.15 bit per pixel per frame,
+between 1 and 20 Mbit/s (about 9 Mbit/s for 1080p at 30 fps). At a fixed bitrate,
+frames with many annotations (hundreds of boxes over the whole frame) are
+compressed harder and show block artifacts; raise it when frames will be
+extracted for figures (e.g. with \code{\link[=frame_to_img]{frame_to_img()}}). Applies to the native
+Windows (Media Foundation) writer; ignored by the \code{av} fallback.}
 
 \item{...}{Additional arguments passed to graphics plotting functions or aliases
 (\code{camera}, \code{cam}, \code{device}, \code{infer}, \code{inference}, \code{save}, \code{return_df}, \code{return_detections}).}

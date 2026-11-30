@@ -55,6 +55,9 @@ yolo_dataset_augment(
   verbose = TRUE,
   progress = TRUE,
   as_job = FALSE,
+  scale = FALSE,
+  scale_range = c(0.5, 1.5),
+  scale_min_area = 0.1,
   ...
 )
 }
@@ -186,6 +189,23 @@ when \code{scramble_background = TRUE} (default: \code{0.05}).}
 process in the background via RStudio Background Jobs, leaving the main R console completely free.
 Defaults to \code{FALSE}.}
 
+\item{scale}{Random zoom (scale) augmentation that keeps the image size, equivalent to the
+\code{scale} hyper-parameter of Ultralytics. Objects appear at other sizes, which makes the
+model robust to the distance between camera and objects. Can be \code{FALSE} (default),
+\code{TRUE} (zoom factor sampled uniformly from \code{scale_range}), a single number \code{s}
+(Ultralytics convention: factor sampled from \code{c(1 - s, 1 + s)}, e.g. \code{scale = 0.5}
+gives \code{0.5} to \code{1.5}), or a numeric range \code{c(min, max)}. With a factor above 1 the
+image is enlarged and a random window of the original size is cropped; below 1 it is
+shrunk and pasted at a random position on a \code{bg_col} canvas. Boxes, polygons and
+keypoints are recomputed. Defined after the other arguments for backward compatibility.}
+
+\item{scale_range}{Numeric vector of length 2 giving \code{c(min, max)} zoom factors used when
+\code{scale = TRUE} (default: \code{c(0.5, 1.5)}).}
+
+\item{scale_min_area}{Minimum fraction (between 0 and 1) of an object's area that must
+remain inside the image after a zoom-in crop for the object to be kept (default \code{0.10},
+as in Ultralytics).}
+
 \item{...}{Additional arguments (supports alias \code{blurr = TRUE}, \code{blurr_sigma}, \code{noise_range}).}
 }
 \value{
@@ -193,8 +213,8 @@ A \code{yolo_dataset} object pointing to the augmented dataset directory.
 }
 \description{
 \code{yolo_dataset_augment()} applies robust offline geometric and photometric augmentations
-(horizontal/vertical flips, 90/180/270 rotations, brightness, contrast, noise, and blur)
-to a YOLO dataset. Crucially, all bounding boxes and segmentation polygon vertices
+(horizontal/vertical flips, 90/180/270 rotations, random zoom (\code{scale}), brightness,
+contrast, noise, and blur) to a YOLO dataset. Crucially, all bounding boxes and segmentation polygon vertices
 are dynamically recomputed with mathematical precision to match the transformed images.
 
 Augmentations are exclusively applied to the \verb{train/} split, strictly keeping \verb{val/}
@@ -212,7 +232,7 @@ and specify \code{total_imgs = 1250}, the function generates exactly 750 new aug
 \item \code{copies = 3L}: Generates \strong{3 distinct augmented variants per original training image} (quadrupling training size).
 }
 
-The parameters (\code{rotate}, \code{flip_h}, \code{flip_v}, \code{brightness},
+The parameters (\code{rotate}, \code{flip_h}, \code{flip_v}, \code{scale}, \code{brightness},
 \code{contrast}, \code{noise}, \code{blur}) define the \emph{pool of eligible transformations}.
 Rather than generating a full Cartesian grid product of all possible combinations, the
 function samples a unique combination of transformations for each copy requested.
@@ -246,5 +266,8 @@ ds_perm <- yolo_dataset_augment("dataset_cafe",
                                 permute = TRUE,
                                 permute_prob = 0.5,
                                 permute_fill = "border_slices")
+
+# 6. Random zoom between 0.5x and 1.5x (objects closer to and farther from the camera)
+ds_scale <- yolo_dataset_augment("dataset_cafe", scale = 0.5, bg_col = "grey45")
 \dontshow{\}) # examplesIf}
 }

@@ -150,7 +150,11 @@ compact and clean.}
 
 \item{crop_margin}{Numeric. Margin fraction added around the object bounding box when \code{crop_to_objects = TRUE} (default: \code{0.05}, i.e., 5\%).}
 
-\item{box_margin}{Safety margin (padding proportion) added around detected bounding boxes before segmenting with Meta SAM 2.1 (e.g. \code{0.05} expands 5\% on each side). Prevents masks from cutting off object borders. Defaults to \code{0.05} (5\%).}
+\item{box_margin}{Safety margin (padding proportion) added around detected bounding boxes before segmenting with Meta SAM 2.1 (e.g. \code{0.05} expands 5\% on each side). Prevents masks from cutting off object borders. Defaults to \code{0.05} (5\%).
+It is used only for segmentation with SAM: with \code{task = "detect"}, the boxes written to
+the labels are the detected boxes, without margin (in earlier versions they were
+enlarged by \code{box_margin} on each side, i.e. 10\% wider and taller with the default).
+To expand detection labels on purpose, pass \code{pad} (fraction per side) through \code{...}.}
 
 \item{sahi}{Logical. If \code{TRUE}, applies Slicing-Aided Hyper Inference (SAHI) during YOLO pre-labeling,
 dividing high-resolution images into overlapping slices to detect small and crowded objects with high precision. Defaults to \code{FALSE}.}
