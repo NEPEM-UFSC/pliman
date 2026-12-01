@@ -6682,6 +6682,11 @@ yolo_dataset_tiling <- function(data = NULL,
     xs <- img_meta[[i]]$xs
     ys <- img_meta[[i]]$ys
 
+    # tiles waiting to be written in one parallel batch (JPEG/PNG/BMP/TIFF only)
+    batch_write <- ext %in% c("jpg", "jpeg", "png", "bmp", "tif", "tiff")
+    pend_imgs <- list()
+    pend_files <- character(0)
+
     for (r_idx in seq_along(ys)) {
       y1 <- ys[r_idx]
       for (c_idx in seq_along(xs)) {
@@ -6783,68 +6788,17 @@ yolo_dataset_tiling <- function(data = NULL,
             }
           }
 
-          # 2. Mask truncated polygons excluded from the tile's labels (rasterizing polygon scanlines)
-          if (length(polys_list) > 0L) {
-            kept_bboxes <- if (length(res_p$polygons) > 0L) {
-              lapply(res_p$polygons, function(coords_norm) {
-                xs_n <- coords_norm[seq(1L, length(coords_norm), by = 2L)] * tile_w
-                ys_n <- coords_norm[seq(2L, length(coords_norm), by = 2L)] * tile_h
-                c(min(xs_n), min(ys_n), max(xs_n), max(ys_n))
-              })
-            } else list()
-
-            for (pi in seq_along(polys_list)) {
-              p_coords <- polys_list[[pi]]
-              px_all <- p_coords[seq(1L, length(p_coords), by = 2L)]
-              py_all <- p_coords[seq(2L, length(p_coords), by = 2L)]
-              if (max(px_all) <= t_x1 || min(px_all) >= t_x2 || max(py_all) <= t_y1 || min(py_all) >= t_y2) next
-              lx_all <- pmax(0, pmin(tile_w, px_all - t_x1))
-              ly_all <- pmax(0, pmin(tile_h, py_all - t_y1))
-              cur_bb <- c(min(lx_all), min(ly_all), max(lx_all), max(ly_all))
-              if ((cur_bb[3] - cur_bb[1]) < 1 || (cur_bb[4] - cur_bb[2]) < 1) next
-              is_kept <- FALSE
-              for (kb in kept_bboxes) {
-                if (abs(kb[1] - cur_bb[1]) < 1.5 && abs(kb[2] - cur_bb[2]) < 1.5 &&
-                    abs(kb[3] - cur_bb[3]) < 1.5 && abs(kb[4] - cur_bb[4]) < 1.5) {
-                  is_kept <- TRUE
-                  break
-                }
-              }
-              if (is_kept) next
-              # Scanline polygon fill in local tile coordinates (px_local, py_local)
-              lx_poly <- px_all - t_x1
-              ly_poly <- py_all - t_y1
-              n_v <- length(lx_poly)
-              y_min_p <- max(1L, min(th_im, as.integer(floor(min(ly_poly))) + 1L))
-              y_max_p <- max(1L, min(th_im, as.integer(ceiling(max(ly_poly)))))
-              if (y_max_p >= y_min_p && n_v >= 3L) {
-                lx_next <- c(lx_poly[-1L], lx_poly[1L])
-                ly_next <- c(ly_poly[-1L], ly_poly[1L])
-                for (yy in y_min_p:y_max_p) {
-                  y_c <- yy - 0.5
-                  cross <- (ly_poly <= y_c & ly_next > y_c) | (ly_next <= y_c & ly_poly > y_c)
-                  if (any(cross)) {
-                    x_ints <- sort(lx_poly[cross] + (y_c - ly_poly[cross]) / (ly_next[cross] - ly_poly[cross]) * (lx_next[cross] - lx_poly[cross]))
-                    n_int <- length(x_ints)
-                    if (n_int >= 2L) {
-                      for (k_i in seq(1L, n_int - 1L, by = 2L)) {
-                        x_s <- max(1L, min(tw_im, as.integer(floor(x_ints[k_i])) + 1L))
-                        x_e <- max(1L, min(tw_im, as.integer(ceiling(x_ints[k_i + 1L]))))
-                        if (x_e >= x_s) {
-                          if (length(t_dims) >= 3L) {
-                            for (ch in seq_len(nch_im)) {
-                              tile_img[x_s:x_e, yy, ch] <- fill_vals[((ch - 1L) %% length(fill_vals)) + 1L]
-                            }
-                          } else {
-                            tile_img[x_s:x_e, yy] <- fill_vals[1L]
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
+          # 2. Mask truncated polygons excluded from the tile's labels. The clipper reports
+          # which polygons overlap the tile but were dropped; they are filled (scanline,
+          # even-odd) in C++ in local tile coordinates
+          drop_idx <- res_p$dropped
+          if (length(drop_idx) > 0L) {
+            loc <- lapply(polys_list[drop_idx], function(pc) {
+              pc[c(TRUE, FALSE)] <- pc[c(TRUE, FALSE)] - t_x1
+              pc[c(FALSE, TRUE)] <- pc[c(FALSE, TRUE)] - t_y1
+              pc
+            })
+            tile_img <- fill_polygons_cpp(tile_img, loc, as.numeric(fill_vals))
           }
         }
 
@@ -6887,7 +6841,13 @@ yolo_dataset_tiling <- function(data = NULL,
         dest_img <- file.path(out_dir, "images", cur_split, tile_fn)
         dest_lbl <- file.path(out_dir, "labels", cur_split, tile_txt_fn)
 
-        .write_image_file(tile_img, dest_img, quality = 95)
+        # raw tiles are encoded together (in parallel) after the image is done
+        if (batch_write && is.raw(tile_img)) {
+          pend_imgs[[length(pend_imgs) + 1L]] <- tile_img
+          pend_files <- c(pend_files, dest_img)
+        } else {
+          .write_image_file(tile_img, dest_img, quality = 95)
+        }
         writeLines(tile_lines, dest_lbl)
 
         n_created <- n_created + 1L
@@ -6895,6 +6855,10 @@ yolo_dataset_tiling <- function(data = NULL,
       }
     }
     rm(im)
+    if (length(pend_files) > 0L) {
+      ok <- write_images_batch_cpp(pend_imgs, pend_files, quality = 95L)
+      for (k in which(!ok)) .write_image_file(pend_imgs[[k]], pend_files[k], quality = 95)
+    }
     list(created = n_created, with = n_with, bg = n_bg, bg_files = bg_files)
   }
 

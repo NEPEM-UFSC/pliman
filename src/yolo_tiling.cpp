@@ -337,6 +337,8 @@ List clip_yolo_polygons_cpp(List polygons,
   int n_polys = polygons.size();
   std::vector<int> out_cls;
   std::vector<NumericVector> out_coords;
+  // 1-based indices of polygons that overlap the tile but are not kept (to be masked)
+  std::vector<int> dropped;
 
   for (int i = 0; i < n_polys; ++i) {
     NumericVector coords = polygons[i];
@@ -370,7 +372,10 @@ List clip_yolo_polygons_cpp(List polygons,
     else if (mode == 2) keep = area_preserved;
     else if (mode == 3) keep = center_inside && area_preserved;
 
-    if (!keep) continue;
+    if (!keep) {
+      if (clipped_area > 0.0) dropped.push_back(i + 1);
+      continue;
+    }
 
     int cur_n = clipped.size();
     std::vector<Point2D> final_poly;
@@ -399,6 +404,87 @@ List clip_yolo_polygons_cpp(List polygons,
 
   return List::create(
     Named("class_ids") = wrap(out_cls),
-    Named("polygons")  = wrap(out_coords)
+    Named("polygons")  = wrap(out_coords),
+    Named("dropped")   = wrap(dropped)
   );
+}
+
+
+// ==============================================================================
+// 4. POLYGON MASKING (fill polygons with a background color, scanline even-odd)
+// ==============================================================================
+// Same rule as the former R implementation: for each pixel row r (0-based), the
+// scanline is y = r + 0.5; the crossings are paired (even-odd) and the pixels
+// floor(xa) .. ceil(xb) - 1 are filled. Coordinates are local tile pixels.
+template <int RTYPE>
+SEXP do_fill_polygons(SEXP img_sexp, int w, int h, int nch, List polys,
+                      NumericVector fill) {
+  typedef typename Rcpp::Vector<RTYPE> VecType;
+  typedef typename VecType::stored_type T;
+  VecType src(img_sexp);
+  VecType out = Rcpp::clone(src);
+  T* p = out.begin();
+
+  std::vector<T> fv(nch);
+  for (int c = 0; c < nch; ++c) {
+    double v = fill[c % fill.size()];
+    if (RTYPE == RAWSXP) v = std::max(0.0, std::min(255.0, std::round(v)));
+    fv[c] = static_cast<T>(v);
+  }
+  const size_t plane = static_cast<size_t>(w) * h;
+  std::vector<double> xs;
+
+  for (int k = 0; k < polys.size(); ++k) {
+    NumericVector co = polys[k];
+    int nv = co.size() / 2;
+    if (nv < 3) continue;
+    double ymin = co[1], ymax = co[1];
+    for (int v = 1; v < nv; ++v) {
+      ymin = std::min(ymin, co[2 * v + 1]);
+      ymax = std::max(ymax, co[2 * v + 1]);
+    }
+    int r0 = std::max(0, std::min(h - 1, static_cast<int>(std::floor(ymin))));
+    int r1 = std::max(0, std::min(h - 1, static_cast<int>(std::ceil(ymax)) - 1));
+    for (int r = r0; r <= r1; ++r) {
+      double yc = r + 0.5;
+      xs.clear();
+      for (int v = 0; v < nv; ++v) {
+        int u = (v + 1) % nv;
+        double xa = co[2 * v], ya = co[2 * v + 1];
+        double xb = co[2 * u], yb = co[2 * u + 1];
+        if ((ya <= yc && yb > yc) || (yb <= yc && ya > yc)) {
+          xs.push_back(xa + (yc - ya) / (yb - ya) * (xb - xa));
+        }
+      }
+      if (xs.size() < 2) continue;
+      std::sort(xs.begin(), xs.end());
+      for (size_t q = 0; q + 1 < xs.size(); q += 2) {
+        int xs0 = std::max(0, std::min(w - 1, static_cast<int>(std::floor(xs[q]))));
+        int xs1 = std::max(0, std::min(w - 1, static_cast<int>(std::ceil(xs[q + 1])) - 1));
+        if (xs1 < xs0) continue;
+        for (int c = 0; c < nch; ++c) {
+          T* row = p + c * plane + static_cast<size_t>(r) * w;
+          std::fill(row + xs0, row + xs1 + 1, fv[c]);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+//' @keywords internal
+//' @noRd
+// [[Rcpp::export]]
+SEXP fill_polygons_cpp(SEXP img, List polygons, NumericVector fill) {
+  IntegerVector dims = Rf_getAttrib(img, R_DimSymbol);
+  int W = dims[0];
+  int H = dims[1];
+  int nch = (dims.size() >= 3) ? dims[2] : 1;
+  switch (TYPEOF(img)) {
+    case RAWSXP:  return do_fill_polygons<RAWSXP>(img, W, H, nch, polygons, fill);
+    case REALSXP: return do_fill_polygons<REALSXP>(img, W, H, nch, polygons, fill);
+    case INTSXP:  return do_fill_polygons<INTSXP>(img, W, H, nch, polygons, fill);
+    default: stop("Unsupported image type for fill_polygons_cpp. Must be raw, real, or integer.");
+  }
+  return R_NilValue;
 }

@@ -647,6 +647,61 @@ bool write_image_cpp(SEXP img_sexp, std::string filename, int quality = 95) {
   return ret != 0;
 }
 
+// Write several raw (planar W x H x C) images to files, encoding in parallel.
+// The R objects are only read on the main thread; encoding/writing is R-free.
+// Supported extensions: jpg/jpeg, png, bmp, tif/tiff (anything else -> png).
+// [[Rcpp::export]]
+Rcpp::LogicalVector write_images_batch_cpp(Rcpp::List imgs, Rcpp::CharacterVector files,
+                                           int quality = 95) {
+  int n = imgs.size();
+  if (files.size() != n) Rcpp::stop("`imgs` and `files` must have the same length.");
+  std::vector<const unsigned char*> ptrs(n, nullptr);
+  std::vector<int> ws(n), hs(n), chs(n);
+  std::vector<std::string> fn(n), exts(n);
+  for (int i = 0; i < n; ++i) {
+    SEXP im = imgs[i];
+    if (TYPEOF(im) != RAWSXP) Rcpp::stop("write_images_batch_cpp() needs raw images.");
+    Rcpp::IntegerVector d = Rf_getAttrib(im, R_DimSymbol);
+    if (d.size() < 2) Rcpp::stop("Images must have 2D or 3D dimensions.");
+    ptrs[i] = RAW(im);
+    ws[i] = d[0]; hs[i] = d[1]; chs[i] = d.size() >= 3 ? d[2] : 1;
+    fn[i] = Rcpp::as<std::string>(files[i]);
+    std::size_t dp = fn[i].find_last_of(".");
+    std::string e = (dp != std::string::npos) ? fn[i].substr(dp + 1) : "jpg";
+    std::transform(e.begin(), e.end(), e.begin(), ::tolower);
+    exts[i] = e;
+  }
+  std::vector<int> ok(n, 0);
+  #pragma omp parallel for schedule(dynamic) if(n > 1)
+  for (int i = 0; i < n; ++i) {
+    int w = ws[i], h = hs[i], ch = chs[i];
+    const std::string& e = exts[i];
+    bool is_jpg = (e == "jpg" || e == "jpeg");
+    int oc = (ch >= 4) ? (is_jpg ? 3 : 4) : ((ch == 3) ? 3 : 1);
+    std::size_t np = static_cast<std::size_t>(w) * h;
+    std::vector<unsigned char> il(np * oc);
+    const unsigned char* p = ptrs[i];
+    for (int c = 0; c < oc; ++c) {
+      const unsigned char* pl = p + np * c;
+      for (std::size_t k = 0; k < np; ++k) il[k * oc + c] = pl[k];
+    }
+    int ret = 0;
+    if (is_jpg) {
+      ret = stbi_write_jpg(fn[i].c_str(), w, h, oc, il.data(), quality);
+    } else if (e == "bmp") {
+      ret = stbi_write_bmp(fn[i].c_str(), w, h, oc, il.data());
+    } else if (e == "tif" || e == "tiff") {
+      ret = write_tiff_cpp_impl(fn[i], w, h, oc, il.data()) ? 1 : 0;
+    } else {
+      ret = stbi_write_png(fn[i].c_str(), w, h, oc, il.data(), w * oc);
+    }
+    ok[i] = ret != 0;
+  }
+  Rcpp::LogicalVector res(n);
+  for (int i = 0; i < n; ++i) res[i] = ok[i] != 0;
+  return res;
+}
+
 static inline void set_pixel_rgb(unsigned char* p, int orig_w, int orig_h, int x, int y, uint8_t r, uint8_t g, uint8_t b) {
   if (x >= 0 && x < orig_w && y >= 0 && y < orig_h) {
     size_t idx = (size_t)x * 3 + (size_t)y * ((size_t)3 * orig_w);

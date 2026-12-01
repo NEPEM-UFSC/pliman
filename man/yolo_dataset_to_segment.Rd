@@ -17,7 +17,7 @@ yolo_dataset_to_segment(
   copy = TRUE,
   engine = c("cpu", "gpu"),
   device_id = -1,
-  batch_size = 64L,
+  batch_size = 16L,
   overwrite = FALSE,
   resume = FALSE,
   as_job = FALSE,
@@ -36,7 +36,7 @@ yolo_dataset_detect_to_segment(
   copy = TRUE,
   engine = c("cpu", "gpu"),
   device_id = -1,
-  batch_size = 64L,
+  batch_size = 16L,
   overwrite = FALSE,
   resume = FALSE,
   as_job = FALSE,
@@ -55,7 +55,7 @@ yolo_dataset_det_to_seg(
   copy = TRUE,
   engine = c("cpu", "gpu"),
   device_id = -1,
-  batch_size = 64L,
+  batch_size = 16L,
   overwrite = FALSE,
   resume = FALSE,
   as_job = FALSE,
@@ -85,8 +85,11 @@ Defaults to \code{paste0(basename(dir_path), "_seg")}.}
 
 \item{device_id}{GPU device ID (default: \code{-1}).}
 
-\item{batch_size}{Integer. Maximum batch size of bounding boxes passed to SAM 2.1 decoder at once (default: \code{64L}).
-Processing boxes in batches leverages GPU tensor cores for maximum throughput while staying safely within DirectML memory limits.}
+\item{batch_size}{Integer. Maximum batch size of bounding boxes passed to SAM 2.1 decoder at once (default: \code{16L}).
+The decoder replicates the high-resolution image features (about 8 MB) for every
+box in a batch, so larger batches run out of fast GPU memory. In one test (DirectML,
+1280 x 1280 images), batches of 4-32 boxes cost about 25 ms per box and batches of
+64 about 75 ms per box. The best value depends on the GPU and its memory.}
 
 \item{overwrite}{Logical. Whether to overwrite \code{out_dir} if it already exists (default: \code{FALSE}).}
 

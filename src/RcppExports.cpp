@@ -1379,6 +1379,19 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// write_images_batch_cpp
+Rcpp::LogicalVector write_images_batch_cpp(Rcpp::List imgs, Rcpp::CharacterVector files, int quality);
+RcppExport SEXP _pliman_write_images_batch_cpp(SEXP imgsSEXP, SEXP filesSEXP, SEXP qualitySEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::List >::type imgs(imgsSEXP);
+    Rcpp::traits::input_parameter< Rcpp::CharacterVector >::type files(filesSEXP);
+    Rcpp::traits::input_parameter< int >::type quality(qualitySEXP);
+    rcpp_result_gen = Rcpp::wrap(write_images_batch_cpp(imgs, files, quality));
+    return rcpp_result_gen;
+END_RCPP
+}
 // draw_yolo_detections_bgr_cpp
 bool draw_yolo_detections_bgr_cpp(Rcpp::RawVector bm, Rcpp::NumericVector xmin, Rcpp::NumericVector ymin, Rcpp::NumericVector xmax, Rcpp::NumericVector ymax, Rcpp::CharacterVector labels, Rcpp::NumericVector scores, Rcpp::CharacterVector colors, int lwd, std::string hud_text, double font_scale, Rcpp::Nullable<Rcpp::NumericMatrix> keypoints, double kpt_threshold, int kpt_radius, bool draw_skeleton, bool draw_boxes, Rcpp::Nullable<Rcpp::IntegerVector> track_ids, Rcpp::Nullable<Rcpp::IntegerVector> flash, Rcpp::Nullable<Rcpp::List> history_x, Rcpp::Nullable<Rcpp::List> history_y, Rcpp::Nullable<Rcpp::NumericVector> roi, std::string roi_label, double roi_alpha, Rcpp::Nullable<Rcpp::NumericVector> count_line, std::string count_line_label, Rcpp::Nullable<Rcpp::LogicalVector> counted, bool hide_outside_roi, bool hide_counted, bool flash_counted, bool show_text, bool show_conf, bool show_class, bool show_id, bool badge, double pad_scale, Rcpp::Nullable<Rcpp::IntegerMatrix> mask_labels, double mask_alpha, int mask_offset_x, int mask_offset_y, bool draw_masks, Rcpp::Nullable<Rcpp::IntegerVector> mask_ids, std::string hud_pos, std::string hud_layout, double font_scale_hud, double font_scale_roi, bool detailed_telemetry, Rcpp::Nullable<Rcpp::NumericVector> sparkline, Rcpp::Nullable<Rcpp::NumericVector> mask_shift_x, Rcpp::Nullable<Rcpp::NumericVector> mask_shift_y, bool show_point, int point_radius, std::string point_col);
 RcppExport SEXP _pliman_draw_yolo_detections_bgr_cpp(SEXP bmSEXP, SEXP xminSEXP, SEXP yminSEXP, SEXP xmaxSEXP, SEXP ymaxSEXP, SEXP labelsSEXP, SEXP scoresSEXP, SEXP colorsSEXP, SEXP lwdSEXP, SEXP hud_textSEXP, SEXP font_scaleSEXP, SEXP keypointsSEXP, SEXP kpt_thresholdSEXP, SEXP kpt_radiusSEXP, SEXP draw_skeletonSEXP, SEXP draw_boxesSEXP, SEXP track_idsSEXP, SEXP flashSEXP, SEXP history_xSEXP, SEXP history_ySEXP, SEXP roiSEXP, SEXP roi_labelSEXP, SEXP roi_alphaSEXP, SEXP count_lineSEXP, SEXP count_line_labelSEXP, SEXP countedSEXP, SEXP hide_outside_roiSEXP, SEXP hide_countedSEXP, SEXP flash_countedSEXP, SEXP show_textSEXP, SEXP show_confSEXP, SEXP show_classSEXP, SEXP show_idSEXP, SEXP badgeSEXP, SEXP pad_scaleSEXP, SEXP mask_labelsSEXP, SEXP mask_alphaSEXP, SEXP mask_offset_xSEXP, SEXP mask_offset_ySEXP, SEXP draw_masksSEXP, SEXP mask_idsSEXP, SEXP hud_posSEXP, SEXP hud_layoutSEXP, SEXP font_scale_hudSEXP, SEXP font_scale_roiSEXP, SEXP detailed_telemetrySEXP, SEXP sparklineSEXP, SEXP mask_shift_xSEXP, SEXP mask_shift_ySEXP, SEXP show_pointSEXP, SEXP point_radiusSEXP, SEXP point_colSEXP) {
@@ -3482,6 +3495,19 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// fill_polygons_cpp
+SEXP fill_polygons_cpp(SEXP img, List polygons, NumericVector fill);
+RcppExport SEXP _pliman_fill_polygons_cpp(SEXP imgSEXP, SEXP polygonsSEXP, SEXP fillSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type img(imgSEXP);
+    Rcpp::traits::input_parameter< List >::type polygons(polygonsSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type fill(fillSEXP);
+    rcpp_result_gen = Rcpp::wrap(fill_polygons_cpp(img, polygons, fill));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_pliman_filter_labels_cpp", (DL_FUNC) &_pliman_filter_labels_cpp, 2},
@@ -3588,6 +3614,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_rgb_buffer_to_image_cpp", (DL_FUNC) &_pliman_rgb_buffer_to_image_cpp, 3},
     {"_pliman_image_to_rgb_buffer_cpp", (DL_FUNC) &_pliman_image_to_rgb_buffer_cpp, 1},
     {"_pliman_write_image_cpp", (DL_FUNC) &_pliman_write_image_cpp, 3},
+    {"_pliman_write_images_batch_cpp", (DL_FUNC) &_pliman_write_images_batch_cpp, 3},
     {"_pliman_draw_yolo_detections_bgr_cpp", (DL_FUNC) &_pliman_draw_yolo_detections_bgr_cpp, 52},
     {"_pliman_crop_bgr_cpp", (DL_FUNC) &_pliman_crop_bgr_cpp, 5},
     {"_pliman_save_frame_bgr_cpp", (DL_FUNC) &_pliman_save_frame_bgr_cpp, 3},
@@ -3728,6 +3755,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_crop_tile_cpp", (DL_FUNC) &_pliman_crop_tile_cpp, 6},
     {"_pliman_clip_yolo_boxes_cpp", (DL_FUNC) &_pliman_clip_yolo_boxes_cpp, 10},
     {"_pliman_clip_yolo_polygons_cpp", (DL_FUNC) &_pliman_clip_yolo_polygons_cpp, 11},
+    {"_pliman_fill_polygons_cpp", (DL_FUNC) &_pliman_fill_polygons_cpp, 3},
     {NULL, NULL, 0}
 };
 

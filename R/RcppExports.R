@@ -601,6 +601,10 @@ write_image_cpp <- function(img_sexp, filename, quality = 95L) {
     .Call(`_pliman_write_image_cpp`, img_sexp, filename, quality)
 }
 
+write_images_batch_cpp <- function(imgs, files, quality = 95L) {
+    .Call(`_pliman_write_images_batch_cpp`, imgs, files, quality)
+}
+
 draw_yolo_detections_bgr_cpp <- function(bm, xmin, ymin, xmax, ymax, labels, scores, colors, lwd = 2L, hud_text = "", font_scale = 1.0, keypoints = NULL, kpt_threshold = 0.3, kpt_radius = 4L, draw_skeleton = TRUE, draw_boxes = TRUE, track_ids = NULL, flash = NULL, history_x = NULL, history_y = NULL, roi = NULL, roi_label = "", roi_alpha = 0.3, count_line = NULL, count_line_label = "", counted = NULL, hide_outside_roi = TRUE, hide_counted = TRUE, flash_counted = TRUE, show_text = TRUE, show_conf = TRUE, show_class = TRUE, show_id = FALSE, badge = TRUE, pad_scale = 1.0, mask_labels = NULL, mask_alpha = 0.4, mask_offset_x = 0L, mask_offset_y = 0L, draw_masks = TRUE, mask_ids = NULL, hud_pos = "top-right", hud_layout = "vertical", font_scale_hud = -1.0, font_scale_roi = 1, detailed_telemetry = FALSE, sparkline = NULL, mask_shift_x = NULL, mask_shift_y = NULL, show_point = FALSE, point_radius = 4L, point_col = "") {
     .Call(`_pliman_draw_yolo_detections_bgr_cpp`, bm, xmin, ymin, xmax, ymax, labels, scores, colors, lwd, hud_text, font_scale, keypoints, kpt_threshold, kpt_radius, draw_skeleton, draw_boxes, track_ids, flash, history_x, history_y, roi, roi_label, roi_alpha, count_line, count_line_label, counted, hide_outside_roi, hide_counted, flash_counted, show_text, show_conf, show_class, show_id, badge, pad_scale, mask_labels, mask_alpha, mask_offset_x, mask_offset_y, draw_masks, mask_ids, hud_pos, hud_layout, font_scale_hud, font_scale_roi, detailed_telemetry, sparkline, mask_shift_x, mask_shift_y, show_point, point_radius, point_col)
 }
@@ -1224,5 +1228,11 @@ clip_yolo_boxes_cpp <- function(boxes, tile_x1, tile_y1, tile_x2, tile_y2, tile_
 #' @noRd
 clip_yolo_polygons_cpp <- function(polygons, class_ids, tile_x1, tile_y1, tile_x2, tile_y2, tile_w, tile_h, min_area_ratio = 0.50, mode = 0L, max_vertices = 32L) {
     .Call(`_pliman_clip_yolo_polygons_cpp`, polygons, class_ids, tile_x1, tile_y1, tile_x2, tile_y2, tile_w, tile_h, min_area_ratio, mode, max_vertices)
+}
+
+#' @keywords internal
+#' @noRd
+fill_polygons_cpp <- function(img, polygons, fill) {
+    .Call(`_pliman_fill_polygons_cpp`, img, polygons, fill)
 }
 
