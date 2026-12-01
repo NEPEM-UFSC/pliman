@@ -2016,6 +2016,8 @@ yolo_dataset_export <- function(img,
 #' @param only_original Logical. If `TRUE`, only previews original pristine images (excluding synthetic
 #'   augmentations `_aug[0-9]+`, synthetic backgrounds `synth_bg_`, external backgrounds `bg_`, and scrambled backgrounds `scramble_`).
 #'   Defaults to `FALSE` (or `NULL`).
+#' @param only_tiles Logical. If `TRUE`, only previews tiled crop images (matching `_tile_[0-9]+_[0-9]+`).
+#'   Defaults to `FALSE`.
 #' @param pattern Optional regex pattern to filter specific image names (e.g. `"toras5\\.png"`). Defaults to `NULL`.
 #' @param random Logical. If `TRUE` (default when `which` is `NULL`), samples random images from the split. If `FALSE`, picks the first `n` images.
 #' @param seed Optional integer seed for reproducible random selection.
@@ -2056,6 +2058,7 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
                                  images = NULL,
                                  only_augmented = NULL,
                                  only_original = NULL,
+                                 only_tiles = FALSE,
                                  pattern = NULL,
                                  random = is.null(which) && is.null(images),
                                  seed = NULL,
@@ -2097,6 +2100,7 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
   if (!is.null(images) && is.null(which)) which <- images
   if (!is.null(dots$only_augmented) && is.null(only_augmented)) only_augmented <- dots$only_augmented
   if (!is.null(dots$only_original) && is.null(only_original)) only_original <- dots$only_original
+  if (!is.null(dots$only_tiles) && isFALSE(only_tiles)) only_tiles <- dots$only_tiles
   point_pch <- if (!is.null(dots$point_pch)) dots$point_pch else if (!is.null(dots$pch)) dots$pch else 19
   point_cex <- if (!is.null(dots$point_cex)) dots$point_cex else if (!is.null(dots$cex_point)) dots$cex_point else if (!is.null(dots$point_size)) dots$point_size else 1.2
   split <- match.arg(split)
@@ -2263,31 +2267,25 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
   prefix_part <- gsub("[0-9]+[^0-9]*$", "", basename(img_files))
   img_files <- img_files[order(prefix_part, ifelse(is.na(num_part), 0, num_part), img_files)]
   full_split_files <- img_files
-  norm_full_split <- normalizePath(full_split_files, winslash = "/", mustWork = FALSE)
-
-  all_dataset_imgs_ordered <- list.files(dir, pattern = "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$", ignore.case = TRUE, full.names = TRUE, recursive = TRUE)
-  all_dataset_imgs_ordered <- all_dataset_imgs_ordered[!grepl("[/\\\\]review[/\\\\]|^review_", basename(all_dataset_imgs_ordered))]
-  if (length(all_dataset_imgs_ordered) > 0L) {
-    np_all <- suppressWarnings(as.numeric(gsub(".*?([0-9]+)[^0-9]*$", "\\1", basename(all_dataset_imgs_ordered))))
-    pp_all <- gsub("[0-9]+[^0-9]*$", "", basename(all_dataset_imgs_ordered))
-    all_dataset_imgs_ordered <- all_dataset_imgs_ordered[order(pp_all, ifelse(is.na(np_all), 0, np_all), all_dataset_imgs_ordered)]
-  }
-  norm_all_dataset <- normalizePath(all_dataset_imgs_ordered, winslash = "/", mustWork = FALSE)
+  norm_all_dataset <- NULL
   is_aug_context <- inherits(dir_obj, "yolo_dataset_aug") ||
                     (is.list(dir_obj) && isTRUE(dir_obj$is_augmented)) ||
                     (is.character(raw_dir) && grepl("_aug", raw_dir[1]))
-  if (isTRUE(only_original)) {
-    if (isTRUE(only_augmented)) {
-      cli::cli_abort("Cannot specify both {.arg only_original = TRUE} and {.arg only_augmented = TRUE}.")
-    }
+  if (sum(c(isTRUE(only_original), isTRUE(only_augmented), isTRUE(only_tiles))) > 1L) {
+    cli::cli_abort("Specify at most one of {.arg only_original = TRUE}, {.arg only_augmented = TRUE}, or {.arg only_tiles = TRUE}.")
+  }
+  if (isTRUE(only_original) || isTRUE(only_tiles)) {
     only_augmented <- FALSE
   } else if (is.null(only_augmented)) {
     only_augmented <- is_aug_context && is.null(which) && is.null(pattern)
   }
   if (isTRUE(only_augmented)) {
-    aug_matches <- grepl("_aug[0-9]+", basename(img_files))
+    aug_patt <- "(_aug[0-9]+|^synth_bg_|^bg_|^scramble_)"
+    aug_matches <- grepl(aug_patt, basename(img_files), ignore.case = TRUE)
     if (any(aug_matches)) {
       img_files <- img_files[aug_matches]
+    } else {
+      cli::cli_abort("No augmented images (matching {.code _aug[0-9]+}, {.code synth_bg_}, {.code bg_}, or {.code scramble_}) found in split {.val {split}} of {.path {img_dir}}.")
     }
   } else if (isTRUE(only_original)) {
     # Exclude offline augmented variants, synthetic/external backgrounds, and scrambles
@@ -2297,6 +2295,13 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
       img_files <- img_files[orig_matches]
     } else {
       cli::cli_abort("No original images found in split {.val {split}} of {.path {img_dir}}.")
+    }
+  } else if (isTRUE(only_tiles)) {
+    tile_matches <- grepl("_tile_[0-9]+_[0-9]+", basename(img_files), ignore.case = TRUE)
+    if (any(tile_matches)) {
+      img_files <- img_files[tile_matches]
+    } else {
+      cli::cli_abort("No tiled images (matching {.code _tile_[0-9]+_[0-9]+}) found in split {.val {split}} of {.path {img_dir}}.")
     }
   }
   if (!is.null(pattern) && is.character(pattern) && nzchar(pattern[1])) {
@@ -2487,9 +2492,21 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
     lines <- if (file.exists(lbl_path)) readLines(lbl_path, warn = FALSE) else character(0)
     lines <- lines[nzchar(trimws(lines))]
     n_objs <- length(lines)
-    norm_cur <- normalizePath(img_path, winslash = "/", mustWork = FALSE)
-    img_idx <- match(norm_cur, norm_full_split)
-    if (is.na(img_idx)) img_idx <- match(norm_cur, norm_all_dataset)
+    img_idx <- match(img_path, full_split_files)
+    if (is.na(img_idx)) {
+      if (is.null(norm_all_dataset)) {
+        all_dataset_imgs_ordered <- list.files(dir, pattern = "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$", ignore.case = TRUE, full.names = TRUE, recursive = TRUE)
+        all_dataset_imgs_ordered <- all_dataset_imgs_ordered[!grepl("[/\\\\]review[/\\\\]|^review_", basename(all_dataset_imgs_ordered))]
+        if (length(all_dataset_imgs_ordered) > 0L) {
+          np_all <- suppressWarnings(as.numeric(gsub(".*?([0-9]+)[^0-9]*$", "\\1", basename(all_dataset_imgs_ordered))))
+          pp_all <- gsub("[0-9]+[^0-9]*$", "", basename(all_dataset_imgs_ordered))
+          all_dataset_imgs_ordered <- all_dataset_imgs_ordered[order(pp_all, ifelse(is.na(np_all), 0, np_all), all_dataset_imgs_ordered)]
+        }
+        norm_all_dataset <- normalizePath(all_dataset_imgs_ordered, winslash = "/", mustWork = FALSE)
+      }
+      norm_cur <- normalizePath(img_path, winslash = "/", mustWork = FALSE)
+      img_idx <- match(norm_cur, norm_all_dataset)
+    }
     idx_prefix <- if (!is.na(img_idx)) sprintf("[%d] ", img_idx) else ""
     p_title <- if (isTRUE(title)) {
       if (n_objs == 0L) {
@@ -4241,6 +4258,8 @@ yolo_image_edit <- yolo_dataset_review
 #' @param only_original Logical. If `TRUE`, only previews original pristine images (excluding synthetic
 #'   augmentations `_aug[0-9]+`, synthetic backgrounds `synth_bg_`, external backgrounds `bg_`, and scrambled backgrounds `scramble_`).
 #'   Defaults to `FALSE` (or `NULL`).
+#' @param only_tiles Logical. If `TRUE`, only previews tiled crop images (matching `_tile_[0-9]+_[0-9]+`).
+#'   Defaults to `FALSE`.
 #' @param pattern Optional regex pattern to filter image filenames.
 #' @param random Logical. Whether to sample images randomly. Defaults to `TRUE` when `which` is `NULL`.
 #' @param seed Optional integer seed for reproducible random selection.
@@ -4271,6 +4290,7 @@ plot.yolo_dataset <- function(x,
                               split = c("train", "val", "test"),
                               only_augmented = NULL,
                               only_original = NULL,
+                              only_tiles = FALSE,
                               pattern = NULL,
                               random = is.null(which) && is.null(images),
                               seed = NULL,
@@ -4299,6 +4319,7 @@ plot.yolo_dataset <- function(x,
     images = images,
     only_augmented = only_augmented,
     only_original = only_original,
+    only_tiles = only_tiles,
     pattern = pattern,
     random = random,
     seed = seed,

@@ -20,6 +20,7 @@ yolo_dataset_preview(
   images = NULL,
   only_augmented = NULL,
   only_original = NULL,
+  only_tiles = FALSE,
   pattern = NULL,
   random = is.null(which) && is.null(images),
   seed = NULL,
@@ -67,6 +68,9 @@ Defaults to \code{TRUE} if \code{dir} is an augmented dataset (\code{yolo_datase
 \item{only_original}{Logical. If \code{TRUE}, only previews original pristine images (excluding synthetic
 augmentations \verb{_aug[0-9]+}, synthetic backgrounds \code{synth_bg_}, external backgrounds \code{bg_}, and scrambled backgrounds \code{scramble_}).
 Defaults to \code{FALSE} (or \code{NULL}).}
+
+\item{only_tiles}{Logical. If \code{TRUE}, only previews tiled crop images (matching \verb{_tile_[0-9]+_[0-9]+}).
+Defaults to \code{FALSE}.}
 
 \item{pattern}{Optional regex pattern to filter specific image names (e.g. \code{"toras5\\\\.png"}). Defaults to \code{NULL}.}
 
