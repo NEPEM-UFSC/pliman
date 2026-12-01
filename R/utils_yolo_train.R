@@ -2611,6 +2611,33 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 }
 
 
+# Review log of yolo_dataset_review(): one image path per line, relative to the
+# dataset root (forward slashes). NULL from the reader means there is no log yet.
+.yolo_review_log_path <- function(dir_path) file.path(dir_path, ".review_log.txt")
+
+.yolo_review_log_read <- function(dir_path) {
+  f <- .yolo_review_log_path(dir_path)
+  if (!file.exists(f)) return(NULL)
+  x <- trimws(readLines(f, warn = FALSE))
+  unique(x[nzchar(x) & !startsWith(x, "#")])
+}
+
+.yolo_review_log_add <- function(dir_path, rel) {
+  rel <- gsub("\\\\", "/", rel)
+  f <- .yolo_review_log_path(dir_path)
+  tryCatch({
+    if (!file.exists(f)) writeLines("# yolo_dataset_review(): reviewed images", f)
+    cat(rel, "\n", file = f, append = TRUE, sep = "")
+  }, error = function(e) NULL)
+  invisible(NULL)
+}
+
+.yolo_review_log_reset <- function(dir_path) {
+  tryCatch(writeLines("# yolo_dataset_review(): reviewed images", .yolo_review_log_path(dir_path)),
+           error = function(e) NULL)
+  invisible(NULL)
+}
+
 #' @title Interactively or Programmatically Review YOLO Dataset Annotations
 #' @name yolo_dataset_review
 #' @aliases yolo_review
@@ -2679,6 +2706,14 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #' @param min_area Numeric. Minimum pixel area to keep an object (default: `15`).
 #' @param filter_edge Logical. Whether to automatically filter out border artifacts touching image edges (default: `FALSE`).
 #' @param backup Logical. Whether to create a backup of the original `.txt` label file as `<stem>.txt.bak` before saving (default: `TRUE`).
+#' @param resume Logical. When reviewing the whole dataset (`image = NULL` or `"all"`), whether to
+#'   continue a previous review by showing only the images not reviewed yet (default: `TRUE`).
+#'   Images saved (`[Enter]`, `c`, `n`, `p`, `q`) or skipped (`s`) are recorded in
+#'   `.review_log.txt` at the dataset root; `abort` does not record the current image. If there is
+#'   no log yet (reviews made before it existed), images with a label backup (`<stem>.txt.bak`)
+#'   are taken as reviewed. Use `resume = FALSE` to clear the log and review all images again
+#'   from the start (label backups are kept). Explicit selections via `image`/`which` are always
+#'   shown, reviewed or not.
 #' @param review Logical. Whether to update the visual review image in `review/review_<stem>.jpg` if present (default: `TRUE`).
 #' @param rainbow Logical. If `TRUE` (default), uses distinct rainbow palette colors for each object.
 #' @param show_bbox Logical. Whether to display bounding box rectangles (default: `TRUE`).
@@ -2715,6 +2750,11 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #'
 #' # 4. Programmatic removal of objects #2 and #5 without opening GUI
 #' yolo_dataset_review("meu_dataset", image = "img_005.jpg", remove = c(2, 5))
+#'
+#' # 5. Review the whole dataset in several sessions: each call shows only the
+#' #    images not reviewed yet; resume = FALSE starts over from the first image
+#' yolo_dataset_review("meu_dataset")
+#' yolo_dataset_review("meu_dataset", resume = FALSE)
 #' }
 yolo_dataset_review <- function(dir = "yolo_dataset",
                               image = NULL,
@@ -2738,6 +2778,7 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
                               min_area = 15,
                               filter_edge = FALSE,
                               backup = TRUE,
+                              resume = TRUE,
                               review = TRUE,
                               rainbow = TRUE,
                               show_bbox = TRUE,
@@ -2834,14 +2875,48 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
   if (is.null(image) || (is.character(image) && length(image) == 1L && identical(tolower(image), "all"))) {
     is_sequential_mode <- TRUE
     subset_indices <- seq_along(img_files)
+    # resume: skip images already reviewed in previous sessions
+    if (isTRUE(resume)) {
+      done_rel <- .yolo_review_log_read(dir_path)
+      if (is.null(done_rel)) {
+        # no log yet (sessions before the log existed): a label backup (.txt.bak)
+        # means the image was saved in a review session
+        lbl_dir_of <- function(p) {
+          d <- dirname(p)
+          c(file.path(d, paste0(tools::file_path_sans_ext(basename(p)), ".txt.bak")),
+            file.path(sub("((/|\\\\))images((/|\\\\)|$)", "\\1labels\\3", d),
+                      paste0(tools::file_path_sans_ext(basename(p)), ".txt.bak")))
+        }
+        has_bak <- vapply(img_files, function(p) any(file.exists(lbl_dir_of(p))), logical(1))
+        done <- has_bak
+      } else {
+        done <- gsub("\\\\", "/", all_rel) %in% done_rel
+      }
+      n_done <- sum(done)
+      if (n_done > 0L) {
+        subset_indices <- subset_indices[!done]
+        if (length(subset_indices) == 0L) {
+          if (isTRUE(verbose)) {
+            cli::cli_alert_success("All {length(img_files)} images were already reviewed.")
+            cli::cli_alert_info("Use {.code resume = FALSE} to review the dataset again from the start.")
+          }
+          return(invisible(NULL))
+        }
+        if (isTRUE(verbose)) {
+          cli::cli_alert_info("Resuming review: {n_done} of {length(img_files)} image{?s} already reviewed, {length(subset_indices)} remaining (use {.code resume = FALSE} to start over).")
+        }
+      }
+    } else {
+      .yolo_review_log_reset(dir_path)
+    }
     if (isTRUE(interactive)) {
-      cli::cli_h3("Available images in dataset ({length(img_files)} images):")
-      preview_list <- head(all_rel, 10L)
+      cli::cli_h3("Images to review ({length(subset_indices)} of {length(img_files)} images):")
+      preview_list <- head(all_rel[subset_indices], 10L)
       for (k in seq_along(preview_list)) {
         cli::cli_bullets(c(" " = paste0("[", k, "] {.file ", preview_list[k], "}")))
       }
-      if (length(img_files) > 10L) {
-        cli::cli_alert_info("... and {length(img_files) - 10L} more images.")
+      if (length(subset_indices) > 10L) {
+        cli::cli_alert_info("... and {length(subset_indices) - 10L} more images.")
       }
       ans_img <- trimws(readline("Select starting image (enter number or filename, default: 1, 'q' to cancel): "))
       if (tolower(ans_img) %in% c("q", "quit", "abort", "cancel")) {
@@ -2849,10 +2924,11 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
         return(invisible(NULL))
       }
       if (nzchar(ans_img)) {
-        start_idx <- 1L
+        start_idx <- NA_integer_
         if (grepl("^\\d+$", ans_img)) {
+          # position in the list of images to review
           si <- as.integer(ans_img)
-          if (si >= 1L && si <= length(img_files)) start_idx <- si
+          if (si >= 1L && si <= length(subset_indices)) start_idx <- subset_indices[si]
         } else {
           clean_ans <- sub("[./\\]+$", "", ans_img)
           target_base <- basename(clean_ans)
@@ -2865,8 +2941,15 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
           }
           if (length(m_idx) > 0L) start_idx <- m_idx[1]
         }
-        if (start_idx > 1L) {
-          subset_indices <- subset_indices[start_idx:length(subset_indices)]
+        # start_idx is an index into img_files; an image already reviewed is
+        # reopened first, followed by the remaining ones after it
+        if (is.na(start_idx)) {
+          cli::cli_alert_warning("Image {.val {ans_img}} not found; starting from the first image to review.")
+        } else if (start_idx %in% subset_indices) {
+          pos <- which(subset_indices == start_idx)[1]
+          subset_indices <- subset_indices[pos:length(subset_indices)]
+        } else {
+          subset_indices <- c(start_idx, subset_indices[subset_indices > start_idx])
         }
       }
     }
@@ -3705,6 +3788,7 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
         if (ans %in% c("s", "skip")) {
           skip_save <- TRUE
           nav_action <- "next"
+          .yolo_review_log_add(dir_path, all_rel[curr_idx])
           cli::cli_alert_info("Skipped {.file {basename(target_img_path)}} without changes.")
           break
         }
@@ -4044,6 +4128,7 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
       }
 
       session_saved <- session_saved + 1L
+      .yolo_review_log_add(dir_path, all_rel[curr_idx])
       reviewed_results[[length(reviewed_results) + 1L]] <- list(
         image_path = target_img_path,
         label_path = dest_lbl_path,
@@ -5869,7 +5954,7 @@ yolo_synth_background <- yolo_background_synth
 yolo_dataset_synth_background <- yolo_background_synth
 #' @title Remove Synthetic Background Images and Labels from a YOLO Dataset
 #' @name yolo_background_synth_clean
-#' @aliases yolo_synth_background_clean yolo_dataset_synth_clean yolo_dataset_clean_synth yolo_clean_synth_background yolo_dataset_background_clean
+#' @aliases yolo_synth_background_clean yolo_dataset_synth_clean yolo_dataset_clean_synth yolo_clean_synth_background yolo_dataset_background_clean yolo_dataset_synth_undo yolo_dataset_synth_background_undo yolo_background_synth_undo yolo_synth_background_undo
 #' @description
 #' `yolo_background_synth_clean()` removes all synthetic background images and matching empty label files
 #' (matching the pattern `^synth_bg_` or a custom `prefix`) previously generated by [yolo_background_synth()]
@@ -5996,6 +6081,14 @@ yolo_dataset_clean_synth <- yolo_background_synth_clean
 yolo_clean_synth_background <- yolo_background_synth_clean
 #' @export
 yolo_dataset_background_clean <- yolo_background_synth_clean
+#' @export
+yolo_dataset_synth_undo <- yolo_background_synth_clean
+#' @export
+yolo_dataset_synth_background_undo <- yolo_background_synth_clean
+#' @export
+yolo_background_synth_undo <- yolo_background_synth_clean
+#' @export
+yolo_synth_background_undo <- yolo_background_synth_clean
 #' @title Organize and Split Images into a YOLO Classification Dataset
 #' @name yolo_dataset_classify
 #' @aliases yolo_dataset_cls

@@ -1283,7 +1283,7 @@ yolo_dataset_combine <- yolo_dataset_merge
         xc <- vals[2]; yc <- vals[3]; bw <- vals[4]; bh <- vals[5]
         parsed_boxes[[length(parsed_boxes) + 1L]] <- c(xc - bw * 0.5, xc + bw * 0.5, yc - bh * 0.5, yc + bh * 0.5)
         parsed_items[[length(parsed_items) + 1L]] <- list(type = "box", cid = cid, xc = xc, yc = yc, w = bw, h = bh)
-      } else if (length(vals) > 5L && (length(vals) - 5L) %% 3L == 0L) {
+      } else if (.is_yolo_pose_vals(vals)) {
         xc <- vals[2]; yc <- vals[3]; bw <- vals[4]; bh <- vals[5]
         k_raw <- vals[6:length(vals)]
         parsed_boxes[[length(parsed_boxes) + 1L]] <- c(xc - bw * 0.5, xc + bw * 0.5, yc - bh * 0.5, yc + bh * 0.5)
@@ -1602,7 +1602,7 @@ yolo_dataset_combine <- yolo_dataset_merge
     vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1]]))
     if (length(vals) < 5L || anyNA(vals)) next
     cid <- as.integer(vals[1])
-    is_pose <- length(vals) > 5L && (length(vals) - 5L) %% 3L == 0L
+    is_pose <- .is_yolo_pose_vals(vals)
     if (length(vals) == 5L || is_pose) {
       x1 <- (vals[2] - vals[4] / 2) * W * sx + tx
       x2 <- (vals[2] + vals[4] / 2) * W * sx + tx
@@ -1696,6 +1696,10 @@ yolo_dataset_combine <- yolo_dataset_merge
 #'   variants will be generated and distributed across images. If `NULL` (default), `copies` is used.
 #' @param copies Integer. The number of augmented variants generated per original training image (default: `1L`).
 #'   Ignored if `total_imgs` is specified.
+#' @param prop Optional numeric in `(0, 1]` giving the proportion of original training images to sample
+#'   for augmentation (e.g., `prop = 0.2` augments a random 20% subset). Ignored if `total_imgs` or `n` is specified.
+#' @param n Optional positive integer giving the exact number of original training images to sample for augmentation.
+#'   Ignored if `total_imgs` is specified.
 #' @param flip_h Logical. Allow horizontal flipping with probability 0.5 (default: `FALSE`).
 #' @param flip_v Logical. Allow vertical flipping with probability 0.5 (default: `FALSE`).
 #' @param rotate Vector or logical. Rotation augmentation in degrees. Can be:
@@ -1771,6 +1775,19 @@ yolo_dataset_combine <- yolo_dataset_merge
 #' @param permute_pos Character string specifying target placement regions for relocated clusters: `"random"`, `"left"`, `"right"`, `"top"`, `"bottom"`, or `"corner"`. Defaults to `"random"`.
 #' @param permute_fill Character string specifying how vacated object regions are filled: `"border_slices"`, `"mean"`, `"blur"`, or `"noise"`. Defaults to `"border_slices"`.
 #' @param permute_margin Numeric relative margin fraction kept clear around image borders when relocating clusters. Defaults to `0.02`.
+#' @param shear Logical or numeric. Introduces a 2D geometric transformation that skews the image along both x-axis and y-axis while maintaining parallel lines (default: `FALSE`). If numeric (e.g., `15` or `c(-15, 15)`), sets the shear angle range in degrees along both axes.
+#' @param shear_x,shear_y Numeric angle or range `c(min, max)` in degrees for horizontal (x-axis) and vertical (y-axis) shear when `shear = TRUE` (default: `c(-15, 15)`).
+#' @param shear_min_area Minimum visible area fraction in `[0, 1]` required to retain an object partially pushed outside the border by shearing (default: `0.10`).
+#' @param bgr Logical or numeric in `[0, 1]`. Swaps the color channels of an image from RGB to BGR (default: `FALSE`). When numeric, specifies the per-image probability of applying the channel swap.
+#' @param mixup Logical or numeric in `[0, 1]`. Blends two images and concatenates their labels with a given probability (default: `FALSE`). When `TRUE`, uses `mixup_prob`; when numeric (e.g., `0.5`), sets the probability directly.
+#' @param mixup_prob Numeric in `[0, 1]`. Probability of applying MixUp when `mixup = TRUE` (default: `0.5`).
+#' @param mixup_alpha Positive numeric concentration parameter for `rbeta(1, alpha, alpha)` mixing weights (default: `32.0`, centered near `0.5`) or a numeric range `c(min, max)`.
+#' @param mixup_ratio Optional numeric mixing weight or range `c(min, max)` overriding `mixup_alpha` (default: `NULL`).
+#' @param mixup_ratio Optional numeric range `c(min, max)` alias overriding `mixup_alpha` for uniform mixing weights.
+#' @param cutmix Logical or numeric in `[0, 1]`. Cuts a rectangular region from one image and pastes it onto another image (default: `FALSE`), trimming/dropping occluded base labels and clipping donor labels to the pasted patch. When numeric, defines the probability of attempting CutMix (`1.0` attempts on every image, `0.5` on 50% of images, `0.0` disables it).
+#' @param cutmix_prob Numeric in `[0, 1]`. Probability of applying CutMix when `cutmix = TRUE` (default: `0.5`).
+#' @param cutmix_size Numeric vector `c(min, max)` of relative patch width and height for CutMix (default: `c(0.25, 0.60)`).
+#' @param cutmix_min_area Minimum visible area fraction in `[0, 1]` required to keep partially occluded or clipped objects in CutMix (default: `0.10`).
 #' @param quality Integer between 1 and 100. JPEG compression quality for exported augmented images (default: `90`). Quality 85-90 preserves pristine pixel fidelity while encoding several times faster than 95+.
 #' @param max_ops Maximum number of transformations/alterations applied to each augmented image copy (default: `c(1, 3)`). Can be an integer (e.g., `2` or `3`, meaning between 1 and `max_ops` operations are randomly selected), a range `c(min, max)` (e.g. `c(1, 3)`), or `NULL` (no limit, independent probabilities for all enabled operations).
 #' @param seed Optional integer seed for reproducibility (default: 42).
@@ -1863,6 +1880,21 @@ yolo_dataset_augment <- function(data,
                                  scale = FALSE,
                                  scale_range = c(0.5, 1.5),
                                  scale_min_area = 0.10,
+                                 prop = NULL,
+                                 n = NULL,
+                                 shear = FALSE,
+                                 shear_x = c(-15, 15),
+                                 shear_y = c(-15, 15),
+                                 shear_min_area = 0.10,
+                                 bgr = FALSE,
+                                 mixup = FALSE,
+                                 mixup_prob = 0.5,
+                                 mixup_alpha = 32.0,
+                                 mixup_ratio = NULL,
+                                 cutmix = FALSE,
+                                 cutmix_prob = 0.5,
+                                 cutmix_size = c(0.25, 0.60),
+                                 cutmix_min_area = 0.10,
                                  ...) {
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
@@ -1896,7 +1928,9 @@ yolo_dataset_augment <- function(data,
         else if (is.character(data) && nzchar(data[1])) basename(data[1])
         else "dataset"
       })
-      j_name <- paste0("YOLO Augment: ", target_name)
+      dots_job <- list(...)
+      j_prefix <- if (!is.null(dots_job$.job_title) && is.character(dots_job$.job_title)) dots_job$.job_title[1L] else "YOLO Augment"
+      j_name <- paste0(j_prefix, ": ", target_name)
 
       job_code <- paste0(
         "# Auto-generated RStudio Background Job by pliman::yolo_dataset_augment()\n",
@@ -1955,9 +1989,32 @@ yolo_dataset_augment <- function(data,
   if ("mosaic" %in% names(dots)) mosaic <- dots$mosaic
   if ("mosaic_probability" %in% names(dots)) mosaic_prob <- dots$mosaic_probability
   if ("mosaic_prob" %in% names(dots)) mosaic_prob <- dots$mosaic_prob
+  if ("bgr_swap" %in% names(dots)) bgr <- dots$bgr_swap
+  if (!is.null(mixup_ratio)) mixup_alpha <- mixup_ratio
+
+  if (!is.null(n)) {
+    n_val <- as.integer(n[1L])
+    if (is.na(n_val) || n_val <= 0L) cli::cli_abort("{.arg n} must be a positive integer.")
+  } else if (!is.null(prop)) {
+    p_val <- as.numeric(prop[1L])
+    if (is.na(p_val) || p_val <= 0 || p_val > 1) cli::cli_abort("{.arg prop} must be a number in `(0, 1]`.")
+  }
 
   mosaic_p <- if (is.numeric(mosaic)) max(0.0, min(1.0, mosaic[1L])) else if (isTRUE(mosaic)) max(0.0, min(1.0, mosaic_prob[1L])) else 0.0
   has_mosaic <- (mosaic_p > 0.0)
+  mixup_p <- if (is.numeric(mixup)) max(0.0, min(1.0, mixup[1L])) else if (isTRUE(mixup)) max(0.0, min(1.0, mixup_prob[1L])) else 0.0
+  has_mixup <- (mixup_p > 0.0)
+  cutmix_p <- if (is.numeric(cutmix)) max(0.0, min(1.0, cutmix[1L])) else if (isTRUE(cutmix)) max(0.0, min(1.0, cutmix_prob[1L])) else 0.0
+  has_cutmix <- (cutmix_p > 0.0)
+  bgr_is_pool <- isTRUE(bgr)
+  bgr_p <- if (is.numeric(bgr)) max(0.0, min(1.0, bgr[1L])) else 0.0
+  has_bgr_prob <- (!bgr_is_pool && bgr_p > 0.0)
+
+  sx_cfg <- if (is.numeric(shear) && missing(shear_x)) shear else shear_x
+  sy_cfg <- if (is.numeric(shear) && missing(shear_y)) shear else shear_y
+  has_shear <- !isFALSE(shear) && !is.null(shear) && !(is.numeric(shear) && all(shear == 0))
+  shear_min_area <- max(0.0, min(1.0, as.numeric(shear_min_area[1])))
+  cutmix_min_area <- max(0.0, min(1.0, as.numeric(cutmix_min_area[1])))
 
   .wrap_aug <- function(tdir, tsk, cls, n_created = 0L) {
     w <- .yolo_wrap_dataset(tdir, task = tsk, classes = cls)
@@ -2033,7 +2090,7 @@ yolo_dataset_augment <- function(data,
       vals <- as.numeric(strsplit(trimws(ln), "\\s+")[[1]])
       if (length(vals) < 5L) next
       cid <- as.integer(vals[1])
-      is_pose <- (length(vals) > 5L && (length(vals) - 5L) %% 3L == 0L)
+      is_pose <- .is_yolo_pose_vals(vals, task = task)
 
       if (is_pose && length(vals) >= 8L) {
         xc <- vals[2]; yc <- vals[3]; w <- vals[4]; h <- vals[5]
@@ -2116,7 +2173,7 @@ yolo_dataset_augment <- function(data,
       vals <- as.numeric(strsplit(trimws(ln), "\\s+")[[1]])
       if (length(vals) < 5L) next
       cid <- as.integer(vals[1])
-      is_pose <- (length(vals) > 5L && (length(vals) - 5L) %% 3L == 0L)
+      is_pose <- .is_yolo_pose_vals(vals, task = task)
 
       if (is_pose && length(vals) >= 8L) {
         # 1. Transform Bounding Box using ellipse projection
@@ -2322,7 +2379,7 @@ yolo_dataset_augment <- function(data,
       for (ln in raw_lines) {
         vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1]]))
         if (length(vals) < 5L || any(is.na(vals))) next
-        if (length(vals) == 5L || (length(vals) > 5L && (length(vals) - 5L) %% 3L == 0L)) {
+        if (length(vals) == 5L || .is_yolo_pose_vals(vals, task = task)) {
           xc <- vals[2]; yc <- vals[3]; bw <- vals[4]; bh <- vals[5]
           parsed_boxes[[length(parsed_boxes) + 1L]] <- c(
             (xc - bw * 0.5) * W,
@@ -2442,8 +2499,10 @@ yolo_dataset_augment <- function(data,
     if (isTRUE(flip_h)) eligible_ops <- c(eligible_ops, "flip_h")
     if (isTRUE(flip_v)) eligible_ops <- c(eligible_ops, "flip_v")
     if (!isFALSE(rotate) && !identical(rotate, 0)) eligible_ops <- c(eligible_ops, "rot")
+    if (has_shear) eligible_ops <- c(eligible_ops, "shear")
     if (!is.null(persp_sampler)) eligible_ops <- c(eligible_ops, "persp")
     if (!is.null(scale_lims)) eligible_ops <- c(eligible_ops, "scale")
+    if (bgr_is_pool) eligible_ops <- c(eligible_ops, "bgr")
     if (isTRUE(brightness)) eligible_ops <- c(eligible_ops, "bright")
     if (isTRUE(contrast)) eligible_ops <- c(eligible_ops, "contrast")
     if (isTRUE(noise)) eligible_ops <- c(eligible_ops, "noise")
@@ -2453,8 +2512,10 @@ yolo_dataset_augment <- function(data,
     if (length(eligible_ops) == 0L) {
       return(list(
         do_fh = FALSE, do_fv = FALSE, do_rot = FALSE, ang = 0,
+        do_shear = FALSE, sh_x = 0, sh_y = 0, sh_xy = c(0, 0),
         do_persp = FALSE, persp_pars = NULL,
         do_scale = FALSE, sfac = 1,
+        do_bgr = has_bgr_prob && (runif(1L) < bgr_p),
         do_bright = FALSE, do_contrast = FALSE, do_noise = FALSE,
         do_blur = FALSE, do_cutout = FALSE
       ))
@@ -2472,8 +2533,10 @@ yolo_dataset_augment <- function(data,
       do_fh <- "flip_h" %in% chosen
       do_fv <- "flip_v" %in% chosen
       do_rot <- "rot" %in% chosen
+      do_shear <- "shear" %in% chosen
       do_persp <- "persp" %in% chosen
       do_scale <- "scale" %in% chosen
+      do_bgr <- ("bgr" %in% chosen) || (has_bgr_prob && (runif(1L) < bgr_p))
       do_bright <- "bright" %in% chosen
       do_contrast <- "contrast" %in% chosen
       do_noise <- "noise" %in% chosen
@@ -2494,6 +2557,15 @@ yolo_dataset_augment <- function(data,
         }
       }
 
+      sh_x <- 0; sh_y <- 0
+      if (do_shear) {
+        sh_x <- .sample_shear_deg(sx_cfg)
+        sh_y <- .sample_shear_deg(sy_cfg)
+        if (abs(sh_x) < 0.25 && abs(sh_y) < 0.25) {
+          sh_x <- sample(c(-10, 10), 1L)
+        }
+      }
+
       persp_pars <- NULL
       if (do_persp && !is.null(persp_sampler)) {
         persp_pars <- persp_sampler()
@@ -2509,9 +2581,14 @@ yolo_dataset_augment <- function(data,
       do_fv <- isTRUE(flip_v) && (runif(1) > 0.5)
       ang <- sample_rot()
       do_rot <- (ang != 0) && (is_fixed_rot || runif(1) > 0.35)
+      do_shear <- has_shear && (runif(1) > 0.4)
+      sh_x <- if (do_shear) .sample_shear_deg(sx_cfg) else 0
+      sh_y <- if (do_shear) .sample_shear_deg(sy_cfg) else 0
+      if (do_shear && abs(sh_x) < 0.25 && abs(sh_y) < 0.25) sh_x <- sample(c(-10, 10), 1L)
       persp_pars <- if (!is.null(persp_sampler)) persp_sampler() else NULL
       do_persp <- !is.null(persp_pars) && (runif(1) > 0.4)
       do_scale <- !is.null(scale_lims) && (runif(1) > 0.4)
+      do_bgr <- (bgr_is_pool && (runif(1) > 0.45)) || (has_bgr_prob && (runif(1L) < bgr_p))
       do_bright <- isTRUE(brightness) && (runif(1) > 0.35)
       do_contrast <- isTRUE(contrast) && (runif(1) > 0.4)
       do_noise <- isTRUE(noise) && (runif(1) > 0.45)
@@ -2519,7 +2596,7 @@ yolo_dataset_augment <- function(data,
       do_cutout <- isTRUE(cutout) && (runif(1) > 0.4)
 
       # Ensure at least one eligible transformation is performed
-      if (!do_fh && !do_fv && (!do_rot || ang == 0) && !do_persp && !do_scale && !do_bright && !do_contrast && !do_noise && !do_blur && !do_cutout) {
+      if (!do_fh && !do_fv && (!do_rot || ang == 0) && !do_shear && !do_persp && !do_scale && !do_bgr && !do_bright && !do_contrast && !do_noise && !do_blur && !do_cutout) {
         forced <- .sample_one(eligible_ops)
         if (forced == "flip_h") do_fh <- TRUE
         else if (forced == "flip_v") do_fv <- TRUE
@@ -2528,11 +2605,18 @@ yolo_dataset_augment <- function(data,
           if (ang == 0) ang <- 90
           do_rot <- TRUE
         }
+        else if (forced == "shear") {
+          do_shear <- TRUE
+          sh_x <- .sample_shear_deg(sx_cfg)
+          sh_y <- .sample_shear_deg(sy_cfg)
+          if (abs(sh_x) < 0.25 && abs(sh_y) < 0.25) sh_x <- sample(c(-10, 10), 1L)
+        }
         else if (forced == "persp") {
           do_persp <- TRUE
           persp_pars <- if (!is.null(persp_sampler)) persp_sampler() else NULL
         }
         else if (forced == "scale") do_scale <- TRUE
+        else if (forced == "bgr") do_bgr <- TRUE
         else if (forced == "bright") do_bright <- TRUE
         else if (forced == "contrast") do_contrast <- TRUE
         else if (forced == "noise") do_noise <- TRUE
@@ -2543,8 +2627,10 @@ yolo_dataset_augment <- function(data,
 
     list(
       do_fh = do_fh, do_fv = do_fv, do_rot = do_rot, ang = ang,
+      do_shear = do_shear, sh_x = sh_x, sh_y = sh_y, sh_xy = c(sh_x, sh_y),
       do_persp = do_persp, persp_pars = persp_pars,
       do_scale = do_scale, sfac = if (do_scale) .sample_scale() else 1,
+      do_bgr = do_bgr,
       do_bright = do_bright, do_contrast = do_contrast, do_noise = do_noise,
       do_blur = do_blur, do_cutout = do_cutout
     )
@@ -2609,6 +2695,26 @@ yolo_dataset_augment <- function(data,
       return(.wrap_aug(target_dir, "classify", classes, 0L))
     }
 
+    sub_n_cls <- NULL
+    if (is.null(total_imgs) && (!is.null(n) || !is.null(prop))) {
+      n_sel <- if (!is.null(n)) {
+        nv <- as.integer(n[1])
+        if (is.na(nv) || nv <= 0L) cli::cli_abort("{.arg n} must be a positive integer.")
+        min(n_orig, nv)
+      } else {
+        pv <- as.numeric(prop[1])
+        if (is.na(pv) || pv <= 0 || pv > 1) cli::cli_abort("{.arg prop} must be a number in (0, 1].")
+        max(1L, min(n_orig, as.integer(round(n_orig * pv))))
+      }
+      cls_t <- vapply(class_subdirs, function(cls) length(cls_img_map[[cls]]) / n_orig * n_sel, numeric(1))
+      sub_n_cls <- floor(cls_t)
+      rem_s <- n_sel - sum(sub_n_cls)
+      if (rem_s > 0L) {
+        ord_s <- order(cls_t - sub_n_cls, decreasing = TRUE)
+        sub_n_cls[ord_s[seq_len(rem_s)]] <- sub_n_cls[ord_s[seq_len(rem_s)]] + 1L
+      }
+    }
+
     if (!is.null(total_imgs)) {
       target_tot <- as.integer(total_imgs[1])
       if (target_tot <= n_orig) {
@@ -2629,7 +2735,7 @@ yolo_dataset_augment <- function(data,
       }
     }
 
-    total_to_create <- if (!is.null(total_imgs)) sum(unlist(class_new)) else n_orig * copies
+    total_to_create <- if (!is.null(total_imgs)) sum(unlist(class_new)) else if (!is.null(sub_n_cls)) sum(sub_n_cls) * copies else n_orig * copies
     show_pb <- isTRUE(verbose) && isTRUE(progress)
     if (show_pb) {
       pb <- cli::cli_progress_bar(
@@ -2643,6 +2749,7 @@ yolo_dataset_augment <- function(data,
     total_created <- 0L
     for (cls in class_subdirs) {
       c_dir <- file.path(tr_dir, cls)
+      aug_cnt_env <- .yolo_init_aug_counters(c_dir)
       fls <- cls_img_map[[cls]]
       n_c <- length(fls)
       if (n_c == 0L) next
@@ -2656,6 +2763,10 @@ yolo_dataset_augment <- function(data,
           extra_idx <- sample(seq_len(n_c), c_rem)
           img_copies[extra_idx] <- img_copies[extra_idx] + 1L
         }
+      } else if (!is.null(sub_n_cls)) {
+        img_copies <- integer(n_c)
+        take_c <- min(n_c, as.integer(sub_n_cls[[cls]]))
+        if (take_c > 0L) img_copies[sort(sample.int(n_c, take_c))] <- copies
       } else {
         img_copies <- rep(copies, n_c)
       }
@@ -2682,15 +2793,37 @@ yolo_dataset_augment <- function(data,
           } else {
             cur_im <- im
           }
+          did_mix <- FALSE
+          if (has_mixup && n_c >= 2L && (runif(1) < mixup_p)) {
+            p_idx <- sample(setdiff(seq_len(n_c), i), 1L)
+            im2 <- try(image_import(fls[p_idx]), silent = TRUE)
+            if (!inherits(im2, "try-error") && is_image(im2)) {
+              cur_im <- .yolo_mixup_pair(cur_im, character(0), im2, character(0), ratio = mixup_ratio, alpha = mixup_alpha)$image
+              did_mix <- TRUE
+            }
+          }
+          did_cm <- FALSE
+          if (has_cutmix && n_c >= 2L && (runif(1) < cutmix_p)) {
+            p_idx <- sample(setdiff(seq_len(n_c), i), 1L)
+            im2 <- try(image_import(fls[p_idx]), silent = TRUE)
+            if (!inherits(im2, "try-error") && is_image(im2)) {
+              cur_im <- .yolo_cutmix_pair(cur_im, character(0), im2, character(0), size_range = cutmix_size, min_area = cutmix_min_area)$image
+              did_cm <- TRUE
+            }
+          }
+
           ops <- .sample_chosen_ops()
           do_fh <- ops$do_fh
           do_fv <- ops$do_fv
           do_rot <- ops$do_rot
           ang <- ops$ang
+          do_shear <- isTRUE(ops$do_shear)
+          sh_xy <- ops$sh_xy
           do_persp <- ops$do_persp
           persp_pars <- ops$persp_pars
           do_bright <- ops$do_bright
           do_contrast <- ops$do_contrast
+          do_bgr <- isTRUE(ops$do_bgr) || (has_bgr_prob && (runif(1) < bgr_p))
           do_noise <- ops$do_noise
           do_blur <- ops$do_blur
           do_cutout <- ops$do_cutout
@@ -2709,12 +2842,19 @@ yolo_dataset_augment <- function(data,
             cur_im <- image_perspective(cur_im, x = persp_pars$px, y = persp_pars$py, z = persp_pars$pz,
                                         scale = persp_pars$pscale, bg_col = bg_col, keep_size = TRUE, plot = FALSE)
           }
+          if (do_shear) {
+            cur_im <- .yolo_shear_image_labels(cur_im, character(0), shear_x = sh_xy[1], shear_y = sh_xy[2],
+                                               bg_col = bg_col, min_area = shear_min_area)$image
+          }
           if (do_rot && ang != 0) {
             cur_im <- image_rotate(cur_im, angle = ang, bg_col = bg_col, plot = FALSE)
           }
           if (isTRUE(ops$do_scale)) {
             cur_im <- .yolo_scale_image_labels(cur_im, character(0), ops$sfac, bg_col = bg_col,
                                                min_area = scale_min_area)$image
+          }
+          if (do_bgr) {
+            cur_im <- .yolo_bgr_swap_image(cur_im)
           }
 
           if (do_contrast) {
@@ -2760,6 +2900,8 @@ yolo_dataset_augment <- function(data,
           }
 
           applied_ops <- if (do_mos && n_c >= 2L) "mosaic" else character(0)
+          if (did_mix) applied_ops <- c(applied_ops, "mixup")
+          if (did_cm) applied_ops <- c(applied_ops, "cutmix")
           if (do_fh) applied_ops <- c(applied_ops, "fliph")
           if (do_fv) applied_ops <- c(applied_ops, "flipv")
           if (do_persp) {
@@ -2769,22 +2911,34 @@ yolo_dataset_augment <- function(data,
             py_str <- if (py_r < 0) paste0("_", abs(py_r)) else as.character(py_r)
             applied_ops <- c(applied_ops, sprintf("persp_x%s_y%s", px_str, py_str))
           }
+          if (do_shear) {
+            sx_r <- round(sh_xy[1]); sy_r <- round(sh_xy[2])
+            sx_s <- if (sx_r < 0) paste0("_", abs(sx_r)) else as.character(sx_r)
+            sy_s <- if (sy_r < 0) paste0("_", abs(sy_r)) else as.character(sy_r)
+            applied_ops <- c(applied_ops, sprintf("shear_x%s_y%s", sx_s, sy_s))
+          }
           if (do_rot && ang != 0) {
             ang_r <- round(ang)
             ang_str <- if (ang_r < 0) paste0("_", abs(ang_r)) else as.character(ang_r)
             applied_ops <- c(applied_ops, paste0("rot", ang_str))
           }
           if (isTRUE(ops$do_scale)) applied_ops <- c(applied_ops, sprintf("scale%03d", round(ops$sfac * 100)))
+          if (do_bgr) applied_ops <- c(applied_ops, "bgr")
           if (do_bright) applied_ops <- c(applied_ops, "bright")
           if (do_contrast) applied_ops <- c(applied_ops, "contrast")
           if (do_noise) applied_ops <- c(applied_ops, "noise")
           if (do_blur) applied_ops <- c(applied_ops, "blur")
           if (do_cutout) applied_ops <- c(applied_ops, "cutout")
-          ops_tag <- if (length(applied_ops) > 0L) paste0("_", paste(applied_ops, collapse = "_")) else ""
+          if (length(applied_ops) == 0L) {
+            if (show_pb) cli::cli_progress_update(id = pb)
+            next
+          }
+          ops_tag <- paste0("_", paste(applied_ops, collapse = "_"))
           ops_tag <- gsub("-", "_", ops_tag, fixed = TRUE)
           ops_tag <- gsub("_+", "_", ops_tag)
 
-          new_fn <- paste0(stem, "_aug", cp, ops_tag, ".", ext)
+          aug_k <- .yolo_next_aug_idx(aug_cnt_env, stem)
+          new_fn <- paste0(stem, "_aug", aug_k, ops_tag, ".", ext)
           write_image_cpp(img_to_write, file.path(c_dir, new_fn), quality = quality)
           total_created <- total_created + 1L
           if (show_pb) cli::cli_progress_update(id = pb)
@@ -2840,6 +2994,18 @@ yolo_dataset_augment <- function(data,
       extra_idx <- sample(seq_len(n_orig), rem)
       img_copies[extra_idx] <- img_copies[extra_idx] + 1L
     }
+  } else if (!is.null(n) || !is.null(prop)) {
+    n_sel <- if (!is.null(n)) {
+      nv <- as.integer(n[1])
+      if (is.na(nv) || nv <= 0L) cli::cli_abort("{.arg n} must be a positive integer.")
+      min(n_orig, nv)
+    } else {
+      pv <- as.numeric(prop[1])
+      if (is.na(pv) || pv <= 0 || pv > 1) cli::cli_abort("{.arg prop} must be a number in (0, 1].")
+      max(1L, min(n_orig, as.integer(round(n_orig * pv))))
+    }
+    img_copies <- integer(n_orig)
+    img_copies[sort(sample.int(n_orig, n_sel))] <- copies
   } else {
     img_copies <- rep(copies, n_orig)
   }
@@ -2848,6 +3014,8 @@ yolo_dataset_augment <- function(data,
   if (total_to_create == 0L) {
     return(.wrap_aug(target_dir, task, classes, 0L))
   }
+
+  aug_cnt_env <- .yolo_init_aug_counters(tr_img_dir)
 
   show_pb <- isTRUE(verbose) && isTRUE(progress)
   if (show_pb) {
@@ -2903,6 +3071,38 @@ yolo_dataset_augment <- function(data,
         cur_lines <- raw_lines
       }
 
+      did_mix <- FALSE
+      if (has_mixup && n_orig >= 2L && (runif(1) < mixup_p)) {
+        p_idx <- sample(setdiff(seq_len(n_orig), i), 1L)
+        im2 <- try(image_import(img_files[p_idx]), silent = TRUE)
+        if (!inherits(im2, "try-error") && is_image(im2)) {
+          st2 <- sub("\\.[a-zA-Z0-9]+$", "", basename(img_files[p_idx]))
+          lf2 <- file.path(tr_lbl_dir, paste0(st2, ".txt"))
+          ln2 <- if (file.exists(lf2)) readLines(lf2, warn = FALSE) else character(0)
+          ln2 <- ln2[nzchar(trimws(ln2))]
+          mix_res <- .yolo_mixup_pair(cur_im, cur_lines, im2, ln2, ratio = mixup_ratio, alpha = mixup_alpha)
+          cur_im <- mix_res$image
+          cur_lines <- mix_res$labels
+          did_mix <- TRUE
+        }
+      }
+
+      did_cm <- FALSE
+      if (has_cutmix && n_orig >= 2L && (runif(1) < cutmix_p)) {
+        p_idx <- sample(setdiff(seq_len(n_orig), i), 1L)
+        im2 <- try(image_import(img_files[p_idx]), silent = TRUE)
+        if (!inherits(im2, "try-error") && is_image(im2)) {
+          st2 <- sub("\\.[a-zA-Z0-9]+$", "", basename(img_files[p_idx]))
+          lf2 <- file.path(tr_lbl_dir, paste0(st2, ".txt"))
+          ln2 <- if (file.exists(lf2)) readLines(lf2, warn = FALSE) else character(0)
+          ln2 <- ln2[nzchar(trimws(ln2))]
+          cm_res <- .yolo_cutmix_pair(cur_im, cur_lines, im2, ln2, size_range = cutmix_size, min_area = cutmix_min_area)
+          cur_im <- cm_res$image
+          cur_lines <- cm_res$labels
+          did_cm <- TRUE
+        }
+      }
+
       did_perm_pos <- NULL
       do_perm <- isTRUE(permute) && (runif(1) < permute_prob)
       if (do_perm && length(cur_lines) > 0L) {
@@ -2919,10 +3119,13 @@ yolo_dataset_augment <- function(data,
       do_fv <- ops$do_fv
       do_rot <- ops$do_rot
       ang <- ops$ang
+      do_shear <- isTRUE(ops$do_shear)
+      sh_xy <- ops$sh_xy
       do_persp <- ops$do_persp
       persp_pars <- ops$persp_pars
       do_bright <- ops$do_bright
       do_contrast <- ops$do_contrast
+      do_bgr <- isTRUE(ops$do_bgr) || (has_bgr_prob && (runif(1) < bgr_p))
       do_noise <- ops$do_noise
       do_blur <- ops$do_blur
       do_cutout <- ops$do_cutout
@@ -2952,6 +3155,14 @@ yolo_dataset_augment <- function(data,
         cur_lines <- .yolo_transform_annotations(cur_lines, W_in, H_in, dim(cur_im)[1], dim(cur_im)[2], M_persp)
       }
 
+      # 3b. 2D Shear warp
+      if (do_shear) {
+        sh_res <- .yolo_shear_image_labels(cur_im, cur_lines, shear_x = sh_xy[1], shear_y = sh_xy[2],
+                                           bg_col = bg_col, min_area = shear_min_area)
+        cur_im <- sh_res$image
+        cur_lines <- sh_res$labels
+      }
+
       # 4. Rotation (supports arbitrary angles, e.g. 45, 90, 180, 270)
       if (do_rot && ang != 0) {
         W_in <- dim(cur_im)[1]; H_in <- dim(cur_im)[2]
@@ -2969,6 +3180,11 @@ yolo_dataset_augment <- function(data,
         cur_lines <- sc_res$labels
       }
 
+      # 5b. RGB <-> BGR channel swap
+      if (do_bgr) {
+        cur_im <- .yolo_bgr_swap_image(cur_im)
+      }
+
       if (do_contrast) {
         c_lim <- if (length(contrast_range) == 1L) {
           as.numeric(contrast_range)
@@ -2980,7 +3196,7 @@ yolo_dataset_augment <- function(data,
         cur_im <- image_contrast(cur_im, clip_limit = c_lim, verbose = FALSE, plot = FALSE)
       }
 
-      # 5. Photometric & Blur transforms
+      # 6. Photometric & Blur transforms
       has_photo <- (do_blur || do_bright || do_noise || do_cutout)
       if (has_photo) {
         u <- unclass(cur_im)
@@ -3012,6 +3228,8 @@ yolo_dataset_augment <- function(data,
       }
 
       applied_ops <- if (do_mos && n_orig >= 2L) "mosaic" else character(0)
+      if (did_mix) applied_ops <- c(applied_ops, "mixup")
+      if (did_cm) applied_ops <- c(applied_ops, "cutmix")
       if (!is.null(did_perm_pos)) applied_ops <- c(applied_ops, paste0("perm_", did_perm_pos))
       if (do_fh) applied_ops <- c(applied_ops, "fliph")
       if (do_fv) applied_ops <- c(applied_ops, "flipv")
@@ -3022,23 +3240,35 @@ yolo_dataset_augment <- function(data,
         py_str <- if (py_r < 0) paste0("_", abs(py_r)) else as.character(py_r)
         applied_ops <- c(applied_ops, sprintf("persp_x%s_y%s", px_str, py_str))
       }
+      if (do_shear) {
+        sx_r <- round(sh_xy[1]); sy_r <- round(sh_xy[2])
+        sx_s <- if (sx_r < 0) paste0("_", abs(sx_r)) else as.character(sx_r)
+        sy_s <- if (sy_r < 0) paste0("_", abs(sy_r)) else as.character(sy_r)
+        applied_ops <- c(applied_ops, sprintf("shear_x%s_y%s", sx_s, sy_s))
+      }
       if (do_rot && ang != 0) {
         ang_r <- round(ang)
         ang_str <- if (ang_r < 0) paste0("_", abs(ang_r)) else as.character(ang_r)
         applied_ops <- c(applied_ops, paste0("rot", ang_str))
       }
       if (isTRUE(ops$do_scale)) applied_ops <- c(applied_ops, sprintf("scale%03d", round(ops$sfac * 100)))
+      if (do_bgr) applied_ops <- c(applied_ops, "bgr")
       if (do_bright) applied_ops <- c(applied_ops, "bright")
       if (do_contrast) applied_ops <- c(applied_ops, "contrast")
       if (do_noise) applied_ops <- c(applied_ops, "noise")
       if (do_blur) applied_ops <- c(applied_ops, "blur")
       if (do_cutout) applied_ops <- c(applied_ops, paste0("cutout_", cutout_target))
-      ops_tag <- if (length(applied_ops) > 0L) paste0("_", paste(applied_ops, collapse = "_")) else ""
+      if (length(applied_ops) == 0L) {
+        if (show_pb) cli::cli_progress_update(id = pb)
+        next
+      }
+      ops_tag <- paste0("_", paste(applied_ops, collapse = "_"))
       ops_tag <- gsub("-", "_", ops_tag, fixed = TRUE)
       ops_tag <- gsub("_+", "_", ops_tag)
 
-      new_fn <- paste0(stem, "_aug", cp, ops_tag, ".", ext)
-      new_txt <- paste0(stem, "_aug", cp, ops_tag, ".txt")
+      aug_k <- .yolo_next_aug_idx(aug_cnt_env, stem)
+      new_fn <- paste0(stem, "_aug", aug_k, ops_tag, ".", ext)
+      new_txt <- paste0(stem, "_aug", aug_k, ops_tag, ".txt")
 
       write_image_cpp(img_to_write, file.path(tr_img_dir, new_fn), quality = quality)
       writeLines(cur_lines, file.path(tr_lbl_dir, new_txt))
@@ -3101,13 +3331,13 @@ yolo_dataset_augment <- function(data,
 #' @export
 yolo_dataset_aug <- yolo_dataset_augment
 
-#' @title Remove Augmented Images and Labels from a YOLO Dataset
-#' @name yolo_dataset_augment_clean
-#' @aliases yolo_dataset_aug_clean yolo_dataset_clean_aug
+#' @title Undo / Remove Augmented Images and Labels from a YOLO Dataset
+#' @name yolo_dataset_augment_undo
+#' @aliases yolo_dataset_aug_undo yolo_dataset_augment_clean yolo_dataset_aug_clean yolo_dataset_clean_aug
 #' @description
-#' `yolo_dataset_augment_clean()` removes all synthetic augmented image and label files
-#' (matching the pattern `_aug[0-9]+`) previously generated by [yolo_dataset_augment()],
-#' reverting the dataset back to its pristine original state.
+#' `yolo_dataset_augment_undo()` (and legacy alias `yolo_dataset_augment_clean()`) removes all
+#' synthetic augmented image and label files (matching the pattern `_aug[0-9]+`) previously
+#' generated by [yolo_dataset_augment()], reverting the dataset back to its pristine original state.
 #'
 #' It automatically invalidates stale YOLO cache files (`train.cache`, `val.cache`, `test.cache`)
 #' to ensure subsequent YOLO training or validation does not reference deleted files.
@@ -3123,9 +3353,9 @@ yolo_dataset_aug <- yolo_dataset_augment
 #' # 1. Augment dataset in-place
 #' ds <- yolo_dataset_augment("dataset_complex", copies = 2)
 #'
-#' # 2. Clean up augmented variants and return to pristine state
-#' ds_clean <- yolo_dataset_augment_clean("dataset_complex")
-yolo_dataset_augment_clean <- function(data, verbose = TRUE) {
+#' # 2. Undo augmented variants and return to pristine state
+#' ds_clean <- yolo_dataset_augment_undo("dataset_complex")
+yolo_dataset_augment_undo <- function(data, verbose = TRUE) {
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -3192,10 +3422,16 @@ yolo_dataset_augment_clean <- function(data, verbose = TRUE) {
 }
 
 #' @export
-yolo_dataset_aug_clean <- yolo_dataset_augment_clean
+yolo_dataset_aug_undo <- yolo_dataset_augment_undo
 
 #' @export
-yolo_dataset_clean_aug <- yolo_dataset_augment_clean
+yolo_dataset_augment_clean <- yolo_dataset_augment_undo
+
+#' @export
+yolo_dataset_aug_clean <- yolo_dataset_augment_undo
+
+#' @export
+yolo_dataset_clean_aug <- yolo_dataset_augment_undo
 
 # ==============================================================================
 # 4c. BREAK SPATIAL CENTER BIAS VIA CLUSTER PERMUTATION (yolo_dataset_permute)
@@ -3482,20 +3718,20 @@ yolo_dataset_permute <- function(data,
 #' @export
 yolo_dataset_relocate <- yolo_dataset_permute
 
-#' @title Clean Permuted Augmented Files from a YOLO Dataset
-#' @name yolo_dataset_permute_clean
-#' @aliases yolo_dataset_clean_perm
+#' @title Undo Permuted Augmented Files in a YOLO Dataset
+#' @name yolo_dataset_permute_undo
+#' @aliases yolo_dataset_relocate_undo yolo_dataset_permute_clean yolo_dataset_clean_perm
 #' @description
-#' `yolo_dataset_permute_clean()` removes all synthetic permuted image and label files
-#' (matching the pattern `_perm[0-9]+`) previously generated by [yolo_dataset_permute()],
-#' returning the training split back to its pristine original state.
+#' `yolo_dataset_permute_undo()` (and legacy alias `yolo_dataset_permute_clean()`) removes all
+#' synthetic permuted image and label files (matching the pattern `_perm[0-9]+`) previously
+#' generated by [yolo_dataset_permute()], returning the training split back to its pristine original state.
 #'
 #' @param data A `yolo_dataset` object, directory path, or YAML file path.
 #' @param verbose Logical. Whether to print informative messages (default: `TRUE`).
 #'
 #' @return An invisible `yolo_dataset` object pointing to the cleaned dataset.
 #' @export
-yolo_dataset_permute_clean <- function(data, verbose = TRUE) {
+yolo_dataset_permute_undo <- function(data, verbose = TRUE) {
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -3545,7 +3781,13 @@ yolo_dataset_permute_clean <- function(data, verbose = TRUE) {
 }
 
 #' @export
-yolo_dataset_clean_perm <- yolo_dataset_permute_clean
+yolo_dataset_relocate_undo <- yolo_dataset_permute_undo
+
+#' @export
+yolo_dataset_permute_clean <- yolo_dataset_permute_undo
+
+#' @export
+yolo_dataset_clean_perm <- yolo_dataset_permute_undo
 
 
 # ==============================================================================
@@ -5682,19 +5924,20 @@ yolo_dataset_copypaste <- function(data,
 #' @export
 yolo_dataset_paste <- yolo_dataset_copypaste
 
-#' @title Clean Copy-Paste Augmented Images and Labels from a YOLO Dataset
-#' @name yolo_dataset_copypaste_clean
-#' @aliases yolo_dataset_clean_copypaste
+#' @title Undo Copy-Paste Augmented Images and Labels in a YOLO Dataset
+#' @name yolo_dataset_copypaste_undo
+#' @aliases yolo_dataset_paste_undo yolo_dataset_copypaste_clean yolo_dataset_clean_copypaste
 #' @description
-#' `yolo_dataset_copypaste_clean()` removes all synthetic copy-paste augmented image and label
-#' files (matching pattern `_copypaste\\d+`) from the dataset, reverting it to its pristine state.
+#' `yolo_dataset_copypaste_undo()` (and legacy alias `yolo_dataset_copypaste_clean()`) removes all
+#' synthetic copy-paste augmented image and label files (matching pattern `_copypaste\\d+`)
+#' from the dataset, reverting it to its pristine state.
 #'
 #' @param data A `yolo_dataset` object or directory path.
 #' @param verbose Logical. Whether to print progress messages (default: `TRUE`).
 #'
 #' @return An invisible `yolo_dataset` object pointing to the cleaned dataset.
 #' @export
-yolo_dataset_copypaste_clean <- function(data, verbose = TRUE) {
+yolo_dataset_copypaste_undo <- function(data, verbose = TRUE) {
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -5729,9 +5972,17 @@ yolo_dataset_copypaste_clean <- function(data, verbose = TRUE) {
   .yolo_wrap_dataset(dir_path, task = task, classes = classes)
 }
 
-#' @rdname yolo_dataset_copypaste_clean
+#' @rdname yolo_dataset_copypaste_undo
 #' @export
-yolo_dataset_clean_copypaste <- yolo_dataset_copypaste_clean
+yolo_dataset_paste_undo <- yolo_dataset_copypaste_undo
+
+#' @rdname yolo_dataset_copypaste_undo
+#' @export
+yolo_dataset_copypaste_clean <- yolo_dataset_copypaste_undo
+
+#' @rdname yolo_dataset_copypaste_undo
+#' @export
+yolo_dataset_clean_copypaste <- yolo_dataset_copypaste_undo
 
 
 # ==============================================================================
@@ -6969,13 +7220,13 @@ print.yolo_dataset_tiled <- function(x, ...) {
   invisible(x)
 }
 
-#' @title Remove Generated Tiles from a YOLO Dataset
-#' @name yolo_dataset_tiling_clean
-#' @aliases yolo_dataset_tile_clean yolo_dataset_clean_tile yolo_dataset_clean_tiling
+#' @title Undo Generated Tiles in a YOLO Dataset
+#' @name yolo_dataset_tiling_undo
+#' @aliases yolo_dataset_tile_undo yolo_dataset_tiling_clean yolo_dataset_tile_clean yolo_dataset_clean_tile yolo_dataset_clean_tiling
 #' @description
-#' `yolo_dataset_tiling_clean()` removes all synthetic tile images and labels
-#' (matching the pattern `_tile_[0-9]+_[0-9]+`) previously generated by [yolo_dataset_tiling()],
-#' reverting the dataset back to its pre-tiled state.
+#' `yolo_dataset_tiling_undo()` (and legacy alias `yolo_dataset_tiling_clean()`) removes all
+#' synthetic tile images and labels (matching the pattern `_tile_[0-9]+_[0-9]+`) previously
+#' generated by [yolo_dataset_tiling()], reverting the dataset back to its pre-tiled state.
 #'
 #' It automatically invalidates stale YOLO cache files (`train.cache`, `val.cache`, `test.cache`)
 #' to ensure subsequent YOLO training does not reference deleted files.
@@ -6991,9 +7242,9 @@ print.yolo_dataset_tiled <- function(x, ...) {
 #' # 1. Tile dataset in-place
 #' ds <- yolo_dataset_tiling("dataset_complex", tile_size = 640)
 #'
-#' # 2. Clean up tiles and return to pre-tiled state
-#' ds_clean <- yolo_dataset_tiling_clean("dataset_complex")
-yolo_dataset_tiling_clean <- function(data, verbose = TRUE) {
+#' # 2. Undo tiles and return to pre-tiled state
+#' ds_clean <- yolo_dataset_tiling_undo("dataset_complex")
+yolo_dataset_tiling_undo <- function(data, verbose = TRUE) {
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -7041,17 +7292,25 @@ yolo_dataset_tiling_clean <- function(data, verbose = TRUE) {
   invisible(.yolo_wrap_dataset(dir_path, task = task, classes = classes))
 }
 
-#' @rdname yolo_dataset_tiling_clean
+#' @rdname yolo_dataset_tiling_undo
 #' @export
-yolo_dataset_tile_clean <- yolo_dataset_tiling_clean
+yolo_dataset_tile_undo <- yolo_dataset_tiling_undo
 
-#' @rdname yolo_dataset_tiling_clean
+#' @rdname yolo_dataset_tiling_undo
 #' @export
-yolo_dataset_clean_tile <- yolo_dataset_tiling_clean
+yolo_dataset_tiling_clean <- yolo_dataset_tiling_undo
 
-#' @rdname yolo_dataset_tiling_clean
+#' @rdname yolo_dataset_tiling_undo
 #' @export
-yolo_dataset_clean_tiling <- yolo_dataset_tiling_clean
+yolo_dataset_tile_clean <- yolo_dataset_tiling_undo
+
+#' @rdname yolo_dataset_tiling_undo
+#' @export
+yolo_dataset_clean_tile <- yolo_dataset_tiling_undo
+
+#' @rdname yolo_dataset_tiling_undo
+#' @export
+yolo_dataset_clean_tiling <- yolo_dataset_tiling_undo
 
 #' @title Undo YOLO Dataset Operations (Ctrl + Z)
 #' @name yolo_dataset_undo

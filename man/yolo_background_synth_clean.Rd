@@ -7,6 +7,10 @@
 \alias{yolo_dataset_clean_synth}
 \alias{yolo_clean_synth_background}
 \alias{yolo_dataset_background_clean}
+\alias{yolo_dataset_synth_undo}
+\alias{yolo_dataset_synth_background_undo}
+\alias{yolo_background_synth_undo}
+\alias{yolo_synth_background_undo}
 \title{Remove Synthetic Background Images and Labels from a YOLO Dataset}
 \usage{
 yolo_background_synth_clean(

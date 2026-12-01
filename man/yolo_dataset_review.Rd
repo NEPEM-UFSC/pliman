@@ -31,6 +31,7 @@ yolo_dataset_review(
   min_area = 15,
   filter_edge = FALSE,
   backup = TRUE,
+  resume = TRUE,
   review = TRUE,
   rainbow = TRUE,
   show_bbox = TRUE,
@@ -69,6 +70,7 @@ yolo_dataset_edit(
   min_area = 15,
   filter_edge = FALSE,
   backup = TRUE,
+  resume = TRUE,
   review = TRUE,
   rainbow = TRUE,
   show_bbox = TRUE,
@@ -107,6 +109,7 @@ yolo_image_review(
   min_area = 15,
   filter_edge = FALSE,
   backup = TRUE,
+  resume = TRUE,
   review = TRUE,
   rainbow = TRUE,
   show_bbox = TRUE,
@@ -145,6 +148,7 @@ yolo_image_edit(
   min_area = 15,
   filter_edge = FALSE,
   backup = TRUE,
+  resume = TRUE,
   review = TRUE,
   rainbow = TRUE,
   show_bbox = TRUE,
@@ -228,6 +232,15 @@ and review preview(s) from the dataset. Can also be triggered interactively by t
 
 \item{backup}{Logical. Whether to create a backup of the original \code{.txt} label file as \verb{<stem>.txt.bak} before saving (default: \code{TRUE}).}
 
+\item{resume}{Logical. When reviewing the whole dataset (\code{image = NULL} or \code{"all"}), whether to
+continue a previous review by showing only the images not reviewed yet (default: \code{TRUE}).
+Images saved (\verb{[Enter]}, \code{c}, \code{n}, \code{p}, \code{q}) or skipped (\code{s}) are recorded in
+\code{.review_log.txt} at the dataset root; \code{abort} does not record the current image. If there is
+no log yet (reviews made before it existed), images with a label backup (\verb{<stem>.txt.bak})
+are taken as reviewed. Use \code{resume = FALSE} to clear the log and review all images again
+from the start (label backups are kept). Explicit selections via \code{image}/\code{which} are always
+shown, reviewed or not.}
+
 \item{review}{Logical. Whether to update the visual review image in \verb{review/review_<stem>.jpg} if present (default: \code{TRUE}).}
 
 \item{rainbow}{Logical. If \code{TRUE} (default), uses distinct rainbow palette colors for each object.}
@@ -296,5 +309,10 @@ yolo_dataset_review("meu_dataset", image = "img_005.jpg", model = "yolo11n.onnx"
 
 # 4. Programmatic removal of objects #2 and #5 without opening GUI
 yolo_dataset_review("meu_dataset", image = "img_005.jpg", remove = c(2, 5))
+
+# 5. Review the whole dataset in several sessions: each call shows only the
+#    images not reviewed yet; resume = FALSE starts over from the first image
+yolo_dataset_review("meu_dataset")
+yolo_dataset_review("meu_dataset", resume = FALSE)
 }
 }

@@ -58,6 +58,21 @@ yolo_dataset_augment(
   scale = FALSE,
   scale_range = c(0.5, 1.5),
   scale_min_area = 0.1,
+  prop = NULL,
+  n = NULL,
+  shear = FALSE,
+  shear_x = c(-15, 15),
+  shear_y = c(-15, 15),
+  shear_min_area = 0.1,
+  bgr = FALSE,
+  mixup = FALSE,
+  mixup_prob = 0.5,
+  mixup_alpha = 32,
+  mixup_ratio = NULL,
+  cutmix = FALSE,
+  cutmix_prob = 0.5,
+  cutmix_size = c(0.25, 0.6),
+  cutmix_min_area = 0.1,
   ...
 )
 }
@@ -205,6 +220,36 @@ keypoints are recomputed. Defined after the other arguments for backward compati
 \item{scale_min_area}{Minimum fraction (between 0 and 1) of an object's area that must
 remain inside the image after a zoom-in crop for the object to be kept (default \code{0.10},
 as in Ultralytics).}
+
+\item{prop}{Optional numeric in \verb{(0, 1]} giving the proportion of original training images to sample
+for augmentation (e.g., \code{prop = 0.2} augments a random 20\% subset). Ignored if \code{total_imgs} or \code{n} is specified.}
+
+\item{n}{Optional positive integer giving the exact number of original training images to sample for augmentation.
+Ignored if \code{total_imgs} is specified.}
+
+\item{shear}{Logical or numeric. Introduces a 2D geometric transformation that skews the image along both x-axis and y-axis while maintaining parallel lines (default: \code{FALSE}). If numeric (e.g., \code{15} or \code{c(-15, 15)}), sets the shear angle range in degrees along both axes.}
+
+\item{shear_x, shear_y}{Numeric angle or range \code{c(min, max)} in degrees for horizontal (x-axis) and vertical (y-axis) shear when \code{shear = TRUE} (default: \code{c(-15, 15)}).}
+
+\item{shear_min_area}{Minimum visible area fraction in \verb{[0, 1]} required to retain an object partially pushed outside the border by shearing (default: \code{0.10}).}
+
+\item{bgr}{Logical or numeric in \verb{[0, 1]}. Swaps the color channels of an image from RGB to BGR (default: \code{FALSE}). When numeric, specifies the per-image probability of applying the channel swap.}
+
+\item{mixup}{Logical or numeric in \verb{[0, 1]}. Blends two images and concatenates their labels with a given probability (default: \code{FALSE}). When \code{TRUE}, uses \code{mixup_prob}; when numeric (e.g., \code{0.5}), sets the probability directly.}
+
+\item{mixup_prob}{Numeric in \verb{[0, 1]}. Probability of applying MixUp when \code{mixup = TRUE} (default: \code{0.5}).}
+
+\item{mixup_alpha}{Positive numeric concentration parameter for \code{rbeta(1, alpha, alpha)} mixing weights (default: \code{32.0}, centered near \code{0.5}) or a numeric range \code{c(min, max)}.}
+
+\item{mixup_ratio}{Optional numeric range \code{c(min, max)} alias overriding \code{mixup_alpha} for uniform mixing weights.}
+
+\item{cutmix}{Logical or numeric in \verb{[0, 1]}. Cuts a rectangular region from one image and pastes it onto another image (default: \code{FALSE}), trimming/dropping occluded base labels and clipping donor labels to the pasted patch. When numeric, defines the probability of attempting CutMix (\code{1.0} attempts on every image, \code{0.5} on 50\% of images, \code{0.0} disables it).}
+
+\item{cutmix_prob}{Numeric in \verb{[0, 1]}. Probability of applying CutMix when \code{cutmix = TRUE} (default: \code{0.5}).}
+
+\item{cutmix_size}{Numeric vector \code{c(min, max)} of relative patch width and height for CutMix (default: \code{c(0.25, 0.60)}).}
+
+\item{cutmix_min_area}{Minimum visible area fraction in \verb{[0, 1]} required to keep partially occluded or clipped objects in CutMix (default: \code{0.10}).}
 
 \item{...}{Additional arguments (supports alias \code{blurr = TRUE}, \code{blurr_sigma}, \code{noise_range}).}
 }
