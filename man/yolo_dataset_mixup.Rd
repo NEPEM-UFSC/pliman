@@ -66,7 +66,7 @@ A \code{yolo_dataset} (\code{yolo_dataset_aug}) object pointing to the augmented
 \description{
 Blends two training images and concatenates their bounding boxes, segmentation
 polygons, or pose keypoints with a given probability (\code{mixup}). Mixing weights are
-drawn from a symmetric $\mathrm{Beta}(\alpha, \alpha)$ distribution (default $\alpha = 32.0$,
+drawn from a symmetric Beta(alpha, alpha) distribution (default \code{alpha = 32.0},
 centered around \code{0.5} as in Ultralytics YOLO) or from a uniform range \code{c(min, max)}.
 }
 \examples{

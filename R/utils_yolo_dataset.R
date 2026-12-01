@@ -1596,60 +1596,14 @@ yolo_dataset_combine <- yolo_dataset_merge
   sy <- Hs / H
   W_out <- dim(out)[1]
   H_out <- dim(out)[2]
-  fmt <- function(v) sprintf("%.6f", v)
-  new_lines <- character(0)
-  for (ln in lines) {
-    vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1]]))
-    if (length(vals) < 5L || anyNA(vals)) next
-    cid <- as.integer(vals[1])
-    is_pose <- .is_yolo_pose_vals(vals)
-    if (length(vals) == 5L || is_pose) {
-      x1 <- (vals[2] - vals[4] / 2) * W * sx + tx
-      x2 <- (vals[2] + vals[4] / 2) * W * sx + tx
-      y1 <- (vals[3] - vals[5] / 2) * H * sy + ty
-      y2 <- (vals[3] + vals[5] / 2) * H * sy + ty
-      cx1 <- max(0, x1); cx2 <- min(W_out, x2)
-      cy1 <- max(0, y1); cy2 <- min(H_out, y2)
-      if ((cx2 - cx1) < 2 || (cy2 - cy1) < 2) next
-      full <- max(1e-9, (x2 - x1) * (y2 - y1))
-      if ((cx2 - cx1) * (cy2 - cy1) / full < min_area) next
-      box <- fmt(c((cx1 + cx2) / (2 * W_out), (cy1 + cy2) / (2 * H_out),
-                   (cx2 - cx1) / W_out, (cy2 - cy1) / H_out))
-      if (!is_pose) {
-        new_lines <- c(new_lines, paste(c(cid, box), collapse = " "))
-      } else {
-        k_raw <- vals[6:length(vals)]
-        nk <- length(k_raw) %/% 3L
-        k_out <- character(nk * 3L)
-        for (k in seq_len(nk)) {
-          kx <- k_raw[(k - 1L) * 3L + 1L] * W * sx + tx
-          ky <- k_raw[(k - 1L) * 3L + 2L] * H * sy + ty
-          kv <- as.integer(k_raw[(k - 1L) * 3L + 3L])
-          if (kv > 0L && kx >= 0 && kx <= W_out && ky >= 0 && ky <= H_out) {
-            k_out[(k - 1L) * 3L + 1:2] <- fmt(c(kx / W_out, ky / H_out))
-          } else {
-            k_out[(k - 1L) * 3L + 1:2] <- fmt(c(0, 0))
-            kv <- 0L
-          }
-          k_out[(k - 1L) * 3L + 3L] <- as.character(kv)
-        }
-        new_lines <- c(new_lines, paste(c(cid, box, k_out), collapse = " "))
-      }
-    } else {
-      # polygon or oriented box: class x1 y1 x2 y2 ...
-      co <- vals[-1]
-      xs <- co[seq(1, length(co), by = 2)] * W * sx + tx
-      ys <- co[seq(2, length(co), by = 2)] * H * sy + ty
-      bw <- max(xs) - min(xs); bh <- max(ys) - min(ys)
-      vw <- min(W_out, max(xs)) - max(0, min(xs))
-      vh <- min(H_out, max(ys)) - max(0, min(ys))
-      if (vw < 2 || vh < 2) next
-      if (vw * vh / max(1e-9, bw * bh) < min_area) next
-      nx <- pmax(0, pmin(1, xs / W_out))
-      ny <- pmax(0, pmin(1, ys / H_out))
-      new_lines <- c(new_lines, paste(c(cid, fmt(as.vector(rbind(nx, ny)))), collapse = " "))
-    }
-  }
+  new_lines <- yolo_scale_labels_cpp(
+    lines,
+    W = as.double(W), H = as.double(H),
+    sx = as.double(sx), sy = as.double(sy),
+    tx = as.double(tx), ty = as.double(ty),
+    W_out = as.double(W_out), H_out = as.double(H_out),
+    min_area = as.double(min_area)
+  )
   list(image = out_im, labels = new_lines)
 }
 
@@ -2085,66 +2039,14 @@ yolo_dataset_augment <- function(data,
 
   .yolo_flip_annotations <- function(raw_lines, do_h = FALSE, do_v = FALSE, flip_idx = NULL) {
     if (length(raw_lines) == 0L || (!do_h && !do_v)) return(raw_lines)
-    out_lines <- character(0)
-    for (ln in raw_lines) {
-      vals <- as.numeric(strsplit(trimws(ln), "\\s+")[[1]])
-      if (length(vals) < 5L) next
-      cid <- as.integer(vals[1])
-      is_pose <- .is_yolo_pose_vals(vals, task = task)
-
-      if (is_pose && length(vals) >= 8L) {
-        xc <- vals[2]; yc <- vals[3]; w <- vals[4]; h <- vals[5]
-        if (do_h) xc <- 1.0 - xc
-        if (do_v) yc <- 1.0 - yc
-
-        k_raw <- vals[6:length(vals)]
-        nk <- length(k_raw) / 3L
-        k_out <- character(nk * 3L)
-        for (k in seq_len(nk)) {
-          kx <- k_raw[(k - 1L) * 3L + 1L]
-          ky <- k_raw[(k - 1L) * 3L + 2L]
-          kv <- as.integer(k_raw[(k - 1L) * 3L + 3L])
-          if (kv > 0L) {
-            if (do_h) kx <- 1.0 - kx
-            if (do_v) ky <- 1.0 - ky
-          }
-          k_out[(k - 1L) * 3L + 1L] <- sprintf("%.6f", max(0.0, min(1.0, kx)))
-          k_out[(k - 1L) * 3L + 2L] <- sprintf("%.6f", max(0.0, min(1.0, ky)))
-          k_out[(k - 1L) * 3L + 3L] <- as.character(kv)
-        }
-        if (do_h && !is.null(flip_idx) && length(flip_idx) == nk) {
-          reordered <- character(nk * 3L)
-          for (k in seq_len(nk)) {
-            t_k <- flip_idx[k]
-            if (t_k >= 1L && t_k <= nk) {
-              reordered[(k - 1L) * 3L + 1L] <- k_out[(t_k - 1L) * 3L + 1L]
-              reordered[(k - 1L) * 3L + 2L] <- k_out[(t_k - 1L) * 3L + 2L]
-              reordered[(k - 1L) * 3L + 3L] <- k_out[(t_k - 1L) * 3L + 3L]
-            } else {
-              reordered[(k - 1L) * 3L + 1L] <- k_out[(k - 1L) * 3L + 1L]
-              reordered[(k - 1L) * 3L + 2L] <- k_out[(k - 1L) * 3L + 2L]
-              reordered[(k - 1L) * 3L + 3L] <- k_out[(k - 1L) * 3L + 3L]
-            }
-          }
-          k_out <- reordered
-        }
-        out_lines <- c(out_lines, paste(c(cid, sprintf("%.6f", xc), sprintf("%.6f", yc), sprintf("%.6f", w), sprintf("%.6f", h), k_out), collapse = " "))
-      } else if (length(vals) == 5L) {
-        xc <- vals[2]; yc <- vals[3]; w <- vals[4]; h <- vals[5]
-        if (do_h) xc <- 1.0 - xc
-        if (do_v) yc <- 1.0 - yc
-        out_lines <- c(out_lines, sprintf("%d %.6f %.6f %.6f %.6f", cid, xc, yc, w, h))
-      } else {
-        coords <- vals[-1]
-        xs <- coords[seq(1, length(coords), by = 2)]
-        ys <- coords[seq(2, length(coords), by = 2)]
-        if (do_h) xs <- 1.0 - xs
-        if (do_v) ys <- 1.0 - ys
-        coord_pairs <- sprintf("%.6f %.6f", xs, ys)
-        out_lines <- c(out_lines, paste(c(cid, coord_pairs), collapse = " "))
-      }
-    }
-    out_lines
+    yolo_flip_labels_cpp(
+      raw_lines,
+      do_h = isTRUE(do_h),
+      do_v = isTRUE(do_v),
+      flip_idx = if (is.null(flip_idx)) integer(0) else as.integer(flip_idx),
+      is_pose_task = identical(task, "pose"),
+      task_known = !is.null(task) && nzchar(task)
+    )
   }
 
   .build_rot_matrix <- function(W_in, H_in, W_out, H_out, ang) {
@@ -2161,158 +2063,18 @@ yolo_dataset_augment <- function(data,
     Tout %*% Rmat %*% Tin
   }
 
-  .angles_ellipse <- seq(0, 2 * pi, length.out = 33L)[-33L]
-  .cos_ellipse <- cos(.angles_ellipse)
-  .sin_ellipse <- sin(.angles_ellipse)
-
   .yolo_transform_annotations <- function(raw_lines, W_src, H_src, W_dst, H_dst, M) {
     if (length(raw_lines) == 0L) return(character(0))
-    aug_lines <- character(0)
-
-    for (ln in raw_lines) {
-      vals <- as.numeric(strsplit(trimws(ln), "\\s+")[[1]])
-      if (length(vals) < 5L) next
-      cid <- as.integer(vals[1])
-      is_pose <- .is_yolo_pose_vals(vals, task = task)
-
-      if (is_pose && length(vals) >= 8L) {
-        # 1. Transform Bounding Box using ellipse projection
-        xc <- vals[2]; yc <- vals[3]; w <- vals[4]; h <- vals[5]
-        cx <- xc * W_src; cy <- yc * H_src
-        rx <- (w * W_src) * 0.5; ry <- (h * H_src) * 0.5
-
-        pts <- rbind(
-          cx + rx * .cos_ellipse,
-          cy + ry * .sin_ellipse,
-          1.0
-        )
-
-        trans <- M %*% pts
-        tw <- trans[3, ]; tw[abs(tw) < 1e-9] <- 1e-9
-        valid <- tw > 0.01
-        if (!any(valid)) next
-        tx <- trans[1, valid] / tw[valid]
-        ty <- trans[2, valid] / tw[valid]
-
-        c_xmin <- max(0.0, min(as.numeric(W_dst), min(tx)))
-        c_xmax <- max(0.0, min(as.numeric(W_dst), max(tx)))
-        c_ymin <- max(0.0, min(as.numeric(H_dst), min(ty)))
-        c_ymax <- max(0.0, min(as.numeric(H_dst), max(ty)))
-
-        if ((c_xmax - c_xmin) >= 2.0 && (c_ymax - c_ymin) >= 2.0) {
-          n_xc <- (c_xmin + c_xmax) / (2.0 * W_dst)
-          n_yc <- (c_ymin + c_ymax) / (2.0 * H_dst)
-          n_w  <- (c_xmax - c_xmin) / W_dst
-          n_h  <- (c_ymax - c_ymin) / H_dst
-
-          n_xc <- max(0.0, min(1.0, n_xc))
-          n_yc <- max(0.0, min(1.0, n_yc))
-          n_w  <- max(0.0, min(1.0, n_w))
-          n_h  <- max(0.0, min(1.0, n_h))
-
-          # 2. Transform Keypoints using affine matrix M
-          k_raw <- vals[6:length(vals)]
-          nk <- length(k_raw) / 3L
-          k_out <- character(nk * 3L)
-
-          for (k in seq_len(nk)) {
-            kx <- k_raw[(k - 1L) * 3L + 1L] * W_src
-            ky <- k_raw[(k - 1L) * 3L + 2L] * H_src
-            kv <- as.integer(k_raw[(k - 1L) * 3L + 3L])
-
-            if (kv > 0L) {
-              pt_k <- c(kx, ky, 1.0)
-              trans_k <- M %*% pt_k
-              tw_k <- if (abs(trans_k[3]) < 1e-9) 1e-9 else trans_k[3]
-              tx_k <- trans_k[1] / tw_k
-              ty_k <- trans_k[2] / tw_k
-
-              if (tx_k >= 0 && tx_k <= W_dst && ty_k >= 0 && ty_k <= H_dst) {
-                norm_kx <- max(0.0, min(1.0, tx_k / W_dst))
-                norm_ky <- max(0.0, min(1.0, ty_k / H_dst))
-              } else {
-                norm_kx <- 0.0; norm_ky <- 0.0; kv <- 0L # Out of bounds -> absent
-              }
-            } else {
-              norm_kx <- 0.0; norm_ky <- 0.0; kv <- 0L
-            }
-
-            k_out[(k - 1L) * 3L + 1L] <- sprintf("%.6f", norm_kx)
-            k_out[(k - 1L) * 3L + 2L] <- sprintf("%.6f", norm_ky)
-            k_out[(k - 1L) * 3L + 3L] <- as.character(kv)
-          }
-
-          aug_lines <- c(aug_lines, paste(c(cid, sprintf("%.6f", n_xc), sprintf("%.6f", n_yc), sprintf("%.6f", n_w), sprintf("%.6f", n_h), k_out), collapse = " "))
-        }
-      } else if (length(vals) == 5L) {
-        # Box: xc, yc, w, h
-        # Inscribed ellipse projection (tight bounding box avoiding corner inflation)
-        xc <- vals[2]; yc <- vals[3]; w <- vals[4]; h <- vals[5]
-        cx <- xc * W_src
-        cy <- yc * H_src
-        rx <- (w * W_src) * 0.5
-        ry <- (h * H_src) * 0.5
-
-        pts <- rbind(
-          cx + rx * .cos_ellipse,
-          cy + ry * .sin_ellipse,
-          1.0
-        )
-
-        trans <- M %*% pts
-        tw <- trans[3, ]
-        tw[abs(tw) < 1e-9] <- 1e-9
-        valid <- tw > 0.01
-        if (!any(valid)) next
-        tx <- trans[1, valid] / tw[valid]
-        ty <- trans[2, valid] / tw[valid]
-
-        new_xmin <- min(tx)
-        new_xmax <- max(tx)
-        new_ymin <- min(ty)
-        new_ymax <- max(ty)
-
-        c_xmin <- max(0.0, min(as.numeric(W_dst), new_xmin))
-        c_xmax <- max(0.0, min(as.numeric(W_dst), new_xmax))
-        c_ymin <- max(0.0, min(as.numeric(H_dst), new_ymin))
-        c_ymax <- max(0.0, min(as.numeric(H_dst), new_ymax))
-
-        if ((c_xmax - c_xmin) >= 2.0 && (c_ymax - c_ymin) >= 2.0) {
-          n_xc <- (c_xmin + c_xmax) / (2.0 * W_dst)
-          n_yc <- (c_ymin + c_ymax) / (2.0 * H_dst)
-          n_w  <- (c_xmax - c_xmin) / W_dst
-          n_h  <- (c_ymax - c_ymin) / H_dst
-
-          n_xc <- max(0.0, min(1.0, n_xc))
-          n_yc <- max(0.0, min(1.0, n_yc))
-          n_w  <- max(0.0, min(1.0, n_w))
-          n_h  <- max(0.0, min(1.0, n_h))
-
-          aug_lines <- c(aug_lines, sprintf("%d %.6f %.6f %.6f %.6f", cid, n_xc, n_yc, n_w, n_h))
-        }
-      } else {
-        # Polygon: class x1 y1 x2 y2 ...
-        coords <- vals[-1]
-        xs <- coords[seq(1, length(coords), by = 2)] * W_src
-        ys <- coords[seq(2, length(coords), by = 2)] * H_src
-        n_pts <- length(xs)
-
-        pts <- rbind(xs, ys, rep(1, n_pts))
-        trans <- M %*% pts
-        tw <- trans[3, ]
-        tw[abs(tw) < 1e-9] <- 1e-9
-        tx <- trans[1, ] / tw
-        ty <- trans[2, ] / tw
-
-        norm_x <- pmax(0.0, pmin(1.0, tx / W_dst))
-        norm_y <- pmax(0.0, pmin(1.0, ty / H_dst))
-
-        interleaved <- as.vector(rbind(norm_x, norm_y))
-        aug_lines <- c(aug_lines, paste(c(cid, sprintf("%.6f", interleaved)), collapse = " "))
-      }
-    }
-
-    aug_lines
+    yolo_transform_labels_cpp(
+      raw_lines,
+      W_src = as.double(W_src), H_src = as.double(H_src),
+      W_dst = as.double(W_dst), H_dst = as.double(H_dst),
+      M = M,
+      min_area = 0.0,
+      clip_polys = FALSE,
+      is_pose_task = identical(task, "pose"),
+      task_known = !is.null(task) && nzchar(task)
+    )
   }
 
   .apply_cutout <- function(arr,
@@ -2408,10 +2170,11 @@ yolo_dataset_augment <- function(data,
     s_min <- min(size_range)
     s_max <- max(size_range)
 
+    rects <- vector("list", n_k)
     if (target == "object" && length(parsed_boxes) > 0L) {
       chosen_indices <- sample(seq_along(parsed_boxes), size = min(n_k, length(parsed_boxes)), replace = (n_k > length(parsed_boxes)))
-      for (b_idx in chosen_indices) {
-        b <- parsed_boxes[[b_idx]]
+      for (ri in seq_along(chosen_indices)) {
+        b <- parsed_boxes[[chosen_indices[ri]]]
         bx1 <- b[1]; bx2 <- b[2]; by1 <- b[3]; by2 <- b[4]
         bw <- max(4.0, bx2 - bx1)
         bh <- max(4.0, by2 - by1)
@@ -2424,47 +2187,42 @@ yolo_dataset_augment <- function(data,
         if (identical(pos, "corner")) {
           corner <- sample(1L:4L, 1L)
           if (corner == 1L) {
-            # Top-Left corner
-            rx1 <- bx1; rx2 <- bx1 + cw
-            ry1 <- by1; ry2 <- by1 + ch
+            rx1 <- bx1; rx2 <- bx1 + cw; ry1 <- by1; ry2 <- by1 + ch
           } else if (corner == 2L) {
-            # Top-Right corner
-            rx1 <- bx2 - cw; rx2 <- bx2
-            ry1 <- by1; ry2 <- by1 + ch
+            rx1 <- bx2 - cw; rx2 <- bx2; ry1 <- by1; ry2 <- by1 + ch
           } else if (corner == 3L) {
-            # Bottom-Left corner
-            rx1 <- bx1; rx2 <- bx1 + cw
-            ry1 <- by2 - ch; ry2 <- by2
+            rx1 <- bx1; rx2 <- bx1 + cw; ry1 <- by2 - ch; ry2 <- by2
           } else {
-            # Bottom-Right corner
-            rx1 <- bx2 - cw; rx2 <- bx2
-            ry1 <- by2 - ch; ry2 <- by2
+            rx1 <- bx2 - cw; rx2 <- bx2; ry1 <- by2 - ch; ry2 <- by2
           }
         } else {
           rx1 <- runif(1, min = bx1, max = max(bx1, bx2 - cw))
           ry1 <- runif(1, min = by1, max = max(by1, by2 - ch))
-          rx2 <- rx1 + cw
-          ry2 <- ry1 + ch
+          rx2 <- rx1 + cw; ry2 <- ry1 + ch
         }
-
-        arr <- fill_patch(arr, rx1, ry1, rx2, ry2)
+        rects[[ri]] <- c(rx1, ry1, rx2, ry2)
       }
+      rects <- rects[!vapply(rects, is.null, logical(1))]
     } else {
       for (k in seq_len(n_k)) {
         s_f <- if (s_min == s_max) s_min else runif(1, s_min, s_max)
         cw <- max(4.0, W * s_f)
         ch <- max(4.0, H * s_f)
-
         rx1 <- runif(1, min = 1, max = max(1, W - cw))
         ry1 <- runif(1, min = 1, max = max(1, H - ch))
-        rx2 <- rx1 + cw
-        ry2 <- ry1 + ch
-
-        arr <- fill_patch(arr, rx1, ry1, rx2, ry2)
+        rects[[k]] <- c(rx1, ry1, rx1 + cw, ry1 + ch)
       }
     }
 
-    arr
+    if (length(rects) == 0L) return(arr)
+    rect_mat <- do.call(rbind, rects)
+    apply_cutout_cpp(
+      arr,
+      rects = rect_mat,
+      fill_vals = if (is.null(fill_val)) numeric(0) else as.numeric(fill_val),
+      fill_noise = fill_is_noise,
+      seed = as.integer(sample.int(1000000L, 1L))
+    )
   }
 
   sample_rot <- .get_rotate_sampler(rotate, rotate_range)
@@ -2829,13 +2587,13 @@ yolo_dataset_augment <- function(data,
           do_cutout <- ops$do_cutout
 
           if (do_fh) {
-            d <- dim(cur_im); attrs <- attributes(cur_im)
-            cur_im <- cur_im[rev(seq_len(d[1])), , , drop = FALSE]
+            attrs <- attributes(cur_im)
+            cur_im <- image_hreflect_cpp(unclass(cur_im))
             attributes(cur_im) <- attrs
           }
           if (do_fv) {
-            d <- dim(cur_im); attrs <- attributes(cur_im)
-            cur_im <- cur_im[, rev(seq_len(d[2])), , drop = FALSE]
+            attrs <- attributes(cur_im)
+            cur_im <- image_vreflect_cpp(unclass(cur_im))
             attributes(cur_im) <- attrs
           }
           if (do_persp) {
@@ -3130,18 +2888,18 @@ yolo_dataset_augment <- function(data,
       do_blur <- ops$do_blur
       do_cutout <- ops$do_cutout
 
-      # 1. Flip horizontal
+      # 1. Flip horizontal (OpenMP C++)
       if (do_fh) {
-        d <- dim(cur_im); attrs <- attributes(cur_im)
-        cur_im <- cur_im[rev(seq_len(d[1])), , , drop = FALSE]
+        attrs <- attributes(cur_im)
+        cur_im <- image_hreflect_cpp(unclass(cur_im))
         attributes(cur_im) <- attrs
         cur_lines <- .yolo_flip_annotations(cur_lines, do_h = TRUE, do_v = FALSE, flip_idx = flip_idx)
       }
 
-      # 2. Flip vertical
+      # 2. Flip vertical (OpenMP C++)
       if (do_fv) {
-        d <- dim(cur_im); attrs <- attributes(cur_im)
-        cur_im <- cur_im[, rev(seq_len(d[2])), , drop = FALSE]
+        attrs <- attributes(cur_im)
+        cur_im <- image_vreflect_cpp(unclass(cur_im))
         attributes(cur_im) <- attrs
         cur_lines <- .yolo_flip_annotations(cur_lines, do_h = FALSE, do_v = TRUE, flip_idx = flip_idx)
       }

@@ -1160,6 +1160,38 @@ help_dist_transform <- function(bin) {
     .Call(`_pliman_help_dist_transform`, bin)
 }
 
+bgr_swap_cpp <- function(img_sexp) {
+    .Call(`_pliman_bgr_swap_cpp`, img_sexp)
+}
+
+mixup_images_cpp <- function(img1_sexp, img2_sexp, lam = 0.5) {
+    .Call(`_pliman_mixup_images_cpp`, img1_sexp, img2_sexp, lam)
+}
+
+cutmix_paste_cpp <- function(img1_sexp, img2_sexp, rx1, rx2, ry1, ry2) {
+    .Call(`_pliman_cutmix_paste_cpp`, img1_sexp, img2_sexp, rx1, rx2, ry1, ry2)
+}
+
+apply_cutout_cpp <- function(img_sexp, rects, fill_vals, fill_noise = FALSE, seed = 42L) {
+    .Call(`_pliman_apply_cutout_cpp`, img_sexp, rects, fill_vals, fill_noise, seed)
+}
+
+yolo_flip_labels_cpp <- function(raw_lines, do_h = FALSE, do_v = FALSE, flip_idx = as.integer( c()), is_pose_task = FALSE, task_known = FALSE) {
+    .Call(`_pliman_yolo_flip_labels_cpp`, raw_lines, do_h, do_v, flip_idx, is_pose_task, task_known)
+}
+
+yolo_transform_labels_cpp <- function(raw_lines, W_src, H_src, W_dst, H_dst, M, min_area = 0.0, clip_polys = FALSE, is_pose_task = FALSE, task_known = FALSE) {
+    .Call(`_pliman_yolo_transform_labels_cpp`, raw_lines, W_src, H_src, W_dst, H_dst, M, min_area, clip_polys, is_pose_task, task_known)
+}
+
+yolo_scale_labels_cpp <- function(raw_lines, W, H, sx, sy, tx, ty, W_out, H_out, min_area = 0.10, is_pose_task = FALSE, task_known = FALSE) {
+    .Call(`_pliman_yolo_scale_labels_cpp`, raw_lines, W, H, sx, sy, tx, ty, W_out, H_out, min_area, is_pose_task, task_known)
+}
+
+yolo_cutmix_labels_cpp <- function(lines1, lines2, nx1, ny1, nx2, ny2, W, H, min_area = 0.10, is_pose_task = FALSE, task_known = FALSE) {
+    .Call(`_pliman_yolo_cutmix_labels_cpp`, lines1, lines2, nx1, ny1, nx2, ny2, W, H, min_area, is_pose_task, task_known)
+}
+
 parse_yolo_labels_cpp <- function(lbl_files, img_files, stems, splits, ptypes, classes, split_keys, max_anomalies = 500L, num_threads = 0L) {
     .Call(`_pliman_parse_yolo_labels_cpp`, lbl_files, img_files, stems, splits, ptypes, classes, split_keys, max_anomalies, num_threads)
 }

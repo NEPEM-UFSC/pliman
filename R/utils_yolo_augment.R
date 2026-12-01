@@ -224,112 +224,40 @@
     return(list(image = out_im, labels = character(0)))
   }
 
-  ang_ell <- seq(0, 2 * pi, length.out = 33L)[-33L]
-  cos_ell <- cos(ang_ell)
-  sin_ell <- sin(ang_ell)
-  fmt <- function(v) sprintf("%.6f", v)
-  new_lines <- character(0)
-
-  for (ln in lines) {
-    vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1L]]))
-    if (length(vals) < 5L || anyNA(vals)) next
-    cid <- as.integer(vals[1L])
-    is_pose <- .is_yolo_pose_vals(vals)
-
-    if (length(vals) == 5L || is_pose) {
-      xc <- vals[2L] * W
-      yc <- vals[3L] * H
-      rx <- (vals[4L] * W) * 0.5
-      ry <- (vals[5L] * H) * 0.5
-      pts <- rbind(xc + rx * cos_ell, yc + ry * sin_ell, 1.0)
-      tr <- M %*% pts
-      tx <- tr[1L, ]; ty <- tr[2L, ]
-
-      bx1 <- min(tx); bx2 <- max(tx)
-      by1 <- min(ty); by2 <- max(ty)
-      cx1 <- max(0.0, min(as.double(W), bx1))
-      cx2 <- max(0.0, min(as.double(W), bx2))
-      cy1 <- max(0.0, min(as.double(H), by1))
-      cy2 <- max(0.0, min(as.double(H), by2))
-
-      if ((cx2 - cx1) < 2.0 || (cy2 - cy1) < 2.0) next
-      full_a <- max(1e-9, (bx2 - bx1) * (by2 - by1))
-      if (((cx2 - cx1) * (cy2 - cy1)) / full_a < min_area) next
-
-      box_str <- fmt(c((cx1 + cx2) / (2.0 * W), (cy1 + cy2) / (2.0 * H),
-                       (cx2 - cx1) / W, (cy2 - cy1) / H))
-      if (!is_pose) {
-        new_lines <- c(new_lines, paste(c(cid, box_str), collapse = " "))
-      } else {
-        k_raw <- vals[6L:length(vals)]
-        nk <- length(k_raw) %/% 3L
-        k_out <- character(nk * 3L)
-        for (k in seq_len(nk)) {
-          kx <- k_raw[(k - 1L) * 3L + 1L] * W
-          ky <- k_raw[(k - 1L) * 3L + 2L] * H
-          kv <- as.integer(k_raw[(k - 1L) * 3L + 3L])
-          if (kv > 0L) {
-            tk <- M %*% c(kx, ky, 1.0)
-            txk <- tk[1L]; tyk <- tk[2L]
-            if (txk >= 0.0 && txk <= W && tyk >= 0.0 && tyk <= H) {
-              k_out[(k - 1L) * 3L + 1L:2L] <- fmt(c(txk / W, tyk / H))
-            } else {
-              k_out[(k - 1L) * 3L + 1L:2L] <- fmt(c(0.0, 0.0))
-              kv <- 0L
-            }
-          } else {
-            k_out[(k - 1L) * 3L + 1L:2L] <- fmt(c(0.0, 0.0))
-            kv <- 0L
-          }
-          k_out[(k - 1L) * 3L + 3L] <- as.character(kv)
-        }
-        new_lines <- c(new_lines, paste(c(cid, box_str, k_out), collapse = " "))
-      }
-    } else {
-      co <- vals[-1L]
-      xs <- co[seq(1L, length(co), by = 2L)] * W
-      ys <- co[seq(2L, length(co), by = 2L)] * H
-      tr <- M %*% rbind(xs, ys, 1.0)
-      tx <- tr[1L, ]; ty <- tr[2L, ]
-      orig_a <- .poly_area_shoelace(tx, ty)
-      cl <- .clip_poly_rect(tx, ty, 0.0, 0.0, as.double(W), as.double(H))
-      if (length(cl$x) < 3L) next
-      if ((max(cl$x) - min(cl$x)) < 2.0 || (max(cl$y) - min(cl$y)) < 2.0) next
-      clip_a <- .poly_area_shoelace(cl$x, cl$y)
-      if (orig_a > 1e-6 && (clip_a / orig_a) < min_area) next
-      nx <- pmax(0.0, pmin(1.0, cl$x / W))
-      ny <- pmax(0.0, pmin(1.0, cl$y / H))
-      new_lines <- c(new_lines, paste(c(cid, fmt(as.vector(rbind(nx, ny)))), collapse = " "))
-    }
-  }
+  new_lines <- yolo_transform_labels_cpp(
+    lines,
+    W_src = as.double(W), H_src = as.double(H),
+    W_dst = as.double(W), H_dst = as.double(H),
+    M = M,
+    min_area = as.double(min_area),
+    clip_polys = TRUE
+  )
 
   list(image = out_im, labels = new_lines)
 }
 
-# Swap RGB <-> BGR color channels
+# Swap RGB <-> BGR color channels (OpenMP C++)
 .yolo_bgr_swap <- function(im) {
   is_img <- inherits(im, c("Image", "image"))
   attrs <- attributes(im)
   u <- unclass(im)
   d <- dim(u)
   if (length(d) < 3L || d[3L] < 3L) return(im)
-  ch_idx <- seq_len(d[3L])
-  ch_idx[c(1L, 3L)] <- c(3L, 1L)
-  out <- u[, , ch_idx, drop = FALSE]
+  out <- bgr_swap_cpp(u)
   if (is_img) attributes(out) <- attrs
   out
 }
 
 .yolo_bgr_swap_image <- .yolo_bgr_swap
 
-# Blend two images and merge their YOLO labels (MixUp)
+# Blend two images and merge their YOLO labels (MixUp, OpenMP C++)
 .yolo_mixup_pair <- function(im1, lines1, im2, lines2, ratio = NULL, alpha = 32.0) {
-  arr1 <- .img_to_float_3ch(im1)
-  arr2 <- .img_to_float_3ch(im2)
-  W <- dim(arr1)[1L]
-  H <- dim(arr1)[2L]
-  if (dim(arr2)[1L] != W || dim(arr2)[2L] != H) {
-    arr2 <- image_resize_cpp(arr2, as.integer(W), as.integer(H), filter = 1L)
+  u1 <- if (inherits(im1, c("Image", "image"))) image_data(im1) else unclass(im1)
+  u2 <- if (inherits(im2, c("Image", "image"))) image_data(im2) else unclass(im2)
+  d1 <- dim(u1); d2 <- dim(u2)
+  W <- d1[1L]; H <- d1[2L]
+  if (d2[1L] != W || d2[2L] != H) {
+    u2 <- image_resize_cpp(u2, as.integer(W), as.integer(H), filter = 1L)
   }
 
   if (!is.null(ratio) && is.numeric(ratio) && length(ratio) >= 1L && !anyNA(ratio)) {
@@ -346,10 +274,7 @@
     lam <- 0.5
   }
 
-  blended <- lam * arr1 + (1.0 - lam) * arr2
-  blended[blended < 0.0] <- 0.0
-  blended[blended > 1.0] <- 1.0
-  dim(blended) <- c(W, H, 3L)
+  blended <- mixup_images_cpp(u1, u2, lam = as.double(lam))
   out_im <- as_image(blended, colormode = "Color")
   list(
     image = out_im,
@@ -365,15 +290,15 @@
                               lines2,
                               size_range = c(0.25, 0.60),
                               min_area = 0.10) {
-  arr1 <- .img_to_float_3ch(im1)
-  arr2 <- .img_to_float_3ch(im2)
-  W <- dim(arr1)[1L]
-  H <- dim(arr1)[2L]
+  u1 <- if (inherits(im1, c("Image", "image"))) image_data(im1) else unclass(im1)
+  u2 <- if (inherits(im2, c("Image", "image"))) image_data(im2) else unclass(im2)
+  d1 <- dim(u1); d2 <- dim(u2)
+  W <- d1[1L]; H <- d1[2L]
   if (W < 8L || H < 8L) {
-    return(list(image = as_image(arr1, colormode = "Color"), labels = lines1))
+    return(list(image = as_image(.img_to_float_3ch(im1), colormode = "Color"), labels = lines1))
   }
-  if (dim(arr2)[1L] != W || dim(arr2)[2L] != H) {
-    arr2 <- image_resize_cpp(arr2, as.integer(W), as.integer(H), filter = 1L)
+  if (d2[1L] != W || d2[2L] != H) {
+    u2 <- image_resize_cpp(u2, as.integer(W), as.integer(H), filter = 1L)
   }
 
   s_min <- max(0.05, min(0.95, min(size_range)))
@@ -388,106 +313,47 @@
   ry1 <- sample.int(H - ph + 1L, 1L)
   ry2 <- ry1 + ph - 1L
 
-  arr1[rx1:rx2, ry1:ry2, ] <- arr2[rx1:rx2, ry1:ry2, ]
+  arr_out <- cutmix_paste_cpp(u1, u2, as.integer(rx1), as.integer(rx2), as.integer(ry1), as.integer(ry2))
 
   nx1 <- (rx1 - 1.0) / W
   nx2 <- as.double(rx2) / W
   ny1 <- (ry1 - 1.0) / H
   ny2 <- as.double(ry2) / H
-  fmt <- function(v) sprintf("%.6f", v)
 
-  # 1. Base image (im1) labels: remove or trim objects covered by [nx1, nx2] x [ny1, ny2]
-  kept1 <- character(0)
-  for (ln in lines1) {
-    vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1L]]))
-    if (length(vals) < 5L || anyNA(vals)) next
-    cid <- as.integer(vals[1L])
-    is_pose <- .is_yolo_pose_vals(vals)
+  lbl_res <- yolo_cutmix_labels_cpp(
+    lines1, lines2,
+    nx1 = nx1, ny1 = ny1, nx2 = nx2, ny2 = ny2,
+    W = as.integer(W), H = as.integer(H),
+    min_area = as.double(min_area)
+  )
+  kept <- lbl_res$kept
+  partial_polys <- lbl_res$partial_base_polys
 
-    if (length(vals) == 5L || is_pose) {
-      bx1 <- vals[2L] - vals[4L] * 0.5
-      bx2 <- vals[2L] + vals[4L] * 0.5
-      by1 <- vals[3L] - vals[5L] * 0.5
-      by2 <- vals[3L] + vals[5L] * 0.5
-
-      ix1 <- max(bx1, nx1); ix2 <- min(bx2, nx2)
-      iy1 <- max(by1, ny1); iy2 <- min(by2, ny2)
-      if (ix2 <= ix1 || iy2 <= iy1) {
-        kept1 <- c(kept1, ln)
-        next
-      }
-
-      orig_a <- max(1e-9, (bx2 - bx1) * (by2 - by1))
-      occ_a  <- (ix2 - ix1) * (iy2 - iy1)
-      if ((1.0 - occ_a / orig_a) < min_area) next
-
-      # Trim box if patch cleanly slices across full width or full height of the box
-      nbx1 <- bx1; nbx2 <- bx2; nby1 <- by1; nby2 <- by2
-      if (nx1 <= bx1 && nx2 >= bx2) {
-        if (ny1 <= by1 && ny2 < by2) nby1 <- ny2
-        else if (ny1 > by1 && ny2 >= by2) nby2 <- ny1
-      } else if (ny1 <= by1 && ny2 >= by2) {
-        if (nx1 <= bx1 && nx2 < bx2) nbx1 <- nx2
-        else if (nx1 > bx1 && nx2 >= bx2) nbx2 <- nx1
-      }
-      if ((nbx2 - nbx1) * W < 2.0 || (nby2 - nby1) * H < 2.0) next
-
-      box_str <- fmt(c((nbx1 + nbx2) * 0.5, (nby1 + nby2) * 0.5, nbx2 - nbx1, nby2 - nby1))
-      if (!is_pose) {
-        kept1 <- c(kept1, paste(c(cid, box_str), collapse = " "))
-      } else {
-        k_raw <- vals[6L:length(vals)]
-        nk <- length(k_raw) %/% 3L
-        k_out <- character(nk * 3L)
-        for (k in seq_len(nk)) {
-          kx <- k_raw[(k - 1L) * 3L + 1L]
-          ky <- k_raw[(k - 1L) * 3L + 2L]
-          kv <- as.integer(k_raw[(k - 1L) * 3L + 3L])
-          if (kv > 0L && kx >= nx1 && kx <= nx2 && ky >= ny1 && ky <= ny2) {
-            kv <- 0L; kx <- 0.0; ky <- 0.0
-          }
-          k_out[(k - 1L) * 3L + 1L:2L] <- fmt(c(kx, ky))
-          k_out[(k - 1L) * 3L + 3L] <- as.character(kv)
-        }
-        kept1 <- c(kept1, paste(c(cid, box_str, k_out), collapse = " "))
-      }
-    } else {
+  if (length(partial_polys) > 0L) {
+    fmt <- function(v) sprintf("%.6f", v)
+    extra_polys <- character(0)
+    for (ln in partial_polys) {
+      vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1L]]))
+      if (length(vals) < 7L || anyNA(vals)) next
+      cid <- as.integer(vals[1L])
       co <- vals[-1L]
       xs <- co[seq(1L, length(co), by = 2L)]
       ys <- co[seq(2L, length(co), by = 2L)]
-      bx1 <- min(xs); bx2 <- max(xs)
-      by1 <- min(ys); by2 <- max(ys)
-
-      if (bx2 <= nx1 || bx1 >= nx2 || by2 <= ny1 || by1 >= ny2) {
-        kept1 <- c(kept1, ln)
-        next
-      }
-      if (bx1 >= nx1 && bx2 <= nx2 && by1 >= ny1 && by2 <= ny2) {
-        next
-      }
-
-      # Subtract pasted rectangle in local bounding box pixels
-      px1 <- max(1L, as.integer(floor(bx1 * W)) + 1L)
-      px2 <- min(W,  as.integer(ceiling(bx2 * W)))
-      py1 <- max(1L, as.integer(floor(by1 * H)) + 1L)
-      py2 <- min(H,  as.integer(ceiling(by2 * H)))
+      px1 <- max(1L, as.integer(floor(min(xs) * W)) + 1L)
+      px2 <- min(W,  as.integer(ceiling(max(xs) * W)))
+      py1 <- max(1L, as.integer(floor(min(ys) * H)) + 1L)
+      py2 <- min(H,  as.integer(ceiling(max(ys) * H)))
       lw <- px2 - px1 + 1L
       lh <- py2 - py1 + 1L
       if (lw < 2L || lh < 2L) next
 
-      loc_x <- xs * W - (px1 - 1.0)
-      loc_y <- ys * H - (py1 - 1.0)
-      m_poly <- polygon_mask_cpp(loc_x, loc_y, lw, lh)
+      m_poly <- polygon_mask_cpp(xs * W - (px1 - 1.0), ys * H - (py1 - 1.0), lw, lh)
       orig_px <- sum(m_poly)
       if (orig_px < 4L) next
 
-      ox1 <- max(1L, rx1 - px1 + 1L)
-      ox2 <- min(lw, rx2 - px1 + 1L)
-      oy1 <- max(1L, ry1 - py1 + 1L)
-      oy2 <- min(lh, ry2 - py1 + 1L)
-      if (ox2 >= ox1 && oy2 >= oy1) {
-        m_poly[ox1:ox2, oy1:oy2] <- FALSE
-      }
+      ox1 <- max(1L, rx1 - px1 + 1L); ox2 <- min(lw, rx2 - px1 + 1L)
+      oy1 <- max(1L, ry1 - py1 + 1L); oy2 <- min(lh, ry2 - py1 + 1L)
+      if (ox2 >= ox1 && oy2 >= oy1) m_poly[ox1:ox2, oy1:oy2] <- FALSE
       rem_px <- sum(m_poly)
       if (rem_px < 4L || (rem_px / orig_px) < min_area) next
 
@@ -500,80 +366,22 @@
         if (comp_i > length(cnts) || is.null(cnts[[comp_i]])) next
         cnt <- cnts[[comp_i]]
         if (nrow(cnt) < 3L) next
-        comp_px <- sum(lbl_m == comp_i)
-        if ((comp_px / orig_px) < min_area) next
+        if ((sum(lbl_m == comp_i) / orig_px) < min_area) next
         if (nrow(cnt) > max_pts) {
           sidx <- round(seq(1, nrow(cnt), length.out = max_pts + 1L)[-(max_pts + 1L)])
           cnt <- cnt[sidx, , drop = FALSE]
         }
         gx <- pmax(0.0, pmin(1.0, (cnt[, 1L] + px1 - 1.5) / W))
         gy <- pmax(0.0, pmin(1.0, (cnt[, 2L] + py1 - 1.5) / H))
-        kept1 <- c(kept1, paste(c(cid, fmt(as.vector(rbind(gx, gy)))), collapse = " "))
+        extra_polys <- c(extra_polys, paste(c(cid, fmt(as.vector(rbind(gx, gy)))), collapse = " "))
       }
     }
-  }
-
-  # 2. Donor image (im2) labels: clip objects strictly to [nx1, nx2] x [ny1, ny2]
-  kept2 <- character(0)
-  for (ln in lines2) {
-    vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1L]]))
-    if (length(vals) < 5L || anyNA(vals)) next
-    cid <- as.integer(vals[1L])
-    is_pose <- .is_yolo_pose_vals(vals)
-
-    if (length(vals) == 5L || is_pose) {
-      bx1 <- vals[2L] - vals[4L] * 0.5
-      bx2 <- vals[2L] + vals[4L] * 0.5
-      by1 <- vals[3L] - vals[5L] * 0.5
-      by2 <- vals[3L] + vals[5L] * 0.5
-
-      ix1 <- max(bx1, nx1); ix2 <- min(bx2, nx2)
-      iy1 <- max(by1, ny1); iy2 <- min(by2, ny2)
-      if ((ix2 - ix1) * W < 2.0 || (iy2 - iy1) * H < 2.0) next
-      orig_a <- max(1e-9, (bx2 - bx1) * (by2 - by1))
-      if (((ix2 - ix1) * (iy2 - iy1)) / orig_a < min_area) next
-
-      box_str <- fmt(c((ix1 + ix2) * 0.5, (iy1 + iy2) * 0.5, ix2 - ix1, iy2 - iy1))
-      if (!is_pose) {
-        kept2 <- c(kept2, paste(c(cid, box_str), collapse = " "))
-      } else {
-        k_raw <- vals[6L:length(vals)]
-        nk <- length(k_raw) %/% 3L
-        k_out <- character(nk * 3L)
-        for (k in seq_len(nk)) {
-          kx <- k_raw[(k - 1L) * 3L + 1L]
-          ky <- k_raw[(k - 1L) * 3L + 2L]
-          kv <- as.integer(k_raw[(k - 1L) * 3L + 3L])
-          if (kv > 0L && kx >= nx1 && kx <= nx2 && ky >= ny1 && ky <= ny2) {
-            k_out[(k - 1L) * 3L + 1L:2L] <- fmt(c(kx, ky))
-          } else {
-            k_out[(k - 1L) * 3L + 1L:2L] <- fmt(c(0.0, 0.0))
-            kv <- 0L
-          }
-          k_out[(k - 1L) * 3L + 3L] <- as.character(kv)
-        }
-        kept2 <- c(kept2, paste(c(cid, box_str, k_out), collapse = " "))
-      }
-    } else {
-      co <- vals[-1L]
-      xs <- co[seq(1L, length(co), by = 2L)]
-      ys <- co[seq(2L, length(co), by = 2L)]
-      if (max(xs) <= nx1 || min(xs) >= nx2 || max(ys) <= ny1 || min(ys) >= ny2) next
-      orig_a <- .poly_area_shoelace(xs, ys)
-      if (orig_a <= 1e-10) next
-      cl <- .clip_poly_rect(xs, ys, nx1, ny1, nx2, ny2)
-      if (length(cl$x) < 3L) next
-      if ((max(cl$x) - min(cl$x)) * W < 2.0 || (max(cl$y) - min(cl$y)) * H < 2.0) next
-      if ((.poly_area_shoelace(cl$x, cl$y) / orig_a) < min_area) next
-      cx <- pmax(0.0, pmin(1.0, cl$x))
-      cy <- pmax(0.0, pmin(1.0, cl$y))
-      kept2 <- c(kept2, paste(c(cid, fmt(as.vector(rbind(cx, cy)))), collapse = " "))
-    }
+    if (length(extra_polys) > 0L) kept <- c(kept, extra_polys)
   }
 
   list(
-    image = as_image(arr1, colormode = "Color"),
-    labels = c(kept1, kept2)
+    image = as_image(arr_out, colormode = "Color"),
+    labels = kept
   )
 }
 
@@ -1340,7 +1148,7 @@ yolo_dataset_mosaic <- function(data,
 #' @description
 #' Blends two training images and concatenates their bounding boxes, segmentation
 #' polygons, or pose keypoints with a given probability (`mixup`). Mixing weights are
-#' drawn from a symmetric $\mathrm{Beta}(\alpha, \alpha)$ distribution (default $\alpha = 32.0$,
+#' drawn from a symmetric Beta(alpha, alpha) distribution (default `alpha = 32.0`,
 #' centered around `0.5` as in Ultralytics YOLO) or from a uniform range `c(min, max)`.
 #'
 #' @inheritParams yolo_dataset_flip
@@ -1528,7 +1336,7 @@ yolo_dataset_cutmix <- function(data,
 
 
 #' @title Undo Specific Data Augmentations in a YOLO Dataset
-#' @name yolo_dataset_aug_undo
+#' @name yolo_dataset_ops_undo
 #' @aliases yolo_dataset_flip_undo yolo_dataset_flip_h_undo yolo_dataset_flip_v_undo yolo_dataset_fliph_undo yolo_dataset_flipv_undo yolo_dataset_rotate_undo yolo_dataset_rot_undo yolo_dataset_shear_undo yolo_dataset_perspective_undo yolo_dataset_persp_undo yolo_dataset_scale_undo yolo_dataset_zoom_undo yolo_dataset_brightness_undo yolo_dataset_contrast_undo yolo_dataset_noise_undo yolo_dataset_blur_undo yolo_dataset_bgr_undo yolo_dataset_bgr_swap_undo yolo_dataset_swap_bgr_undo yolo_dataset_cutout_undo yolo_dataset_erasing_undo yolo_dataset_mosaic_undo yolo_dataset_mixup_undo yolo_dataset_cutmix_undo
 #' @description
 #' Operation-specific undo functions that remove augmented image and label pairs
@@ -1550,123 +1358,123 @@ yolo_dataset_flip_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_(fliph|flipv)(_|$)", "flip", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_flip_h_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_fliph(_|$)", "flip_h", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_flip_v_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_flipv(_|$)", "flip_v", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_fliph_undo <- yolo_dataset_flip_h_undo
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_flipv_undo <- yolo_dataset_flip_v_undo
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_rotate_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_rot_?[0-9]+(_|$)", "rotate", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_rot_undo <- yolo_dataset_rotate_undo
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_shear_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_shear_x", "shear", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_perspective_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_persp_x", "perspective", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_persp_undo <- yolo_dataset_perspective_undo
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_scale_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_scale[0-9]+(_|$)", "scale", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_zoom_undo <- yolo_dataset_scale_undo
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_brightness_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_bright(_|$)", "brightness", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_contrast_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_contrast(_|$)", "contrast", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_noise_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_noise(_|$)", "noise", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_blur_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_blur(_|$)", "blur", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_bgr_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_bgr(_|$)", "bgr", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_bgr_swap_undo <- yolo_dataset_bgr_undo
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_swap_bgr_undo <- yolo_dataset_bgr_undo
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_cutout_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_cutout_", "cutout", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_erasing_undo <- yolo_dataset_cutout_undo
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_mosaic_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_mosaic(_|$)", "mosaic", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_mixup_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_mixup(_|$)", "mixup", verbose = verbose)
 }
 
-#' @rdname yolo_dataset_aug_undo
+#' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_cutmix_undo <- function(data = ".", verbose = TRUE) {
   .yolo_aug_undo(data, "_aug[0-9]+.*_cutmix(_|$)", "cutmix", verbose = verbose)

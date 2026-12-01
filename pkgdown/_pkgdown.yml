@@ -357,6 +357,7 @@ reference:
       - image_segment_dl_batch
       - pliman_daemons
       - video_detect_dl
+      - video_tracker_control
       - frame_to_img
       - video_split
       - list_cameras
@@ -455,14 +456,42 @@ reference:
       - yolo_dataset_anonymize
       - yolo_dataset_audit
       - yolo_dataset_augment
-      - yolo_dataset_augment_clean
+      - yolo_dataset_augment_undo
+      - yolo_dataset_flip_undo
+      - yolo_dataset_rotate_undo
+      - yolo_dataset_shear_undo
+      - yolo_dataset_perspective_undo
+      - yolo_dataset_scale_undo
+      - yolo_dataset_brightness_undo
+      - yolo_dataset_contrast_undo
+      - yolo_dataset_noise_undo
+      - yolo_dataset_blur_undo
+      - yolo_dataset_bgr_undo
+      - yolo_dataset_cutout_undo
+      - yolo_dataset_mosaic_undo
+      - yolo_dataset_mixup_undo
+      - yolo_dataset_cutmix_undo
+      - yolo_dataset_flip
+      - yolo_dataset_rotate
+      - yolo_dataset_shear
+      - yolo_dataset_perspective
+      - yolo_dataset_scale
+      - yolo_dataset_brightness
+      - yolo_dataset_contrast
+      - yolo_dataset_noise
+      - yolo_dataset_blur
+      - yolo_dataset_bgr
+      - yolo_dataset_cutout
+      - yolo_dataset_mosaic
+      - yolo_dataset_mixup
+      - yolo_dataset_cutmix
       - yolo_dataset_autolabel
       - yolo_dataset_backup_delete
       - yolo_dataset_balance
       - yolo_dataset_classify
       - yolo_dataset_convert
       - yolo_dataset_copypaste
-      - yolo_dataset_copypaste_clean
+      - yolo_dataset_copypaste_undo
       - yolo_dataset_dedup
       - yolo_dataset_describe
       - yolo_dataset_export
@@ -471,7 +500,7 @@ reference:
       - yolo_dataset_label_pose
       - yolo_dataset_merge
       - yolo_dataset_permute
-      - yolo_dataset_permute_clean
+      - yolo_dataset_permute_undo
       - yolo_dataset_pose_preview
       - yolo_dataset_preview
       - yolo_dataset_report
@@ -482,7 +511,7 @@ reference:
       - yolo_dataset_split
       - yolo_dataset_stats
       - yolo_dataset_tiling
-      - yolo_dataset_tiling_clean
+      - yolo_dataset_tiling_undo
       - yolo_dataset_to_segment
       - yolo_dataset_undo
       - yolo_dataset_unzip

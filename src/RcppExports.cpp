@@ -3246,6 +3246,140 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// bgr_swap_cpp
+SEXP bgr_swap_cpp(SEXP img_sexp);
+RcppExport SEXP _pliman_bgr_swap_cpp(SEXP img_sexpSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type img_sexp(img_sexpSEXP);
+    rcpp_result_gen = Rcpp::wrap(bgr_swap_cpp(img_sexp));
+    return rcpp_result_gen;
+END_RCPP
+}
+// mixup_images_cpp
+NumericVector mixup_images_cpp(SEXP img1_sexp, SEXP img2_sexp, double lam);
+RcppExport SEXP _pliman_mixup_images_cpp(SEXP img1_sexpSEXP, SEXP img2_sexpSEXP, SEXP lamSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type img1_sexp(img1_sexpSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type img2_sexp(img2_sexpSEXP);
+    Rcpp::traits::input_parameter< double >::type lam(lamSEXP);
+    rcpp_result_gen = Rcpp::wrap(mixup_images_cpp(img1_sexp, img2_sexp, lam));
+    return rcpp_result_gen;
+END_RCPP
+}
+// cutmix_paste_cpp
+NumericVector cutmix_paste_cpp(SEXP img1_sexp, SEXP img2_sexp, int rx1, int rx2, int ry1, int ry2);
+RcppExport SEXP _pliman_cutmix_paste_cpp(SEXP img1_sexpSEXP, SEXP img2_sexpSEXP, SEXP rx1SEXP, SEXP rx2SEXP, SEXP ry1SEXP, SEXP ry2SEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type img1_sexp(img1_sexpSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type img2_sexp(img2_sexpSEXP);
+    Rcpp::traits::input_parameter< int >::type rx1(rx1SEXP);
+    Rcpp::traits::input_parameter< int >::type rx2(rx2SEXP);
+    Rcpp::traits::input_parameter< int >::type ry1(ry1SEXP);
+    Rcpp::traits::input_parameter< int >::type ry2(ry2SEXP);
+    rcpp_result_gen = Rcpp::wrap(cutmix_paste_cpp(img1_sexp, img2_sexp, rx1, rx2, ry1, ry2));
+    return rcpp_result_gen;
+END_RCPP
+}
+// apply_cutout_cpp
+NumericVector apply_cutout_cpp(SEXP img_sexp, NumericMatrix rects, NumericVector fill_vals, bool fill_noise, int seed);
+RcppExport SEXP _pliman_apply_cutout_cpp(SEXP img_sexpSEXP, SEXP rectsSEXP, SEXP fill_valsSEXP, SEXP fill_noiseSEXP, SEXP seedSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type img_sexp(img_sexpSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type rects(rectsSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type fill_vals(fill_valsSEXP);
+    Rcpp::traits::input_parameter< bool >::type fill_noise(fill_noiseSEXP);
+    Rcpp::traits::input_parameter< int >::type seed(seedSEXP);
+    rcpp_result_gen = Rcpp::wrap(apply_cutout_cpp(img_sexp, rects, fill_vals, fill_noise, seed));
+    return rcpp_result_gen;
+END_RCPP
+}
+// yolo_flip_labels_cpp
+CharacterVector yolo_flip_labels_cpp(CharacterVector raw_lines, bool do_h, bool do_v, IntegerVector flip_idx, bool is_pose_task, bool task_known);
+RcppExport SEXP _pliman_yolo_flip_labels_cpp(SEXP raw_linesSEXP, SEXP do_hSEXP, SEXP do_vSEXP, SEXP flip_idxSEXP, SEXP is_pose_taskSEXP, SEXP task_knownSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< CharacterVector >::type raw_lines(raw_linesSEXP);
+    Rcpp::traits::input_parameter< bool >::type do_h(do_hSEXP);
+    Rcpp::traits::input_parameter< bool >::type do_v(do_vSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type flip_idx(flip_idxSEXP);
+    Rcpp::traits::input_parameter< bool >::type is_pose_task(is_pose_taskSEXP);
+    Rcpp::traits::input_parameter< bool >::type task_known(task_knownSEXP);
+    rcpp_result_gen = Rcpp::wrap(yolo_flip_labels_cpp(raw_lines, do_h, do_v, flip_idx, is_pose_task, task_known));
+    return rcpp_result_gen;
+END_RCPP
+}
+// yolo_transform_labels_cpp
+CharacterVector yolo_transform_labels_cpp(CharacterVector raw_lines, double W_src, double H_src, double W_dst, double H_dst, NumericMatrix M, double min_area, bool clip_polys, bool is_pose_task, bool task_known);
+RcppExport SEXP _pliman_yolo_transform_labels_cpp(SEXP raw_linesSEXP, SEXP W_srcSEXP, SEXP H_srcSEXP, SEXP W_dstSEXP, SEXP H_dstSEXP, SEXP MSEXP, SEXP min_areaSEXP, SEXP clip_polysSEXP, SEXP is_pose_taskSEXP, SEXP task_knownSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< CharacterVector >::type raw_lines(raw_linesSEXP);
+    Rcpp::traits::input_parameter< double >::type W_src(W_srcSEXP);
+    Rcpp::traits::input_parameter< double >::type H_src(H_srcSEXP);
+    Rcpp::traits::input_parameter< double >::type W_dst(W_dstSEXP);
+    Rcpp::traits::input_parameter< double >::type H_dst(H_dstSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type M(MSEXP);
+    Rcpp::traits::input_parameter< double >::type min_area(min_areaSEXP);
+    Rcpp::traits::input_parameter< bool >::type clip_polys(clip_polysSEXP);
+    Rcpp::traits::input_parameter< bool >::type is_pose_task(is_pose_taskSEXP);
+    Rcpp::traits::input_parameter< bool >::type task_known(task_knownSEXP);
+    rcpp_result_gen = Rcpp::wrap(yolo_transform_labels_cpp(raw_lines, W_src, H_src, W_dst, H_dst, M, min_area, clip_polys, is_pose_task, task_known));
+    return rcpp_result_gen;
+END_RCPP
+}
+// yolo_scale_labels_cpp
+CharacterVector yolo_scale_labels_cpp(CharacterVector raw_lines, double W, double H, double sx, double sy, double tx, double ty, double W_out, double H_out, double min_area, bool is_pose_task, bool task_known);
+RcppExport SEXP _pliman_yolo_scale_labels_cpp(SEXP raw_linesSEXP, SEXP WSEXP, SEXP HSEXP, SEXP sxSEXP, SEXP sySEXP, SEXP txSEXP, SEXP tySEXP, SEXP W_outSEXP, SEXP H_outSEXP, SEXP min_areaSEXP, SEXP is_pose_taskSEXP, SEXP task_knownSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< CharacterVector >::type raw_lines(raw_linesSEXP);
+    Rcpp::traits::input_parameter< double >::type W(WSEXP);
+    Rcpp::traits::input_parameter< double >::type H(HSEXP);
+    Rcpp::traits::input_parameter< double >::type sx(sxSEXP);
+    Rcpp::traits::input_parameter< double >::type sy(sySEXP);
+    Rcpp::traits::input_parameter< double >::type tx(txSEXP);
+    Rcpp::traits::input_parameter< double >::type ty(tySEXP);
+    Rcpp::traits::input_parameter< double >::type W_out(W_outSEXP);
+    Rcpp::traits::input_parameter< double >::type H_out(H_outSEXP);
+    Rcpp::traits::input_parameter< double >::type min_area(min_areaSEXP);
+    Rcpp::traits::input_parameter< bool >::type is_pose_task(is_pose_taskSEXP);
+    Rcpp::traits::input_parameter< bool >::type task_known(task_knownSEXP);
+    rcpp_result_gen = Rcpp::wrap(yolo_scale_labels_cpp(raw_lines, W, H, sx, sy, tx, ty, W_out, H_out, min_area, is_pose_task, task_known));
+    return rcpp_result_gen;
+END_RCPP
+}
+// yolo_cutmix_labels_cpp
+List yolo_cutmix_labels_cpp(CharacterVector lines1, CharacterVector lines2, double nx1, double ny1, double nx2, double ny2, int W, int H, double min_area, bool is_pose_task, bool task_known);
+RcppExport SEXP _pliman_yolo_cutmix_labels_cpp(SEXP lines1SEXP, SEXP lines2SEXP, SEXP nx1SEXP, SEXP ny1SEXP, SEXP nx2SEXP, SEXP ny2SEXP, SEXP WSEXP, SEXP HSEXP, SEXP min_areaSEXP, SEXP is_pose_taskSEXP, SEXP task_knownSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< CharacterVector >::type lines1(lines1SEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type lines2(lines2SEXP);
+    Rcpp::traits::input_parameter< double >::type nx1(nx1SEXP);
+    Rcpp::traits::input_parameter< double >::type ny1(ny1SEXP);
+    Rcpp::traits::input_parameter< double >::type nx2(nx2SEXP);
+    Rcpp::traits::input_parameter< double >::type ny2(ny2SEXP);
+    Rcpp::traits::input_parameter< int >::type W(WSEXP);
+    Rcpp::traits::input_parameter< int >::type H(HSEXP);
+    Rcpp::traits::input_parameter< double >::type min_area(min_areaSEXP);
+    Rcpp::traits::input_parameter< bool >::type is_pose_task(is_pose_taskSEXP);
+    Rcpp::traits::input_parameter< bool >::type task_known(task_knownSEXP);
+    rcpp_result_gen = Rcpp::wrap(yolo_cutmix_labels_cpp(lines1, lines2, nx1, ny1, nx2, ny2, W, H, min_area, is_pose_task, task_known));
+    return rcpp_result_gen;
+END_RCPP
+}
 // parse_yolo_labels_cpp
 Rcpp::List parse_yolo_labels_cpp(Rcpp::CharacterVector lbl_files, Rcpp::CharacterVector img_files, Rcpp::CharacterVector stems, Rcpp::CharacterVector splits, Rcpp::CharacterVector ptypes, Rcpp::CharacterVector classes, Rcpp::CharacterVector split_keys, int max_anomalies, int num_threads);
 RcppExport SEXP _pliman_parse_yolo_labels_cpp(SEXP lbl_filesSEXP, SEXP img_filesSEXP, SEXP stemsSEXP, SEXP splitsSEXP, SEXP ptypesSEXP, SEXP classesSEXP, SEXP split_keysSEXP, SEXP max_anomaliesSEXP, SEXP num_threadsSEXP) {
@@ -3739,6 +3873,14 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_filter_nested_boxes_cpp", (DL_FUNC) &_pliman_filter_nested_boxes_cpp, 7},
     {"_pliman_watershed_cpp", (DL_FUNC) &_pliman_watershed_cpp, 3},
     {"_pliman_help_dist_transform", (DL_FUNC) &_pliman_help_dist_transform, 1},
+    {"_pliman_bgr_swap_cpp", (DL_FUNC) &_pliman_bgr_swap_cpp, 1},
+    {"_pliman_mixup_images_cpp", (DL_FUNC) &_pliman_mixup_images_cpp, 3},
+    {"_pliman_cutmix_paste_cpp", (DL_FUNC) &_pliman_cutmix_paste_cpp, 6},
+    {"_pliman_apply_cutout_cpp", (DL_FUNC) &_pliman_apply_cutout_cpp, 5},
+    {"_pliman_yolo_flip_labels_cpp", (DL_FUNC) &_pliman_yolo_flip_labels_cpp, 6},
+    {"_pliman_yolo_transform_labels_cpp", (DL_FUNC) &_pliman_yolo_transform_labels_cpp, 10},
+    {"_pliman_yolo_scale_labels_cpp", (DL_FUNC) &_pliman_yolo_scale_labels_cpp, 12},
+    {"_pliman_yolo_cutmix_labels_cpp", (DL_FUNC) &_pliman_yolo_cutmix_labels_cpp, 11},
     {"_pliman_parse_yolo_labels_cpp", (DL_FUNC) &_pliman_parse_yolo_labels_cpp, 9},
     {"_pliman_parallel_copy_files_cpp", (DL_FUNC) &_pliman_parallel_copy_files_cpp, 4},
     {"_pliman_parallel_remap_labels_cpp", (DL_FUNC) &_pliman_parallel_remap_labels_cpp, 4},
