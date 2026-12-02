@@ -4674,7 +4674,7 @@ yolo_dataset_add_background <- function(dir = "yolo_dataset",
     utils::unzip(zip_path, files = selected_entries, exdir = tmp_dir)
     tr_added <- character()
     val_added <- character()
-    uids_zip <- tolower(gsub("-", "", uuid(length(selected_entries))))
+    uids_zip <- substr(tolower(gsub("-", "", uuid(length(selected_entries), usetime = FALSE))), 1L, 10L)
     for (k in seq_along(selected_entries)) {
       is_tr <- (k <= n_tr)
       dest_img_dir <- if (is_tr) train_img_dir else val_img_dir
@@ -4816,7 +4816,7 @@ yolo_dataset_add_background <- function(dir = "yolo_dataset",
           format = "{cli::pb_spin} [{cli::pb_current}/{cli::pb_total}] {cli::pb_bar} {cli::pb_percent} | ETA: {cli::pb_eta}"
         )
       }
-      uids_nd <- tolower(gsub("-", "", uuid(length(selected))))
+      uids_nd <- substr(tolower(gsub("-", "", uuid(length(selected), usetime = FALSE))), 1L, 10L)
       for (k in seq_along(selected)) {
         rec <- selected[[k]]
         is_tr <- (k <= n_train)
@@ -4863,7 +4863,7 @@ yolo_dataset_add_background <- function(dir = "yolo_dataset",
         format = "{cli::pb_spin} [{cli::pb_current}/{cli::pb_total}] {cli::pb_bar} {cli::pb_percent} | ETA: {cli::pb_eta}"
       )
     }
-    uids_local <- tolower(gsub("-", "", uuid(length(selected_files))))
+    uids_local <- substr(tolower(gsub("-", "", uuid(length(selected_files), usetime = FALSE))), 1L, 10L)
     for (k in seq_along(selected_files)) {
       is_tr <- (k <= n_train)
       dest_img_dir <- if (is_tr) train_img_dir else val_img_dir
@@ -5837,7 +5837,7 @@ yolo_background_synth <- function(dir = NULL,
     (is.character(colors) && (all(grepl("^#", colors)) || tryCatch(!is.null(grDevices::col2rgb(colors)), error = function(e) FALSE)))
   )
 
-  uids <- tolower(gsub("-", "", uuid(n)))
+  uids <- substr(tolower(gsub("-", "", uuid(n, usetime = FALSE))), 1L, 10L)
   images_list <- vector("list", n)
   for (i in seq_len(n)) {
     p_curr <- sample(candidate_patterns, 1)

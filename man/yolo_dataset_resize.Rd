@@ -15,7 +15,7 @@ yolo_dataset_resize(
   rel_size = NULL,
   mode = c("letterbox", "stretch", "crop"),
   bg_col = "black",
-  pad_mode = c("edge", "color", "mean_edge"),
+  pad_mode = c("reflect", "edge", "color", "mean_edge"),
   filter = c("lanczos", "bilinear", "nearest"),
   quality = 95,
   skip_existing = TRUE,
@@ -38,7 +38,7 @@ yolo_resize(
   rel_size = NULL,
   mode = c("letterbox", "stretch", "crop"),
   bg_col = "black",
-  pad_mode = c("edge", "color", "mean_edge"),
+  pad_mode = c("reflect", "edge", "color", "mean_edge"),
   filter = c("lanczos", "bilinear", "nearest"),
   quality = 95,
   skip_existing = TRUE,
@@ -61,7 +61,7 @@ yolo_dataset_rescale(
   rel_size = NULL,
   mode = c("letterbox", "stretch", "crop"),
   bg_col = "black",
-  pad_mode = c("edge", "color", "mean_edge"),
+  pad_mode = c("reflect", "edge", "color", "mean_edge"),
   filter = c("lanczos", "bilinear", "nearest"),
   quality = 95,
   skip_existing = TRUE,
@@ -94,11 +94,12 @@ to produce square images \code{c(size, size)}, or a length-2 integer vector
 
 \item{mode}{Character string specifying the resize strategy: \code{"letterbox"} (default, scale preserving aspect ratio and pad canvas), \code{"stretch"} (distort width and height to target dimensions), or \code{"crop"} (scale preserving aspect ratio and center-crop).}
 
-\item{bg_col}{Color for canvas padding in \code{"letterbox"} mode when \code{pad_mode = "color"}. Default is \code{"black"}. Can also accept \code{"edge"} or \code{"mean_edge"} as a shortcut to \code{pad_mode}.}
+\item{bg_col}{Color for canvas padding in \code{"letterbox"} mode when \code{pad_mode = "color"}. Default is \code{"black"}. Can also accept \code{"reflect"}, \code{"edge"}, or \code{"mean_edge"} as a shortcut to \code{pad_mode}.}
 
 \item{pad_mode}{Character string specifying how padding areas are filled in \code{"letterbox"} mode:
 \itemize{
-\item \code{"edge"} (default): Replicates boundary pixels outward (clamping / border replicate), seamlessly expanding the natural background of the scene (e.g. soil, table, lab paper).
+\item \code{"reflect"} (default): Seamlessly mirrors the image border texture outward (\code{BORDER_REFLECT_101}), continuing the natural background pattern without stretched 1-pixel stripe artifacts.
+\item \code{"edge"}: Replicates boundary pixels outward (clamping / border replicate).
 \item \code{"color"}: Fills padding bars with the solid color specified by \code{bg_col} (default: \code{"black"}).
 \item \code{"mean_edge"}: Fills padding bars with the average color along each adjacent image border.
 }}

@@ -1192,6 +1192,22 @@ yolo_cutmix_labels_cpp <- function(lines1, lines2, nx1, ny1, nx2, ny2, W, H, min
     .Call(`_pliman_yolo_cutmix_labels_cpp`, lines1, lines2, nx1, ny1, nx2, ny2, W, H, min_area, is_pose_task, task_known)
 }
 
+yolo_build_aug_svg_json_cpp <- function(stems, lbl_paths, max_verts = 20L) {
+    .Call(`_pliman_yolo_build_aug_svg_json_cpp`, stems, lbl_paths, max_verts)
+}
+
+mixup_images_raw_cpp <- function(img1_sexp, img2_sexp, lam = 0.5) {
+    .Call(`_pliman_mixup_images_raw_cpp`, img1_sexp, img2_sexp, lam)
+}
+
+image_mosaic_cpp <- function(imgs, W_mos, H_mos, max_ch, cx1, cy1, cx2, cy2, can_x1, can_y1, can_x2, can_y2, sub_x1, sub_y1, sub_x2, sub_y2, blend_mode = 0L) {
+    .Call(`_pliman_image_mosaic_cpp`, imgs, W_mos, H_mos, max_ch, cx1, cy1, cx2, cy2, can_x1, can_y1, can_x2, can_y2, sub_x1, sub_y1, sub_x2, sub_y2, blend_mode)
+}
+
+yolo_mosaic_labels_cpp <- function(k_lines_list, W_k, H_k, cx1, cy1, cx2, cy2, tx1, ty1, tx2, ty2, sub_x1, sub_y1, sub_x2, sub_y2, W_mos, H_mos, min_area_ratio = 0.10, is_pose_task = FALSE, task_known = FALSE) {
+    .Call(`_pliman_yolo_mosaic_labels_cpp`, k_lines_list, W_k, H_k, cx1, cy1, cx2, cy2, tx1, ty1, tx2, ty2, sub_x1, sub_y1, sub_x2, sub_y2, W_mos, H_mos, min_area_ratio, is_pose_task, task_known)
+}
+
 parse_yolo_labels_cpp <- function(lbl_files, img_files, stems, splits, ptypes, classes, split_keys, max_anomalies = 500L, num_threads = 0L) {
     .Call(`_pliman_parse_yolo_labels_cpp`, lbl_files, img_files, stems, splits, ptypes, classes, split_keys, max_anomalies, num_threads)
 }

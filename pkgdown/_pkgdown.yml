@@ -513,6 +513,7 @@ reference:
       - yolo_dataset_tiling
       - yolo_dataset_tiling_undo
       - yolo_dataset_to_segment
+      - yolo_dataset_seg_to_det
       - yolo_dataset_undo
       - yolo_dataset_unzip
       - yolo_dataset_zip

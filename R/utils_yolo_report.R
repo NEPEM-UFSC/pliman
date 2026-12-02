@@ -1848,6 +1848,145 @@ preds <- yolo_predict(
       font-size: 0.75rem;
       letter-spacing: 0.05em;
     }
+    .report-table th.sortable {
+      cursor: pointer;
+      user-select: none;
+      position: relative;
+      padding-right: 1.5rem;
+      transition: color 0.15s ease;
+    }
+    .report-table th.sortable:hover { color: var(--text-main); }
+    .report-table th.sortable::after {
+      content: "\\2195";
+      position: absolute;
+      right: 0.45rem;
+      opacity: 0.35;
+      font-size: 0.7rem;
+    }
+    .report-table th.sortable.sort-asc::after {
+      content: "\\25B2";
+      opacity: 0.9;
+      color: var(--accent, #6366f1);
+    }
+    .report-table th.sortable.sort-desc::after {
+      content: "\\25BC";
+      opacity: 0.9;
+      color: var(--accent, #6366f1);
+    }
+    .aug-details summary.aug-summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .aug-details summary.aug-summary::-webkit-details-marker { display: none; }
+    .aug-details summary.aug-summary::before {
+      content: "\\25B6";
+      font-size: 0.68rem;
+      color: var(--text-muted);
+      transition: transform 0.15s ease;
+    }
+    .aug-details[open] summary.aug-summary::before { transform: rotate(90deg); }
+    .aug-expand-hint {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      opacity: 0.75;
+    }
+    .aug-files-list {
+      margin-top: 0.6rem;
+      max-height: 240px;
+      overflow-y: auto;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      background: var(--bg-surface-elevated);
+      padding: 0.35rem 0.5rem;
+    }
+    .aug-file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.32rem 0.4rem;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 0.78rem;
+    }
+    .aug-file-row:last-child { border-bottom: none; }
+    .aug-file-name {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--text-main);
+      word-break: break-all;
+    }
+    .aug-filter-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      margin-bottom: 0.9rem;
+      padding: 0.75rem 0.9rem;
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      background: var(--bg-surface-elevated);
+    }
+    .aug-filter-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+    }
+    .aug-filter-ctrl {
+      appearance: none;
+      background: transparent;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.22rem 0.6rem;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .aug-filter-ctrl:hover {
+      border-color: #8b5cf6;
+      color: var(--text-main);
+    }
+    .aug-filter-status {
+      margin-left: auto;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .aug-filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+    }
+    .aug-filter-pill {
+      appearance: none;
+      background: transparent;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+      font-size: 0.75rem;
+      font-weight: 500;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      padding: 0.24rem 0.65rem;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .aug-filter-pill:hover {
+      border-color: #8b5cf6;
+      color: var(--text-main);
+    }
+    .aug-filter-pill.active {
+      background: rgba(139, 92, 246, 0.18);
+      border-color: #8b5cf6;
+      color: #c4b5fd;
+      font-weight: 600;
+    }
+    [data-theme="light"] .aug-filter-pill.active {
+      background: rgba(139, 92, 246, 0.14);
+      color: #6d28d9;
+    }
     .report-table td {
       padding: 0.75rem 1rem;
       border-bottom: 1px solid var(--border-subtle);
@@ -3533,7 +3672,194 @@ preds <- yolo_predict(
       if (countEl) countEl.textContent = "(" + rows.length + " instances)";
     }
 
-    document.addEventListener("DOMContentLoaded", initReport);
+    function initSortableTables() {
+      var tables = document.querySelectorAll("table.report-table");
+      tables.forEach(function(tbl) {
+        var thead = tbl.querySelector("thead");
+        var tbody = tbl.querySelector("tbody");
+        if (!thead || !tbody) return;
+        var ths = thead.querySelectorAll("th");
+        ths.forEach(function(th, colIdx) {
+          var txt = (th.textContent || "").trim().toLowerCase();
+          if (txt === "preview" || txt === "action") return;
+          th.classList.add("sortable");
+          th.title = "Click to sort";
+          th.addEventListener("click", function() {
+            var isAsc = !th.classList.contains("sort-asc");
+            ths.forEach(function(h) { h.classList.remove("sort-asc", "sort-desc"); });
+            th.classList.add(isAsc ? "sort-asc" : "sort-desc");
+
+            var allRows = Array.prototype.slice.call(tbody.querySelectorAll("tr"));
+            var totalRows = allRows.filter(function(r) { return r.classList.contains("row-total"); });
+            var dataRows = allRows.filter(function(r) { return !r.classList.contains("row-total"); });
+
+            var parseVal = function(tr) {
+              var cell = tr.children[colIdx];
+              if (!cell) return { num: NaN, str: "" };
+              var raw = (cell.getAttribute("data-sort") || cell.textContent || "").trim();
+              var cleaned = raw.replace(/,/g, "").replace(/%/g, "").trim();
+              var num = /^[-+]?\\d+(\\.\\d+)?$/.test(cleaned) ? parseFloat(cleaned) : NaN;
+              return { num: num, str: raw.toLowerCase() };
+            };
+
+            dataRows.sort(function(a, b) {
+              var va = parseVal(a);
+              var vb = parseVal(b);
+              var cmp = 0;
+              if (!isNaN(va.num) && !isNaN(vb.num)) {
+                cmp = va.num - vb.num;
+              } else {
+                cmp = va.str.localeCompare(vb.str, undefined, { numeric: true });
+              }
+              return isAsc ? cmp : -cmp;
+            });
+
+            dataRows.concat(totalRows).forEach(function(r) { tbody.appendChild(r); });
+          });
+        });
+      });
+    }
+
+    function escapeHtmlAttr(s) {
+      return String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/\x27/g, "&#39;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function renderAugFilesList(detailsEl) {
+      if (!detailsEl || !detailsEl.open) return;
+      var box = detailsEl.querySelector(".aug-files-list");
+      if (!box || box.getAttribute("data-loaded") === "1") return;
+      var combo = detailsEl.getAttribute("data-combo") || "";
+      var map = window.__YOLO_AUG_FILES__ || {};
+      var items = map[combo] || [];
+      if (!Array.isArray(items) && items && items.stem) items = [items];
+      if (!items || items.length === 0) {
+        box.innerHTML = \x27<div style="padding:0.4rem; color:var(--text-muted); font-size:0.78rem;">No file paths recorded.</div>\x27;
+        box.setAttribute("data-loaded", "1");
+        return;
+      }
+      var html = items.map(function(it) {
+        var st = escapeHtmlAttr(it.stem || "");
+        var fn = escapeHtmlAttr(it.file || it.stem || "");
+        var fp = escapeHtmlAttr(it.path || "");
+        var cb = escapeHtmlAttr(combo);
+        return \x27<div class="aug-file-row"><span class="aug-file-name">\x27 + fn + \x27</span>\x27 +
+          \x27<button type="button" class="btn-action" style="font-size:0.72rem; padding:0.2rem 0.55rem; white-space:nowrap;" onclick="openAugImagePopup(\\\x27\x27 + st + \x27\\\x27, \\\x27\x27 + fp + \x27\\\x27, \\\x27\x27 + cb + \x27\\\x27)">Visualizar</button></div>\x27;
+      }).join("");
+      box.innerHTML = html;
+      box.setAttribute("data-loaded", "1");
+    }
+
+    function toggleAugFilterPill(btn) {
+      if (!btn) return;
+      btn.classList.toggle("active");
+      filterAugBreakdownTable();
+    }
+
+    function setAllAugFilters(state) {
+      var bar = document.getElementById("augFilterBar");
+      if (!bar) return;
+      var pills = bar.querySelectorAll(".aug-filter-pill");
+      pills.forEach(function(p) {
+        if (state) p.classList.add("active");
+        else p.classList.remove("active");
+      });
+      filterAugBreakdownTable();
+    }
+
+    function filterAugBreakdownTable() {
+      var bar = document.getElementById("augFilterBar");
+      var tbl = document.getElementById("augBreakdownTable");
+      if (!bar || !tbl) return;
+      var activeSet = new Set();
+      bar.querySelectorAll(".aug-filter-pill.active").forEach(function(p) {
+        var op = (p.getAttribute("data-op") || "").trim();
+        if (op) activeSet.add(op);
+      });
+      var rows = tbl.querySelectorAll("tbody tr.aug-breakdown-row");
+      var visRows = 0;
+      var visImgs = 0;
+      rows.forEach(function(tr) {
+        var opsStr = tr.getAttribute("data-aug-ops") || "";
+        var ops = opsStr.split(",").map(function(s) { return s.trim(); }).filter(Boolean);
+        var show = activeSet.size > 0 && ops.some(function(op) { return activeSet.has(op); });
+        tr.style.display = show ? "" : "none";
+        if (show) {
+          visRows++;
+          var cnt = parseInt(tr.getAttribute("data-aug-count") || "0", 10);
+          if (!isNaN(cnt)) visImgs += cnt;
+        }
+      });
+      var st = document.getElementById("augFilterStatus");
+      if (st) {
+        st.textContent = visRows + " / " + rows.length + " rows \\u00b7 " + visImgs.toLocaleString() + " images";
+      }
+    }
+
+    function openAugImagePopup(stem, filePath, combo) {
+      var card = document.querySelector(\x27.gallery-card[data-stem="\x27 + stem + \x27"]\x27);
+      if (card) {
+        var idx = parseInt(card.getAttribute("data-card-idx"), 10);
+        openLightbox(idx);
+        return;
+      }
+      var modal = document.getElementById("augPreviewModal");
+      var imgEl = document.getElementById("augPreviewImg");
+      var svgEl = document.getElementById("augPreviewSvg");
+      var titleEl = document.getElementById("augPreviewTitle");
+      var metaEl = document.getElementById("augPreviewMeta");
+      var errEl = document.getElementById("augPreviewErr");
+      var chkEl = document.getElementById("augPreviewChk");
+      if (!modal || !imgEl) return;
+      var uri = filePath.startsWith("file://") ? filePath : ("file:///" + filePath.replace(/^\\/+/, "").replace(/\\\\/g, "/"));
+      if (errEl) errEl.style.display = "none";
+      imgEl.style.display = "block";
+      imgEl.onerror = function() {
+        imgEl.style.display = "none";
+        if (svgEl) svgEl.style.display = "none";
+        if (errEl) {
+          errEl.style.display = "block";
+          errEl.textContent = "Could not load local image in browser: " + filePath;
+        }
+      };
+      imgEl.src = encodeURI(uri);
+      if (svgEl) {
+        var pal = ["#6366f1", "#10b981", "#f59e0b", "#ef4444", "#06b6d4", "#ec4899", "#8b5cf6", "#84cc16"];
+        var objs = (window.__YOLO_AUG_LABELS__ || {})[stem] || [];
+        var svgHtml = objs.map(function(o) {
+          var col = pal[(o[0] || 0) % pal.length];
+          if (o.length === 5) {
+            var x = o[1] - o[3] / 2, y = o[2] - o[4] / 2;
+            return \x27<rect x="\x27 + x.toFixed(1) + \x27" y="\x27 + y.toFixed(1) + \x27" width="\x27 + o[3].toFixed(1) + \x27" height="\x27 + o[4].toFixed(1) + \x27" fill="\x27 + col + \x27" fill-opacity="0.38" stroke="\x27 + col + \x27" stroke-width="2" vector-effect="non-scaling-stroke" />\x27;
+          } else if (o.length >= 7) {
+            var pts = [];
+            for (var k = 1; k + 1 < o.length; k += 2) pts.push(o[k] + "," + o[k + 1]);
+            return \x27<polygon points="\x27 + pts.join(" ") + \x27" fill="\x27 + col + \x27" fill-opacity="0.42" stroke="\x27 + col + \x27" stroke-width="2" vector-effect="non-scaling-stroke" />\x27;
+          }
+          return "";
+        }).join("");
+        svgEl.innerHTML = svgHtml;
+        svgEl.style.display = (!chkEl || chkEl.checked) ? "block" : "none";
+      }
+      if (titleEl) titleEl.textContent = stem;
+      if (metaEl) metaEl.textContent = (combo ? combo + " | " : "") + filePath;
+      modal.classList.add("open");
+    }
+
+    function closeAugPreviewModal() {
+      var modal = document.getElementById("augPreviewModal");
+      if (modal) modal.classList.remove("open");
+    }
+
+    document.addEventListener("DOMContentLoaded", function() {
+      initReport();
+      initSortableTables();
+      filterAugBreakdownTable();
+    });
   '
 }
 
@@ -3784,6 +4110,66 @@ preds <- yolo_predict(
     )
   }
 
+  # Augmentation Breakdown Table HTML
+  aug_breakdown_html <- ""
+  if (!is.null(desc$augmentation_summary) && nrow(desc$augmentation_summary) > 0L) {
+    a_df <- desc$augmentation_summary
+    aug_tokens_raw <- trimws(unlist(strsplit(as.character(a_df$Augmentation), "\\s*\\+\\s*")))
+    aug_tokens_raw <- aug_tokens_raw[nzchar(aug_tokens_raw)]
+    aug_tokens <- sort(unique(aug_tokens_raw))
+
+    aug_pills_html <- paste(vapply(aug_tokens, function(tok) {
+      tok_low <- tolower(tok)
+      tok_esc <- gsub('"', "&quot;", gsub("&", "&amp;", tok, fixed = TRUE), fixed = TRUE)
+      tok_low_esc <- gsub('"', "&quot;", gsub("&", "&amp;", tok_low, fixed = TRUE), fixed = TRUE)
+      sprintf(
+        '<button type="button" class="aug-filter-pill active" data-op="%s" onclick="toggleAugFilterPill(this)">%s</button>',
+        tok_low_esc, tok_esc
+      )
+    }, character(1L)), collapse = "")
+
+    aug_filter_bar_html <- paste0(
+      '  <div class="aug-filter-bar" id="augFilterBar">\n',
+      '    <div class="aug-filter-actions">\n',
+      '      <span style="font-size:0.74rem; font-weight:600; color:var(--text-muted); margin-right:0.2rem;">Filter:</span>\n',
+      '      <button type="button" class="aug-filter-ctrl" onclick="setAllAugFilters(true)">Selecionar tudo</button>\n',
+      '      <button type="button" class="aug-filter-ctrl" onclick="setAllAugFilters(false)">Desmarcar tudo</button>\n',
+      '      <span class="aug-filter-status" id="augFilterStatus"></span>\n',
+      '    </div>\n',
+      '    <div class="aug-filter-pills">', aug_pills_html, '</div>\n',
+      '  </div>\n'
+    )
+
+    a_rows <- character(0)
+    for (i in seq_len(nrow(a_df))) {
+      r <- a_df[i, ]
+      combo_esc <- gsub('"', "&quot;", gsub("&", "&amp;", r$Augmentation, fixed = TRUE), fixed = TRUE)
+      row_ops <- tolower(trimws(strsplit(as.character(r$Augmentation), "\\s*\\+\\s*")[[1L]]))
+      row_ops <- paste(row_ops[nzchar(row_ops)], collapse = ",")
+      row_ops_esc <- gsub('"', "&quot;", gsub("&", "&amp;", row_ops, fixed = TRUE), fixed = TRUE)
+      a_rows <- c(a_rows, sprintf(
+        '<tr class="aug-breakdown-row" data-aug-ops="%s" data-aug-count="%d"><td data-sort="%s"><details class="aug-details" data-combo="%s" ontoggle="renderAugFilesList(this)"><summary class="aug-summary"><code>%s</code> <span class="aug-expand-hint">(%s)</span></summary><div class="aug-files-list"></div></details></td><td data-sort="%s"><strong>%s</strong></td><td data-sort="%.4f"><div class="table-bar-cell"><div class="mini-bar-bg"><div class="mini-bar-fill" style="width: %.1f%%; background-color: #8b5cf6"></div></div><span>%.1f%%</span></div></td><td data-sort="%.4f">%.1f%%</td></tr>',
+        row_ops_esc, as.integer(r$Images),
+        combo_esc, combo_esc, r$Augmentation, format(r$Images, big.mark = ","),
+        r$Images, format(r$Images, big.mark = ","),
+        r$Pct_Augmented, r$Pct_Augmented, r$Pct_Augmented,
+        r$Pct_Dataset, r$Pct_Dataset
+      ))
+    }
+    aug_breakdown_html <- paste0(
+      '<div class="content-card" style="margin-top: 1.5rem;">\n',
+      '  <h3 class="card-subtitle">Augmentation Breakdown (', format(desc$total_augmented, big.mark = ","), ' Augmented Images — click a row to expand files)</h3>\n',
+      aug_filter_bar_html,
+      '  <div class="table-responsive">\n',
+      '    <table class="report-table" id="augBreakdownTable">\n',
+      '      <thead><tr><th>Augmentation Type / Combination</th><th>Images</th><th>% of Augmented</th><th>% of Dataset</th></tr></thead>\n',
+      '      <tbody>', paste(a_rows, collapse = "\n"), '</tbody>\n',
+      '    </table>\n',
+      '  </div>\n',
+      '</div>\n'
+    )
+  }
+
   # Spatial & Dimension Heatmaps
   spatial_charts_html <- .yolo_build_spatial_charts_html(desc)
 
@@ -4026,6 +4412,24 @@ preds <- yolo_predict(
   }
 
   anomalies_json_str <- jsonlite::toJSON(anom_records_for_ui, auto_unbox = TRUE)
+  aug_files_map <- if (!is.null(desc$augmentation_summary)) attr(desc$augmentation_summary, "files_map") else NULL
+  aug_files_json_str <- if (!is.null(aug_files_map) && length(aug_files_map) > 0L) {
+    jsonlite::toJSON(lapply(aug_files_map, function(df) df[, c("stem", "file", "path"), drop = FALSE]), auto_unbox = TRUE)
+  } else {
+    "{}"
+  }
+  aug_labels_json_str <- "{}"
+  if (!is.null(aug_files_map) && length(aug_files_map) > 0L) {
+    all_aug_df <- do.call(rbind, unname(aug_files_map))
+    if (!is.null(all_aug_df) && nrow(all_aug_df) > 0L && "lbl" %in% names(all_aug_df)) {
+      max_lbl_embed <- min(nrow(all_aug_df), 3000L)
+      aug_labels_json_str <- yolo_build_aug_svg_json_cpp(
+        stems = all_aug_df$stem[seq_len(max_lbl_embed)],
+        lbl_paths = all_aug_df$lbl[seq_len(max_lbl_embed)],
+        max_verts = 20L
+      )
+    }
+  }
 
   generation_timestamp <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
   pliman_ver <- tryCatch(as.character(utils::packageVersion("pliman")), error = function(e) "devel")
@@ -4119,6 +4523,7 @@ preds <- yolo_predict(
     '      </div>\n',
     '      ', provenance_bar_html, '\n',
     '      ', prov_table_html, '\n',
+    '      ', aug_breakdown_html, '\n',
     '    </section>\n\n',
     '    <section class="section-block" id="splits">\n',
     '      <div class="section-header">\n',
@@ -4325,9 +4730,34 @@ preds <- yolo_predict(
     '      </div>\n',
     '    </div>\n',
     '  </div>\n\n',
-    '  <script>\n',
+    '  <!-- Augmentation Image Quick Preview Modal -->\n',
+  '  <div class="lightbox-modal" id="augPreviewModal" onclick="if (event.target.id === \'augPreviewModal\') closeAugPreviewModal()">\n',
+  '    <div class="anomaly-modal-content" style="max-width: 920px; max-height: 90vh; padding: 1.25rem;">\n',
+  '      <button class="lightbox-close" onclick="closeAugPreviewModal()">&times;</button>\n',
+  '      <div style="margin-bottom: 0.75rem; padding-right: 2rem; display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap;">\n',
+  '        <div>\n',
+  '          <h3 id="augPreviewTitle" style="margin: 0 0 0.25rem 0; font-size: 1rem; color: var(--text-main);"></h3>\n',
+  '          <div id="augPreviewMeta" style="font-size: 0.78rem; color: var(--text-muted); word-break: break-all;"></div>\n',
+  '        </div>\n',
+  '        <label class="lb-control-pill active" style="cursor:pointer;">\n',
+  '          <input type="checkbox" id="augPreviewChk" checked onchange="var s=document.getElementById(\'augPreviewSvg\'); if(s) s.style.display=this.checked?\'block\':\'none\';" />\n',
+  '          <span class="lb-pill-text">Box / Mask</span>\n',
+  '        </label>\n',
+  '      </div>\n',
+  '      <div style="display:flex; align-items:center; justify-content:center; overflow:auto; max-height:74vh; background:rgba(0,0,0,0.25); border-radius:10px; padding:0.5rem;">\n',
+  '        <div style="position:relative; display:inline-block; line-height:0;">\n',
+  '          <img id="augPreviewImg" src="" alt="Augmented image preview" style="max-width:100%; max-height:70vh; border-radius:6px; object-fit:contain; display:block;" />\n',
+  '          <svg id="augPreviewSvg" class="yolo-svg-overlay" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>\n',
+  '        </div>\n',
+  '        <div id="augPreviewErr" style="display:none; color:#f87171; padding:1.5rem; font-size:0.85rem;"></div>\n',
+  '      </div>\n',
+  '    </div>\n',
+  '  </div>\n\n',
+  '  <script>\n',
     '    window.__YOLO_AUDIT_DATA__ = ', audit_json_str, ';\n',
     '    window.__YOLO_ANOMALIES__ = ', anomalies_json_str, ';\n',
+    '    window.__YOLO_AUG_FILES__ = ', aug_files_json_str, ';\n',
+    '    window.__YOLO_AUG_LABELS__ = ', aug_labels_json_str, ';\n',
     '    ', .yolo_report_js(), '\n',
     '  </script>\n',
     '</body>\n',

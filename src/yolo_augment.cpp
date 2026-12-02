@@ -898,3 +898,583 @@ List yolo_cutmix_labels_cpp(CharacterVector lines1,
     Named("partial_base_polys") = partial_r
   );
 }
+
+namespace {
+
+inline void fast_skip_ws(const char*& p, const char* end) {
+  while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) ++p;
+}
+
+inline bool fast_parse_int(const char*& p, const char* end, int& out) {
+  fast_skip_ws(p, end);
+  if (p >= end) return false;
+  bool neg = false;
+  if (*p == '-') { neg = true; ++p; }
+  else if (*p == '+') { ++p; }
+  if (p >= end || *p < '0' || *p > '9') return false;
+  long long v = 0;
+  while (p < end && *p >= '0' && *p <= '9') {
+    v = v * 10 + (*p - '0');
+    ++p;
+  }
+  out = static_cast<int>(neg ? -v : v);
+  return true;
+}
+
+inline bool fast_parse_double(const char*& p, const char* end, double& out) {
+  fast_skip_ws(p, end);
+  if (p >= end) return false;
+  bool neg = false;
+  if (*p == '-') { neg = true; ++p; }
+  else if (*p == '+') { ++p; }
+  if (p >= end) return false;
+
+  double val = 0.0;
+  bool has_digits = false;
+  while (p < end && *p >= '0' && *p <= '9') {
+    val = val * 10.0 + (*p - '0');
+    has_digits = true;
+    ++p;
+  }
+  if (p < end && *p == '.') {
+    ++p;
+    double scale = 0.1;
+    while (p < end && *p >= '0' && *p <= '9') {
+      val += (*p - '0') * scale;
+      scale *= 0.1;
+      has_digits = true;
+      ++p;
+    }
+  }
+  if (!has_digits) return false;
+
+  if (p < end && (*p == 'e' || *p == 'E')) {
+    ++p;
+    bool exp_neg = false;
+    if (p < end && *p == '-') { exp_neg = true; ++p; }
+    else if (p < end && *p == '+') { ++p; }
+    int exp_v = 0;
+    while (p < end && *p >= '0' && *p <= '9') {
+      exp_v = exp_v * 10 + (*p - '0');
+      ++p;
+    }
+    if (exp_v != 0) {
+      double factor = 1.0;
+      double base = 10.0;
+      int e = exp_v;
+      while (e > 0) {
+        if (e & 1) factor *= base;
+        base *= base;
+        e >>= 1;
+      }
+      val = exp_neg ? (val / factor) : (val * factor);
+    }
+  }
+  out = neg ? -val : val;
+  return true;
+}
+
+inline void fast_append_int(std::string& s, int v) {
+  if (v == 0) { s += '0'; return; }
+  if (v < 0) { s += '-'; v = -v; }
+  char buf[16];
+  int k = 0;
+  while (v > 0) {
+    buf[k++] = static_cast<char>('0' + (v % 10));
+    v /= 10;
+  }
+  while (k > 0) s += buf[--k];
+}
+
+inline void fast_append_tenths(std::string& s, double coord) {
+  s += ',';
+  long long t = static_cast<long long>(std::llround(coord * 1000.0));
+  if (t < 0) { s += '-'; t = -t; }
+  long long int_part = t / 10;
+  int frac_part = static_cast<int>(t % 10);
+  if (int_part == 0) {
+    s += '0';
+  } else {
+    char buf[20];
+    int k = 0;
+    while (int_part > 0) {
+      buf[k++] = static_cast<char>('0' + (int_part % 10));
+      int_part /= 10;
+    }
+    while (k > 0) s += buf[--k];
+  }
+  s += '.';
+  s += static_cast<char>('0' + frac_part);
+}
+
+} // namespace
+
+// [[Rcpp::export]]
+std::string yolo_build_aug_svg_json_cpp(CharacterVector stems,
+                                        CharacterVector lbl_paths,
+                                        int max_verts = 20) {
+  const int n = std::min(stems.size(), lbl_paths.size());
+  if (n <= 0) return "{}";
+  if (max_verts < 3) max_verts = 3;
+
+  std::vector<std::string> st_vec(n), lp_vec(n);
+  for (int i = 0; i < n; ++i) {
+    st_vec[i] = (stems[i] == NA_STRING) ? "" : CHAR(stems[i]);
+    lp_vec[i] = (lbl_paths[i] == NA_STRING) ? "" : CHAR(lbl_paths[i]);
+  }
+
+  std::vector<std::string> entries(n);
+
+#ifdef _OPENMP
+  #pragma omp parallel for schedule(dynamic, 16)
+#endif
+  for (int i = 0; i < n; ++i) {
+    const std::string& lp = lp_vec[i];
+    const std::string& st = st_vec[i];
+    if (lp.empty() || st.empty()) continue;
+
+    std::FILE* fp = std::fopen(lp.c_str(), "rb");
+    if (!fp) continue;
+    std::fseek(fp, 0, SEEK_END);
+    long sz = std::ftell(fp);
+    if (sz <= 0) { std::fclose(fp); continue; }
+    std::fseek(fp, 0, SEEK_SET);
+    std::string content(static_cast<size_t>(sz), '\0');
+    size_t nread = std::fread(&content[0], 1, static_cast<size_t>(sz), fp);
+    std::fclose(fp);
+    content.resize(nread);
+
+    std::string obj_json;
+    obj_json.reserve(512);
+    obj_json += '[';
+    bool first_obj = true;
+
+    std::vector<double> coords;
+    coords.reserve(128);
+    const char* cur = content.c_str();
+    const char* end = cur + content.size();
+
+    while (cur < end) {
+      const char* nl = static_cast<const char*>(std::memchr(cur, '\n', static_cast<size_t>(end - cur)));
+      const char* line_end = nl ? nl : end;
+      const char* p = cur;
+      cur = nl ? (nl + 1) : end;
+
+      int cid = 0;
+      if (!fast_parse_int(p, line_end, cid)) continue;
+      coords.clear();
+      double v = 0.0;
+      while (fast_parse_double(p, line_end, v)) {
+        coords.push_back(v);
+      }
+      const size_t nc = coords.size();
+      if (nc < 4) continue;
+
+      if (!first_obj) obj_json += ',';
+      first_obj = false;
+      obj_json += '[';
+      fast_append_int(obj_json, cid);
+
+      if (nc == 4) {
+        for (size_t k = 0; k < 4; ++k) {
+          fast_append_tenths(obj_json, coords[k]);
+        }
+      } else {
+        const size_t np = nc / 2;
+        if (np <= static_cast<size_t>(max_verts)) {
+          for (size_t k = 0; k < np * 2; ++k) {
+            fast_append_tenths(obj_json, coords[k]);
+          }
+        } else {
+          for (int m = 0; m < max_verts; ++m) {
+            size_t idx = static_cast<size_t>(std::llround(static_cast<double>(m) * (np - 1) / (max_verts - 1)));
+            if (idx >= np) idx = np - 1;
+            fast_append_tenths(obj_json, coords[idx * 2]);
+            fast_append_tenths(obj_json, coords[idx * 2 + 1]);
+          }
+        }
+      }
+      obj_json += ']';
+    }
+
+    if (first_obj) continue;
+    obj_json += ']';
+
+    std::string& entry = entries[i];
+    entry.reserve(st.size() + obj_json.size() + 8);
+    entry += '"';
+    for (char c : st) {
+      if (c == '"' || c == '\\') entry += '\\';
+      entry += c;
+    }
+    entry += "\":";
+    entry += obj_json;
+  }
+
+  size_t total_len = 2;
+  for (int i = 0; i < n; ++i) {
+    if (!entries[i].empty()) total_len += entries[i].size() + 1;
+  }
+  std::string out;
+  out.reserve(total_len);
+  out += '{';
+  bool first = true;
+  for (int i = 0; i < n; ++i) {
+    if (entries[i].empty()) continue;
+    if (!first) out += ',';
+    first = false;
+    out += entries[i];
+  }
+  out += '}';
+  return out;
+}
+
+// [[Rcpp::export]]
+RawVector mixup_images_raw_cpp(SEXP img1_sexp, SEXP img2_sexp, double lam = 0.5) {
+  int W1 = 0, H1 = 0, c1 = 1;
+  int W2 = 0, H2 = 0, c2 = 1;
+  parse_img_dims(img1_sexp, W1, H1, c1, "mixup_images_raw_cpp");
+  parse_img_dims(img2_sexp, W2, H2, c2, "mixup_images_raw_cpp");
+  if (W1 != W2 || H1 != H2) {
+    Rcpp::stop("mixup_images_raw_cpp: image dimensions must match.");
+  }
+
+  const ImgPtr p1 = extract_img_ptr(img1_sexp, "mixup_images_raw_cpp");
+  const ImgPtr p2 = extract_img_ptr(img2_sexp, "mixup_images_raw_cpp");
+  const double w1 = lam;
+  const double w2 = 1.0 - lam;
+  const std::ptrdiff_t plane = static_cast<std::ptrdiff_t>(W1) * H1;
+
+  RawVector out = Rcpp::no_init(plane * 3);
+  Rbyte* __restrict__ dst = out.begin();
+
+#ifdef _OPENMP
+  #pragma omp parallel for schedule(static)
+#endif
+  for (int ch = 0; ch < 3; ++ch) {
+    const int ch1 = (c1 == 1) ? 0 : std::min(ch, c1 - 1);
+    const int ch2 = (c2 == 1) ? 0 : std::min(ch, c2 - 1);
+    const std::ptrdiff_t off1 = static_cast<std::ptrdiff_t>(ch1) * plane;
+    const std::ptrdiff_t off2 = static_cast<std::ptrdiff_t>(ch2) * plane;
+    Rbyte* __restrict__ dp = dst + static_cast<std::ptrdiff_t>(ch) * plane;
+
+    for (std::ptrdiff_t i = 0; i < plane; ++i) {
+      double v = w1 * read_ptr_pixel(p1, off1 + i) + w2 * read_ptr_pixel(p2, off2 + i);
+      if (v <= 0.0) dp[i] = 0;
+      else if (v >= 1.0) dp[i] = 255;
+      else dp[i] = static_cast<Rbyte>(v * 255.0 + 0.5);
+    }
+  }
+
+  out.attr("dim") = IntegerVector::create(W1, H1, 3);
+  return out;
+}
+
+// [[Rcpp::export]]
+RawVector image_mosaic_cpp(List imgs,
+                           int W_mos,
+                           int H_mos,
+                           int max_ch,
+                           IntegerVector cx1,
+                           IntegerVector cy1,
+                           IntegerVector cx2,
+                           IntegerVector cy2,
+                           IntegerVector can_x1,
+                           IntegerVector can_y1,
+                           IntegerVector can_x2,
+                           IntegerVector can_y2,
+                           IntegerVector sub_x1,
+                           IntegerVector sub_y1,
+                           IntegerVector sub_x2,
+                           IntegerVector sub_y2,
+                           int blend_mode = 0) {
+  const std::ptrdiff_t plane_mos = static_cast<std::ptrdiff_t>(W_mos) * H_mos;
+  RawVector out(plane_mos * max_ch);
+  Rbyte* __restrict__ dst_raw = out.begin();
+
+  std::vector<double> canvas_dbl, weight_dbl;
+  if (blend_mode == 1) {
+    canvas_dbl.assign(static_cast<size_t>(plane_mos * max_ch), 0.0);
+    weight_dbl.assign(static_cast<size_t>(plane_mos), 0.0);
+  }
+
+  for (int k = 0; k < 4; ++k) {
+    SEXP im_k = imgs[k];
+    int W_k = 0, H_k = 0, ch_k = 1;
+    parse_img_dims(im_k, W_k, H_k, ch_k, "image_mosaic_cpp");
+    const ImgPtr ptr_k = extract_img_ptr(im_k, "image_mosaic_cpp");
+    const std::ptrdiff_t plane_k = static_cast<std::ptrdiff_t>(W_k) * H_k;
+
+    const int c0x = cx1[k] - 1;
+    const int c0y = cy1[k] - 1;
+    const int cw  = cx2[k] - cx1[k] + 1;
+    const int ch  = cy2[k] - cy1[k] + 1;
+
+    const int t0x = can_x1[k] - 1;
+    const int t0y = can_y1[k] - 1;
+    const int tw  = can_x2[k] - can_x1[k] + 1;
+    const int th  = can_y2[k] - can_y1[k] + 1;
+
+    const double sx = (tw > 1) ? static_cast<double>(cw - 1) / static_cast<double>(tw - 1) : 0.0;
+    const double sy = (th > 1) ? static_cast<double>(ch - 1) / static_cast<double>(th - 1) : 0.0;
+    const bool same_sz = (cw == tw && ch == th);
+
+    auto sample_k = [&](int ch_idx, int tx, int ty) -> double {
+      const int src_ch = (ch_k == 1) ? 0 : std::min(ch_idx, ch_k - 1);
+      const std::ptrdiff_t ch_off = static_cast<std::ptrdiff_t>(src_ch) * plane_k;
+      if (same_sz) {
+        int ix = std::max(0, std::min(W_k - 1, c0x + (tx - t0x)));
+        int iy = std::max(0, std::min(H_k - 1, c0y + (ty - t0y)));
+        return read_ptr_pixel(ptr_k, ch_off + static_cast<std::ptrdiff_t>(iy) * W_k + ix);
+      }
+      double fx = c0x + (tx - t0x) * sx;
+      double fy = c0y + (ty - t0y) * sy;
+      int x0 = static_cast<int>(std::floor(fx));
+      int y0 = static_cast<int>(std::floor(fy));
+      double dx = fx - x0;
+      double dy = fy - y0;
+      x0 = std::max(0, std::min(W_k - 1, x0));
+      y0 = std::max(0, std::min(H_k - 1, y0));
+      int x1 = std::min(W_k - 1, x0 + 1);
+      int y1 = std::min(H_k - 1, y0 + 1);
+      double v00 = read_ptr_pixel(ptr_k, ch_off + static_cast<std::ptrdiff_t>(y0) * W_k + x0);
+      double v10 = read_ptr_pixel(ptr_k, ch_off + static_cast<std::ptrdiff_t>(y0) * W_k + x1);
+      double v01 = read_ptr_pixel(ptr_k, ch_off + static_cast<std::ptrdiff_t>(y1) * W_k + x0);
+      double v11 = read_ptr_pixel(ptr_k, ch_off + static_cast<std::ptrdiff_t>(y1) * W_k + x1);
+      return (v00 * (1.0 - dx) + v10 * dx) * (1.0 - dy) + (v01 * (1.0 - dx) + v11 * dx) * dy;
+    };
+
+    if (blend_mode == 0) {
+      const int vx1 = std::max(0, sub_x1[k] - 1);
+      const int vx2 = std::min(W_mos - 1, sub_x2[k] - 1);
+      const int vy1 = std::max(0, sub_y1[k] - 1);
+      const int vy2 = std::min(H_mos - 1, sub_y2[k] - 1);
+
+#ifdef _OPENMP
+      #pragma omp parallel for collapse(2) schedule(static)
+#endif
+      for (int c = 0; c < max_ch; ++c) {
+        for (int y = vy1; y <= vy2; ++y) {
+          Rbyte* __restrict__ row_dst = dst_raw + static_cast<std::ptrdiff_t>(c) * plane_mos + static_cast<std::ptrdiff_t>(y) * W_mos;
+          for (int x = vx1; x <= vx2; ++x) {
+            double v = sample_k(c, x, y);
+            if (v <= 0.0) row_dst[x] = 0;
+            else if (v >= 1.0) row_dst[x] = 255;
+            else row_dst[x] = static_cast<Rbyte>(v * 255.0 + 0.5);
+          }
+        }
+      }
+    } else {
+      const int ov_w = 2 * tw - W_mos;
+      const int ov_h = 2 * th - H_mos;
+      std::vector<double> wx(tw, 1.0), wy(th, 1.0);
+      if (ov_w > 1) {
+        if (k == 0 || k == 2) {
+          for (int j = 0; j < ov_w; ++j) wx[tw - ov_w + j] = 1.0 - static_cast<double>(j) / (ov_w - 1);
+        } else {
+          for (int j = 0; j < ov_w; ++j) wx[j] = static_cast<double>(j) / (ov_w - 1);
+        }
+      }
+      if (ov_h > 1) {
+        if (k == 0 || k == 1) {
+          for (int j = 0; j < ov_h; ++j) wy[th - ov_h + j] = 1.0 - static_cast<double>(j) / (ov_h - 1);
+        } else {
+          for (int j = 0; j < ov_h; ++j) wy[j] = static_cast<double>(j) / (ov_h - 1);
+        }
+      }
+
+#ifdef _OPENMP
+      #pragma omp parallel for schedule(static)
+#endif
+      for (int dy = 0; dy < th; ++dy) {
+        const int y = t0y + dy;
+        const double w_y = wy[dy];
+        const std::ptrdiff_t row_off = static_cast<std::ptrdiff_t>(y) * W_mos;
+        for (int dx = 0; dx < tw; ++dx) {
+          const int x = t0x + dx;
+          const double w = wx[dx] * w_y;
+          weight_dbl[row_off + x] += w;
+          for (int c = 0; c < max_ch; ++c) {
+            canvas_dbl[static_cast<std::ptrdiff_t>(c) * plane_mos + row_off + x] += sample_k(c, x, y) * w;
+          }
+        }
+      }
+    }
+  }
+
+  if (blend_mode == 1) {
+#ifdef _OPENMP
+    #pragma omp parallel for collapse(2) schedule(static)
+#endif
+    for (int c = 0; c < max_ch; ++c) {
+      for (std::ptrdiff_t i = 0; i < plane_mos; ++i) {
+        double w = weight_dbl[i];
+        if (w < 1e-6) w = 1.0;
+        double v = canvas_dbl[static_cast<std::ptrdiff_t>(c) * plane_mos + i] / w;
+        Rbyte* dp = dst_raw + static_cast<std::ptrdiff_t>(c) * plane_mos;
+        if (v <= 0.0) dp[i] = 0;
+        else if (v >= 1.0) dp[i] = 255;
+        else dp[i] = static_cast<Rbyte>(v * 255.0 + 0.5);
+      }
+    }
+  }
+
+  out.attr("dim") = IntegerVector::create(W_mos, H_mos, max_ch);
+  return out;
+}
+
+// [[Rcpp::export]]
+CharacterVector yolo_mosaic_labels_cpp(List k_lines_list,
+                                       IntegerVector W_k,
+                                       IntegerVector H_k,
+                                       IntegerVector cx1,
+                                       IntegerVector cy1,
+                                       IntegerVector cx2,
+                                       IntegerVector cy2,
+                                       IntegerVector tx1,
+                                       IntegerVector ty1,
+                                       IntegerVector tx2,
+                                       IntegerVector ty2,
+                                       IntegerVector sub_x1,
+                                       IntegerVector sub_y1,
+                                       IntegerVector sub_x2,
+                                       IntegerVector sub_y2,
+                                       int W_mos,
+                                       int H_mos,
+                                       double min_area_ratio = 0.10,
+                                       bool is_pose_task = false,
+                                       bool task_known = false) {
+  std::vector<std::string> out;
+  std::vector<double> coords;
+  coords.reserve(128);
+
+  for (int k = 0; k < 4; ++k) {
+    CharacterVector lines_k = k_lines_list[k];
+    if (lines_k.size() == 0) continue;
+
+    const double wk = static_cast<double>(W_k[k]);
+    const double hk = static_cast<double>(H_k[k]);
+    const double c1x = static_cast<double>(cx1[k]);
+    const double c1y = static_cast<double>(cy1[k]);
+    const double t1x = static_cast<double>(tx1[k]);
+    const double t1y = static_cast<double>(ty1[k]);
+    const double sx = (tx2[k] - tx1[k] + 1.0) / (cx2[k] - cx1[k] + 1.0);
+    const double sy = (ty2[k] - ty1[k] + 1.0) / (cy2[k] - cy1[k] + 1.0);
+    const double vx1 = static_cast<double>(sub_x1[k]);
+    const double vx2 = static_cast<double>(sub_x2[k]);
+    const double vy1 = static_cast<double>(sub_y1[k]);
+    const double vy2 = static_cast<double>(sub_y2[k]);
+
+    for (int i = 0; i < lines_k.size(); ++i) {
+      if (lines_k[i] == NA_STRING) continue;
+      const char* p = CHAR(lines_k[i]);
+      const char* end = p + std::strlen(p);
+
+      int cid = 0;
+      if (!fast_parse_int(p, end, cid)) continue;
+      coords.clear();
+      double val = 0.0;
+      while (fast_parse_double(p, end, val)) coords.push_back(val);
+      const size_t nc = coords.size();
+      if (nc < 4) continue;
+
+      YoloLine yl_tmp;
+      yl_tmp.cid = cid;
+      yl_tmp.coords = coords;
+      bool is_pose = detect_pose_line(yl_tmp, is_pose_task, task_known);
+
+      if (nc == 4 || (is_pose && nc >= 7)) {
+        double bx_xc = coords[0] * wk;
+        double bx_yc = coords[1] * hk;
+        double bx_w  = coords[2] * wk;
+        double bx_h  = coords[3] * hk;
+        double mx1 = t1x + ((bx_xc - bx_w * 0.5) - c1x) * sx;
+        double mx2 = t1x + ((bx_xc + bx_w * 0.5) - c1x) * sx;
+        double my1 = t1y + ((bx_yc - bx_h * 0.5) - c1y) * sy;
+        double my2 = t1y + ((bx_yc + bx_h * 0.5) - c1y) * sy;
+        double full_area = std::max(1e-6, (mx2 - mx1) * (my2 - my1));
+
+        double fmx1 = std::max(vx1, mx1), fmx2 = std::min(vx2, mx2);
+        double fmy1 = std::max(vy1, my1), fmy2 = std::min(vy2, my2);
+        if (fmx2 <= fmx1 || fmy2 <= fmy1) continue;
+        double vis_w = fmx2 - fmx1, vis_h = fmy2 - fmy1;
+        if (vis_w < 2.0 || vis_h < 2.0) continue;
+        if ((vis_w * vis_h / full_area) < min_area_ratio) continue;
+
+        double n_xc = std::max(0.0, std::min(1.0, (fmx1 + fmx2) / (2.0 * W_mos)));
+        double n_yc = std::max(0.0, std::min(1.0, (fmy1 + fmy2) / (2.0 * H_mos)));
+        double n_w  = std::max(0.0, std::min(1.0, vis_w / W_mos));
+        double n_h  = std::max(0.0, std::min(1.0, vis_h / H_mos));
+        if (n_w * W_mos < 2.0 || n_h * H_mos < 2.0) continue;
+
+        std::string line = std::to_string(cid);
+        append_fmt6(line, n_xc);
+        append_fmt6(line, n_yc);
+        append_fmt6(line, n_w);
+        append_fmt6(line, n_h);
+
+        if (is_pose) {
+          const int nk = static_cast<int>((nc - 4) / 3);
+          for (int kp = 0; kp < nk; ++kp) {
+            double kx = coords[4 + kp * 3] * wk;
+            double ky = coords[4 + kp * 3 + 1] * hk;
+            int kv = static_cast<int>(coords[4 + kp * 3 + 2]);
+            double nkx = 0.0, nky = 0.0;
+            if (kv > 0) {
+              double mkx = t1x + (kx - c1x) * sx;
+              double mky = t1y + (ky - c1y) * sy;
+              if (mkx >= vx1 && mkx <= vx2 && mky >= vy1 && mky <= vy2) {
+                nkx = std::max(0.0, std::min(1.0, mkx / W_mos));
+                nky = std::max(0.0, std::min(1.0, mky / H_mos));
+              } else {
+                kv = 0;
+              }
+            }
+            append_fmt6(line, nkx);
+            append_fmt6(line, nky);
+            append_int(line, kv);
+          }
+        }
+        out.push_back(std::move(line));
+      } else {
+        const size_t npts = nc / 2;
+        if (npts < 3) continue;
+        double omnx = 1e18, omxx = -1e18, omny = 1e18, omxy = -1e18;
+        double cmnx = 1e18, cmxx = -1e18, cmny = 1e18, cmxy = -1e18;
+        std::vector<double> nxs(npts), nys(npts);
+        for (size_t p_i = 0; p_i < npts; ++p_i) {
+          double mx = t1x + (coords[p_i * 2] * wk - c1x) * sx;
+          double my = t1y + (coords[p_i * 2 + 1] * hk - c1y) * sy;
+          if (mx < omnx) omnx = mx;
+          if (mx > omxx) omxx = mx;
+          if (my < omny) omny = my;
+          if (my > omxy) omxy = my;
+          double cmx = std::max(vx1, std::min(vx2, mx));
+          double cmy = std::max(vy1, std::min(vy2, my));
+          if (cmx < cmnx) cmnx = cmx;
+          if (cmx > cmxx) cmxx = cmx;
+          if (cmy < cmny) cmny = cmy;
+          if (cmy > cmxy) cmxy = cmy;
+          nxs[p_i] = std::max(0.0, std::min(1.0, cmx / W_mos));
+          nys[p_i] = std::max(0.0, std::min(1.0, cmy / H_mos));
+        }
+        double poly_w = cmxx - cmnx, poly_h = cmxy - cmny;
+        if (poly_w < 2.0 || poly_h < 2.0) continue;
+        double orig_a = std::max(1e-6, (omxx - omnx) * (omxy - omny));
+        if ((poly_w * poly_h / orig_a) < min_area_ratio) continue;
+
+        std::string line = std::to_string(cid);
+        line.reserve(16 + npts * 20);
+        for (size_t p_i = 0; p_i < npts; ++p_i) {
+          append_fmt6(line, nxs[p_i]);
+          append_fmt6(line, nys[p_i]);
+        }
+        out.push_back(std::move(line));
+      }
+    }
+  }
+
+  CharacterVector res(out.size());
+  for (size_t i = 0; i < out.size(); ++i) res[i] = out[i];
+  return res;
+}

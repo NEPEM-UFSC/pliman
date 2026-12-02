@@ -158,6 +158,40 @@
   nxt
 }
 
+# Allocate target_new copies across orig_files via water-filling so untouched originals
+# (with 0 existing _aug variants) are prioritized before adding extra copies to any original.
+.yolo_allocate_incremental_copies <- function(orig_files, existing_aug_files, target_new) {
+  n_orig <- length(orig_files)
+  img_copies <- integer(n_orig)
+  rem <- as.integer(target_new)
+  if (n_orig == 0L || is.na(rem) || rem <= 0L) return(img_copies)
+
+  orig_stems <- sub("\\.[a-zA-Z0-9]+$", "", basename(orig_files))
+  existing_counts <- integer(n_orig)
+  if (length(existing_aug_files) > 0L) {
+    aug_stems <- sub("_aug[0-9]+.*$", "", basename(existing_aug_files), ignore.case = TRUE)
+    tbl <- table(aug_stems)
+    matched <- tbl[orig_stems]
+    matched[is.na(matched)] <- 0L
+    existing_counts <- as.integer(matched)
+  }
+
+  while (rem > 0L) {
+    totals <- existing_counts + img_copies
+    min_tot <- min(totals)
+    cands <- which(totals == min_tot)
+    if (length(cands) <= rem) {
+      img_copies[cands] <- img_copies[cands] + 1L
+      rem <- rem - length(cands)
+    } else {
+      picked <- if (length(cands) == 1L) cands else sample(cands, rem)
+      img_copies[picked] <- img_copies[picked] + 1L
+      rem <- 0L
+    }
+  }
+  img_copies
+}
+
 .sample_shear_deg <- function(s) {
   if (is.null(s) || isFALSE(s)) return(0.0)
   s <- suppressWarnings(as.numeric(s))
@@ -274,13 +308,181 @@
     lam <- 0.5
   }
 
-  blended <- mixup_images_cpp(u1, u2, lam = as.double(lam))
-  out_im <- as_image(blended, colormode = "Color")
+  if (is.raw(u1) && is.raw(u2)) {
+    blended <- mixup_images_raw_cpp(u1, u2, lam = as.double(lam))
+    out_im <- as_image(blended, colormode = "Color", storage = "raw")
+  } else {
+    blended <- mixup_images_cpp(u1, u2, lam = as.double(lam))
+    out_im <- as_image(blended, colormode = "Color")
+  }
   list(
     image = out_im,
     labels = c(lines1, lines2),
     lam = lam
   )
+}
+
+# Occlude/clip YOLO labels (bbox, pose, segmentation polygons) against 1-based pixel rectangles
+.yolo_occlude_labels_by_rects <- function(lines,
+                                          rects_px,
+                                          W,
+                                          H,
+                                          min_area = 0.10,
+                                          task = "auto") {
+  if (length(lines) == 0L || is.null(rects_px) || !is.matrix(rects_px) || nrow(rects_px) == 0L) {
+    return(lines)
+  }
+  W <- as.integer(W)
+  H <- as.integer(H)
+  if (W < 2L || H < 2L) return(lines)
+
+  # Match apply_cutout_cpp rounding and clamping to 1-based pixel coords [1..W, 1..H]
+  rx1_v <- pmax(1L, pmin(W, as.integer(round(rects_px[, 1L]))))
+  ry1_v <- pmax(1L, pmin(H, as.integer(round(rects_px[, 2L]))))
+  rx2_v <- pmax(1L, pmin(W, as.integer(round(rects_px[, 3L]))))
+  ry2_v <- pmax(1L, pmin(H, as.integer(round(rects_px[, 4L]))))
+  valid_r <- (rx2_v >= rx1_v) & (ry2_v >= ry1_v)
+  if (!any(valid_r)) return(lines)
+  rx1_v <- rx1_v[valid_r]
+  ry1_v <- ry1_v[valid_r]
+  rx2_v <- rx2_v[valid_r]
+  ry2_v <- ry2_v[valid_r]
+
+  nx1_v <- (rx1_v - 1.0) / W
+  nx2_v <- rx2_v / W
+  ny1_v <- (ry1_v - 1.0) / H
+  ny2_v <- ry2_v / H
+
+  fmt <- function(v) sprintf("%.6f", v)
+  kept <- character(0)
+
+  for (ln in lines) {
+    vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1L]]))
+    if (length(vals) < 5L || anyNA(vals)) next
+    cid <- as.integer(vals[1L])
+    is_pose <- .is_yolo_pose_vals(vals, task = task)
+
+    if (length(vals) == 5L || is_pose) {
+      bx1 <- vals[2L] - vals[4L] * 0.5
+      bx2 <- vals[2L] + vals[4L] * 0.5
+      by1 <- vals[3L] - vals[5L] * 0.5
+      by2 <- vals[3L] + vals[5L] * 0.5
+
+      ov <- which(nx2_v > bx1 & nx1_v < bx2 & ny2_v > by1 & ny1_v < by2)
+      if (length(ov) == 0L) {
+        kept <- c(kept, ln)
+        next
+      }
+
+      orig_a <- max(1e-9, (bx2 - bx1) * (by2 - by1))
+      xs_grid <- sort(unique(c(bx1, bx2, pmax(bx1, pmin(bx2, c(nx1_v[ov], nx2_v[ov]))))))
+      ys_grid <- sort(unique(c(by1, by2, pmax(by1, pmin(by2, c(ny1_v[ov], ny2_v[ov]))))))
+
+      vis_a <- 0.0
+      nbx1 <- Inf; nbx2 <- -Inf; nby1 <- Inf; nby2 <- -Inf
+      nx1_ov <- nx1_v[ov]; nx2_ov <- nx2_v[ov]
+      ny1_ov <- ny1_v[ov]; ny2_ov <- ny2_v[ov]
+
+      for (i in seq_len(length(xs_grid) - 1L)) {
+        x_lo <- xs_grid[i]; x_hi <- xs_grid[i + 1L]
+        if (x_hi <= x_lo) next
+        cx <- 0.5 * (x_lo + x_hi)
+        for (j in seq_len(length(ys_grid) - 1L)) {
+          y_lo <- ys_grid[j]; y_hi <- ys_grid[j + 1L]
+          if (y_hi <= y_lo) next
+          cy <- 0.5 * (y_lo + y_hi)
+          if (!any(cx >= nx1_ov & cx <= nx2_ov & cy >= ny1_ov & cy <= ny2_ov)) {
+            vis_a <- vis_a + (x_hi - x_lo) * (y_hi - y_lo)
+            if (x_lo < nbx1) nbx1 <- x_lo
+            if (x_hi > nbx2) nbx2 <- x_hi
+            if (y_lo < nby1) nby1 <- y_lo
+            if (y_hi > nby2) nby2 <- y_hi
+          }
+        }
+      }
+
+      if (!is.finite(nbx1) || (vis_a / orig_a) < min_area) next
+      if ((nbx2 - nbx1) * W < 2.0 || (nby2 - nby1) * H < 2.0) next
+
+      out_vals <- c(
+        as.character(cid),
+        fmt((nbx1 + nbx2) * 0.5),
+        fmt((nby1 + nby2) * 0.5),
+        fmt(nbx2 - nbx1),
+        fmt(nby2 - nby1)
+      )
+
+      if (is_pose) {
+        nk <- as.integer((length(vals) - 5L) %/% 3L)
+        for (k in seq_len(nk)) {
+          idx0 <- 5L + (k - 1L) * 3L
+          kx <- vals[idx0 + 1L]
+          ky <- vals[idx0 + 2L]
+          kv <- as.integer(vals[idx0 + 3L])
+          if (kv > 0L && any(kx >= nx1_ov & kx <= nx2_ov & ky >= ny1_ov & ky <= ny2_ov)) {
+            kv <- 0L; kx <- 0.0; ky <- 0.0
+          }
+          out_vals <- c(out_vals, fmt(kx), fmt(ky), as.character(kv))
+        }
+      }
+      kept <- c(kept, paste(out_vals, collapse = " "))
+    } else if (length(vals) >= 7L) {
+      co <- vals[-1L]
+      xs <- co[seq(1L, length(co), by = 2L)]
+      ys <- co[seq(2L, length(co), by = 2L)]
+      if (length(xs) < 3L) next
+
+      px1 <- max(1L, as.integer(floor(min(xs) * W)) + 1L)
+      px2 <- min(W,  as.integer(ceiling(max(xs) * W)))
+      py1 <- max(1L, as.integer(floor(min(ys) * H)) + 1L)
+      py2 <- min(H,  as.integer(ceiling(max(ys) * H)))
+      lw <- px2 - px1 + 1L
+      lh <- py2 - py1 + 1L
+      if (lw < 2L || lh < 2L) next
+
+      ov <- which(rx2_v >= px1 & rx1_v <= px2 & ry2_v >= py1 & ry1_v <= py2)
+      if (length(ov) == 0L) {
+        kept <- c(kept, ln)
+        next
+      }
+      if (any(rx1_v[ov] <= px1 & rx2_v[ov] >= px2 & ry1_v[ov] <= py1 & ry2_v[ov] >= py2)) {
+        next
+      }
+
+      m_poly <- polygon_mask_cpp(xs * W - (px1 - 1.0), ys * H - (py1 - 1.0), lw, lh)
+      orig_px <- sum(m_poly)
+      if (orig_px < 4L) next
+
+      for (r in ov) {
+        ox1 <- max(1L, rx1_v[r] - px1 + 1L); ox2 <- min(lw, rx2_v[r] - px1 + 1L)
+        oy1 <- max(1L, ry1_v[r] - py1 + 1L); oy2 <- min(lh, ry2_v[r] - py1 + 1L)
+        if (ox2 >= ox1 && oy2 >= oy1) m_poly[ox1:ox2, oy1:oy2] <- FALSE
+      }
+      rem_px <- sum(m_poly)
+      if (rem_px < 4L || (rem_px / orig_px) < min_area) next
+
+      lbl_m <- bwlabel_cpp(m_poly)
+      n_comp <- max(lbl_m)
+      if (n_comp <= 0L) next
+      cnts <- extract_contours_cpp(lbl_m)
+      max_pts <- max(40L, length(xs))
+      for (comp_i in seq_len(n_comp)) {
+        if (comp_i > length(cnts) || is.null(cnts[[comp_i]])) next
+        cnt <- cnts[[comp_i]]
+        if (nrow(cnt) < 3L) next
+        if ((sum(lbl_m == comp_i) / orig_px) < min_area) next
+        if (nrow(cnt) > max_pts) {
+          sidx <- round(seq(1, nrow(cnt), length.out = max_pts + 1L)[-(max_pts + 1L)])
+          cnt <- cnt[sidx, , drop = FALSE]
+        }
+        gx <- pmax(0.0, pmin(1.0, (cnt[, 1L] + px1 - 1.5) / W))
+        gy <- pmax(0.0, pmin(1.0, (cnt[, 2L] + py1 - 1.5) / H))
+        kept <- c(kept, paste(c(cid, fmt(as.vector(rbind(gx, gy)))), collapse = " "))
+      }
+    }
+  }
+
+  kept
 }
 
 # Cut a rectangular region from im2 and paste onto im1 with exact label clipping/occlusion (CutMix)

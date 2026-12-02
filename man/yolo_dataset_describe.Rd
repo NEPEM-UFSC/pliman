@@ -70,6 +70,7 @@ containing structured summary tables:
 \item \code{total_synthetic}: Count of synthetic background images (\code{synth_bg_}).
 \item \code{total_tiled}: Count of sliced/tiled crop images (\code{_tile_}).
 \item \code{provenance_summary}: A \code{data.frame} detailing image counts and percentages by origin (Original, Augmented, Synthetic, Tiled) across splits.
+\item \code{augmentation_summary}: A \code{data.frame} breaking down augmented images by transformation or combination (e.g. \code{perspective}, \code{perspective + noise}, \code{shear}), with image counts and shares (or \code{NULL} when no augmented images exist).
 \item \code{splits_summary}: A \code{data.frame} summarizing images, background ratios, and object counts per split.
 \item \code{classes_summary}: A \code{data.frame} detailing object frequencies, proportions, image occurrences, and spatial sizes per class.
 \item \code{density_summary}: A \code{data.frame} categorizing images into object count density buckets.

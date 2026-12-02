@@ -871,10 +871,14 @@ image_mosaic <- function(...,
     }
   }
 
-  # Load images if paths
+  # Load images if paths (fast raw read without intermediate Image wrapper overhead)
   raw_imgs <- lapply(input_list, function(x) {
     if (is.character(x)) {
-      image_import(x, plot = FALSE)
+      if (grepl("^https?://", x, ignore.case = TRUE)) {
+        image_import(x, plot = FALSE)
+      } else {
+        read_image_cpp(x)
+      }
     } else if (is.list(x) && !is.null(x$img)) {
       x$img
     } else {
@@ -933,235 +937,76 @@ image_mosaic <- function(...,
     max_ch <- 3L
   }
 
-  canvas_arr <- array(0.0, dim = c(W_mos, H_mos, max_ch))
-  weight_arr <- array(0.0, dim = c(W_mos, H_mos))
-  mosaic_labels <- character(0)
+  W_k_v <- integer(4L)
+  H_k_v <- integer(4L)
+  cx1_v <- integer(4L); cy1_v <- integer(4L)
+  cx2_v <- integer(4L); cy2_v <- integer(4L)
+  sub_x1_v <- integer(4L); sub_x2_v <- integer(4L)
+  sub_y1_v <- integer(4L); sub_y2_v <- integer(4L)
+  mid_x <- as.integer(round(W_mos / 2.0))
+  mid_y <- as.integer(round(H_mos / 2.0))
 
-  # Process each tile
   for (k in 1:4) {
-    im_k <- raw_imgs[[k]]
-    d_k <- dim(im_k)
-    W_k <- d_k[1L]
-    H_k <- d_k[2L]
+    d_k <- dim(raw_imgs[[k]])
+    W_k <- d_k[1L]; H_k <- d_k[2L]
+    W_k_v[k] <- W_k; H_k_v[k] <- H_k
 
     cw_k <- min(W_k, as.integer(round(W_k / 2.0 * (1.0 + ov_x))))
     ch_k <- min(H_k, as.integer(round(H_k / 2.0 * (1.0 + ov_y))))
 
-    # Determine crop coordinates in image k
     if (crop_region == "quadrant") {
-      if (k == 1L) { # TL
-        cx1 <- 1L; cx2 <- cw_k
-        cy1 <- 1L; cy2 <- ch_k
-      } else if (k == 2L) { # TR
-        cx1 <- W_k - cw_k + 1L; cx2 <- W_k
-        cy1 <- 1L; cy2 <- ch_k
-      } else if (k == 3L) { # BL
-        cx1 <- 1L; cx2 <- cw_k
-        cy1 <- H_k - ch_k + 1L; cy2 <- H_k
-      } else { # BR
-        cx1 <- W_k - cw_k + 1L; cx2 <- W_k
-        cy1 <- H_k - ch_k + 1L; cy2 <- H_k
+      if (k == 1L) {
+        cx1 <- 1L; cx2 <- cw_k; cy1 <- 1L; cy2 <- ch_k
+      } else if (k == 2L) {
+        cx1 <- W_k - cw_k + 1L; cx2 <- W_k; cy1 <- 1L; cy2 <- ch_k
+      } else if (k == 3L) {
+        cx1 <- 1L; cx2 <- cw_k; cy1 <- H_k - ch_k + 1L; cy2 <- H_k
+      } else {
+        cx1 <- W_k - cw_k + 1L; cx2 <- W_k; cy1 <- H_k - ch_k + 1L; cy2 <- H_k
       }
     } else if (crop_region == "center") {
-      cx1 <- max(1L, as.integer(round((W_k - cw_k) / 2.0 + 1L)))
-      cx2 <- cx1 + cw_k - 1L
-      cy1 <- max(1L, as.integer(round((H_k - ch_k) / 2.0 + 1L)))
-      cy2 <- cy1 + ch_k - 1L
-    } else { # random
-      cx1 <- sample(1L:max(1L, W_k - cw_k + 1L), 1L)
-      cx2 <- cx1 + cw_k - 1L
-      cy1 <- sample(1L:max(1L, H_k - ch_k + 1L), 1L)
-      cy2 <- cy1 + ch_k - 1L
+      cx1 <- max(1L, as.integer(round((W_k - cw_k) / 2.0 + 1L))); cx2 <- cx1 + cw_k - 1L
+      cy1 <- max(1L, as.integer(round((H_k - ch_k) / 2.0 + 1L))); cy2 <- cy1 + ch_k - 1L
+    } else {
+      cx1 <- sample(1L:max(1L, W_k - cw_k + 1L), 1L); cx2 <- cx1 + cw_k - 1L
+      cy1 <- sample(1L:max(1L, H_k - ch_k + 1L), 1L); cy2 <- cy1 + ch_k - 1L
     }
-
-    # Extract cropped patch
-    patch_k <- im_k[cx1:cx2, cy1:cy2, , drop = FALSE]
-    dp <- dim(patch_k)
-
-    # Resize patch to (tw, th) if needed
-    if (dp[1L] != tw || dp[2L] != th) {
-      patch_k <- image_resize(patch_k, width = tw, height = th, plot = FALSE)
-    }
-
-    # Convert patch to float [0, 1]
-    u <- unclass(patch_k)
-    p_arr <- if (is.raw(u)) as.numeric(u) / 255.0 else as.numeric(u)
-    dim(p_arr) <- dim(patch_k)
-    if (length(dim(p_arr)) == 2L) {
-      dim(p_arr) <- c(dim(p_arr), 1L)
-    }
-    if (dim(p_arr)[3L] == 1L && max_ch == 3L) {
-      p_arr <- array(rep(p_arr[, , 1L], 3L), dim = c(tw, th, 3L))
-    }
-
-    # Canvas target region
-    tx1 <- can_x1[k]; tx2 <- can_x2[k]
-    ty1 <- can_y1[k]; ty2 <- can_y2[k]
-
-    # Blending
-    mid_x <- as.integer(round(W_mos / 2.0))
-    mid_y <- as.integer(round(H_mos / 2.0))
-
-    sub_x1 <- if (k %in% c(1L, 3L)) 1L else mid_x + 1L
-    sub_x2 <- if (k %in% c(1L, 3L)) mid_x else W_mos
-    sub_y1 <- if (k %in% c(1L, 2L)) 1L else mid_y + 1L
-    sub_y2 <- if (k %in% c(1L, 2L)) mid_y else H_mos
-
-    if (blend %in% c("none", "overlay")) {
-      px_idx <- sub_x1:sub_x2 - tx1 + 1L
-      py_idx <- sub_y1:sub_y2 - ty1 + 1L
-
-      canvas_arr[sub_x1:sub_x2, sub_y1:sub_y2, ] <- p_arr[px_idx, py_idx, , drop = FALSE]
-      weight_arr[sub_x1:sub_x2, sub_y1:sub_y2] <- 1.0
-    } else { # "feather"
-      ov_w <- 2L * tw - W_mos
-      ov_h <- 2L * th - H_mos
-
-      wx <- rep(1.0, tw)
-      if (ov_w > 0L) {
-        if (k %in% c(1L, 3L)) { # left tiles
-          ramp_idx <- (tw - ov_w + 1L):tw
-          wx[ramp_idx] <- seq(1.0, 0.0, length.out = ov_w)
-        } else { # right tiles
-          ramp_idx <- 1L:ov_w
-          wx[ramp_idx] <- seq(0.0, 1.0, length.out = ov_w)
-        }
-      }
-
-      wy <- rep(1.0, th)
-      if (ov_h > 0L) {
-        if (k %in% c(1L, 2L)) { # top tiles
-          ramp_idx <- (th - ov_h + 1L):th
-          wy[ramp_idx] <- seq(1.0, 0.0, length.out = ov_h)
-        } else { # bottom tiles
-          ramp_idx <- 1L:ov_h
-          wy[ramp_idx] <- seq(0.0, 1.0, length.out = ov_h)
-        }
-      }
-
-      W_tile <- outer(wx, wy)
-
-      for (ch in seq_len(max_ch)) {
-        canvas_arr[tx1:tx2, ty1:ty2, ch] <- canvas_arr[tx1:tx2, ty1:ty2, ch] + p_arr[, , ch] * W_tile
-      }
-      weight_arr[tx1:tx2, ty1:ty2] <- weight_arr[tx1:tx2, ty1:ty2] + W_tile
-    }
-
-    # Transform YOLO annotations if present
-    k_lines <- lbl_lines_list[[k]]
-    if (length(k_lines) > 0L) {
-      sx <- (tx2 - tx1 + 1.0) / (cx2 - cx1 + 1.0)
-      sy <- (ty2 - ty1 + 1.0) / (cy2 - cy1 + 1.0)
-
-      # Visible canvas quadrant bounds for tile k
-      vx1 <- as.numeric(sub_x1)
-      vx2 <- as.numeric(sub_x2)
-      vy1 <- as.numeric(sub_y1)
-      vy2 <- as.numeric(sub_y2)
-
-      for (ln in k_lines) {
-        vals <- as.numeric(strsplit(trimws(ln), "\\s+")[[1L]])
-        if (length(vals) < 5L) next
-        cid <- as.integer(vals[1L])
-
-        if (length(vals) == 5L) {
-          # Box: xc, yc, w, h
-          bx_xc <- vals[2L] * W_k
-          bx_yc <- vals[3L] * H_k
-          bx_w  <- vals[4L] * W_k
-          bx_h  <- vals[5L] * H_k
-
-          b_xmin <- bx_xc - bx_w / 2.0
-          b_xmax <- bx_xc + bx_w / 2.0
-          b_ymin <- bx_yc - bx_h / 2.0
-          b_ymax <- bx_yc + bx_h / 2.0
-
-          # 1. Map full object bounding box from Image k onto canvas coordinates
-          mx1 <- tx1 + (b_xmin - cx1) * sx
-          mx2 <- tx1 + (b_xmax - cx1) * sx
-          my1 <- ty1 + (b_ymin - cy1) * sy
-          my2 <- ty1 + (b_ymax - cy1) * sy
-          full_area <- max(1e-6, (mx2 - mx1) * (my2 - my1))
-
-          # 2. Clip bounding box to the tile's visible quadrant on the canvas
-          final_mx1 <- max(vx1, mx1)
-          final_mx2 <- min(vx2, mx2)
-          final_my1 <- max(vy1, my1)
-          final_my2 <- min(vy2, my2)
-
-          # If object has no overlap with the visible quadrant of this tile, skip
-          if (final_mx2 <= final_mx1 || final_my2 <= final_my1) next
-
-          vis_w <- final_mx2 - final_mx1
-          vis_h <- final_my2 - final_my1
-          if (vis_w < 2.0 || vis_h < 2.0) next
-
-          vis_area <- vis_w * vis_h
-          # Retain cut objects if at least min_area_ratio of the object is visible
-          if ((vis_area / full_area) < min_area_ratio) next
-
-          # 3. Re-normalize to mosaic canvas dimensions [0, 1]
-          n_xc <- (final_mx1 + final_mx2) / (2.0 * W_mos)
-          n_yc <- (final_my1 + final_my2) / (2.0 * H_mos)
-          n_w  <- vis_w / W_mos
-          n_h  <- vis_h / H_mos
-
-          n_xc <- max(0.0, min(1.0, n_xc))
-          n_yc <- max(0.0, min(1.0, n_yc))
-          n_w  <- max(0.0, min(1.0, n_w))
-          n_h  <- max(0.0, min(1.0, n_h))
-
-          if (n_w * W_mos >= 2.0 && n_h * H_mos >= 2.0) {
-            mosaic_labels <- c(mosaic_labels, sprintf("%d %.6f %.6f %.6f %.6f", cid, n_xc, n_yc, n_w, n_h))
-          }
-        } else {
-          # Polygon: class x1 y1 x2 y2 ...
-          coords <- vals[-1L]
-          xs <- coords[seq(1L, length(coords), by = 2L)] * W_k
-          ys <- coords[seq(2L, length(coords), by = 2L)] * H_k
-
-          # Map to canvas coordinates
-          mx <- tx1 + (xs - cx1) * sx
-          my <- ty1 + (ys - cy1) * sy
-
-          # Clip polygon points to tile's visible quadrant
-          c_mx <- pmax(vx1, pmin(vx2, mx))
-          c_my <- pmax(vy1, pmin(vy2, my))
-
-          poly_w <- max(c_mx) - min(c_mx)
-          poly_h <- max(c_my) - min(c_my)
-
-          if (poly_w < 2.0 || poly_h < 2.0) next
-
-          orig_poly_w <- max(mx) - min(mx)
-          orig_poly_h <- max(my) - min(my)
-          orig_poly_area <- max(1e-6, orig_poly_w * orig_poly_h)
-          vis_poly_area <- poly_w * poly_h
-          if ((vis_poly_area / orig_poly_area) < min_area_ratio) next
-
-          norm_x <- pmax(0.0, pmin(1.0, c_mx / W_mos))
-          norm_y <- pmax(0.0, pmin(1.0, c_my / H_mos))
-
-          interleaved <- as.vector(rbind(norm_x, norm_y))
-          mosaic_labels <- c(mosaic_labels, paste(c(cid, sprintf("%.6f", interleaved)), collapse = " "))
-        }
-      }
-    }
+    cx1_v[k] <- cx1; cy1_v[k] <- cy1; cx2_v[k] <- cx2; cy2_v[k] <- cy2
+    sub_x1_v[k] <- if (k %in% c(1L, 3L)) 1L else mid_x + 1L
+    sub_x2_v[k] <- if (k %in% c(1L, 3L)) mid_x else W_mos
+    sub_y1_v[k] <- if (k %in% c(1L, 2L)) 1L else mid_y + 1L
+    sub_y2_v[k] <- if (k %in% c(1L, 2L)) mid_y else H_mos
   }
 
-  if (blend == "feather") {
-    weight_arr[weight_arr < 1e-6] <- 1.0
-    for (ch in seq_len(max_ch)) {
-      canvas_arr[, , ch] <- canvas_arr[, , ch] / weight_arr
-    }
+  blend_mode <- if (identical(blend, "feather")) 1L else 0L
+  canvas_raw <- image_mosaic_cpp(
+    imgs = raw_imgs,
+    W_mos = W_mos, H_mos = H_mos, max_ch = max_ch,
+    cx1 = cx1_v, cy1 = cy1_v, cx2 = cx2_v, cy2 = cy2_v,
+    can_x1 = can_x1, can_y1 = can_y1, can_x2 = can_x2, can_y2 = can_y2,
+    sub_x1 = sub_x1_v, sub_y1 = sub_y1_v, sub_x2 = sub_x2_v, sub_y2 = sub_y2_v,
+    blend_mode = blend_mode
+  )
+
+  has_any_lbls <- any(vapply(lbl_lines_list, length, integer(1L)) > 0L)
+  mosaic_labels <- if (has_any_lbls) {
+    yolo_mosaic_labels_cpp(
+      k_lines_list = lbl_lines_list,
+      W_k = W_k_v, H_k = H_k_v,
+      cx1 = cx1_v, cy1 = cy1_v, cx2 = cx2_v, cy2 = cy2_v,
+      tx1 = can_x1, ty1 = can_y1, tx2 = can_x2, ty2 = can_y2,
+      sub_x1 = sub_x1_v, sub_y1 = sub_y1_v, sub_x2 = sub_x2_v, sub_y2 = sub_y2_v,
+      W_mos = W_mos, H_mos = H_mos,
+      min_area_ratio = as.double(min_area_ratio),
+      is_pose_task = FALSE, task_known = FALSE
+    )
+  } else {
+    character(0)
   }
 
-  canvas_arr[canvas_arr < 0.0] <- 0.0
-  canvas_arr[canvas_arr > 1.0] <- 1.0
-
-  # Build Image object
+  # Build Image object (zero-copy raw wrapper)
   colmode <- if (max_ch == 3L) "Color" else "Grayscale"
-  res_img <- as_image(canvas_arr, colormode = colmode)
+  res_img <- as_image(canvas_raw, colormode = colmode, storage = "raw")
   class(res_img) <- unique(c("pliman_mosaic", class(res_img)))
   attr(res_img, "labels") <- mosaic_labels
   attr(res_img, "mosaic_info") <- list(

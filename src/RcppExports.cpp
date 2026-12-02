@@ -3380,6 +3380,89 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// yolo_build_aug_svg_json_cpp
+std::string yolo_build_aug_svg_json_cpp(CharacterVector stems, CharacterVector lbl_paths, int max_verts);
+RcppExport SEXP _pliman_yolo_build_aug_svg_json_cpp(SEXP stemsSEXP, SEXP lbl_pathsSEXP, SEXP max_vertsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< CharacterVector >::type stems(stemsSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type lbl_paths(lbl_pathsSEXP);
+    Rcpp::traits::input_parameter< int >::type max_verts(max_vertsSEXP);
+    rcpp_result_gen = Rcpp::wrap(yolo_build_aug_svg_json_cpp(stems, lbl_paths, max_verts));
+    return rcpp_result_gen;
+END_RCPP
+}
+// mixup_images_raw_cpp
+RawVector mixup_images_raw_cpp(SEXP img1_sexp, SEXP img2_sexp, double lam);
+RcppExport SEXP _pliman_mixup_images_raw_cpp(SEXP img1_sexpSEXP, SEXP img2_sexpSEXP, SEXP lamSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type img1_sexp(img1_sexpSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type img2_sexp(img2_sexpSEXP);
+    Rcpp::traits::input_parameter< double >::type lam(lamSEXP);
+    rcpp_result_gen = Rcpp::wrap(mixup_images_raw_cpp(img1_sexp, img2_sexp, lam));
+    return rcpp_result_gen;
+END_RCPP
+}
+// image_mosaic_cpp
+RawVector image_mosaic_cpp(List imgs, int W_mos, int H_mos, int max_ch, IntegerVector cx1, IntegerVector cy1, IntegerVector cx2, IntegerVector cy2, IntegerVector can_x1, IntegerVector can_y1, IntegerVector can_x2, IntegerVector can_y2, IntegerVector sub_x1, IntegerVector sub_y1, IntegerVector sub_x2, IntegerVector sub_y2, int blend_mode);
+RcppExport SEXP _pliman_image_mosaic_cpp(SEXP imgsSEXP, SEXP W_mosSEXP, SEXP H_mosSEXP, SEXP max_chSEXP, SEXP cx1SEXP, SEXP cy1SEXP, SEXP cx2SEXP, SEXP cy2SEXP, SEXP can_x1SEXP, SEXP can_y1SEXP, SEXP can_x2SEXP, SEXP can_y2SEXP, SEXP sub_x1SEXP, SEXP sub_y1SEXP, SEXP sub_x2SEXP, SEXP sub_y2SEXP, SEXP blend_modeSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type imgs(imgsSEXP);
+    Rcpp::traits::input_parameter< int >::type W_mos(W_mosSEXP);
+    Rcpp::traits::input_parameter< int >::type H_mos(H_mosSEXP);
+    Rcpp::traits::input_parameter< int >::type max_ch(max_chSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cx1(cx1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cy1(cy1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cx2(cx2SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cy2(cy2SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type can_x1(can_x1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type can_y1(can_y1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type can_x2(can_x2SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type can_y2(can_y2SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sub_x1(sub_x1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sub_y1(sub_y1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sub_x2(sub_x2SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sub_y2(sub_y2SEXP);
+    Rcpp::traits::input_parameter< int >::type blend_mode(blend_modeSEXP);
+    rcpp_result_gen = Rcpp::wrap(image_mosaic_cpp(imgs, W_mos, H_mos, max_ch, cx1, cy1, cx2, cy2, can_x1, can_y1, can_x2, can_y2, sub_x1, sub_y1, sub_x2, sub_y2, blend_mode));
+    return rcpp_result_gen;
+END_RCPP
+}
+// yolo_mosaic_labels_cpp
+CharacterVector yolo_mosaic_labels_cpp(List k_lines_list, IntegerVector W_k, IntegerVector H_k, IntegerVector cx1, IntegerVector cy1, IntegerVector cx2, IntegerVector cy2, IntegerVector tx1, IntegerVector ty1, IntegerVector tx2, IntegerVector ty2, IntegerVector sub_x1, IntegerVector sub_y1, IntegerVector sub_x2, IntegerVector sub_y2, int W_mos, int H_mos, double min_area_ratio, bool is_pose_task, bool task_known);
+RcppExport SEXP _pliman_yolo_mosaic_labels_cpp(SEXP k_lines_listSEXP, SEXP W_kSEXP, SEXP H_kSEXP, SEXP cx1SEXP, SEXP cy1SEXP, SEXP cx2SEXP, SEXP cy2SEXP, SEXP tx1SEXP, SEXP ty1SEXP, SEXP tx2SEXP, SEXP ty2SEXP, SEXP sub_x1SEXP, SEXP sub_y1SEXP, SEXP sub_x2SEXP, SEXP sub_y2SEXP, SEXP W_mosSEXP, SEXP H_mosSEXP, SEXP min_area_ratioSEXP, SEXP is_pose_taskSEXP, SEXP task_knownSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type k_lines_list(k_lines_listSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type W_k(W_kSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type H_k(H_kSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cx1(cx1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cy1(cy1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cx2(cx2SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cy2(cy2SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type tx1(tx1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type ty1(ty1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type tx2(tx2SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type ty2(ty2SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sub_x1(sub_x1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sub_y1(sub_y1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sub_x2(sub_x2SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sub_y2(sub_y2SEXP);
+    Rcpp::traits::input_parameter< int >::type W_mos(W_mosSEXP);
+    Rcpp::traits::input_parameter< int >::type H_mos(H_mosSEXP);
+    Rcpp::traits::input_parameter< double >::type min_area_ratio(min_area_ratioSEXP);
+    Rcpp::traits::input_parameter< bool >::type is_pose_task(is_pose_taskSEXP);
+    Rcpp::traits::input_parameter< bool >::type task_known(task_knownSEXP);
+    rcpp_result_gen = Rcpp::wrap(yolo_mosaic_labels_cpp(k_lines_list, W_k, H_k, cx1, cy1, cx2, cy2, tx1, ty1, tx2, ty2, sub_x1, sub_y1, sub_x2, sub_y2, W_mos, H_mos, min_area_ratio, is_pose_task, task_known));
+    return rcpp_result_gen;
+END_RCPP
+}
 // parse_yolo_labels_cpp
 Rcpp::List parse_yolo_labels_cpp(Rcpp::CharacterVector lbl_files, Rcpp::CharacterVector img_files, Rcpp::CharacterVector stems, Rcpp::CharacterVector splits, Rcpp::CharacterVector ptypes, Rcpp::CharacterVector classes, Rcpp::CharacterVector split_keys, int max_anomalies, int num_threads);
 RcppExport SEXP _pliman_parse_yolo_labels_cpp(SEXP lbl_filesSEXP, SEXP img_filesSEXP, SEXP stemsSEXP, SEXP splitsSEXP, SEXP ptypesSEXP, SEXP classesSEXP, SEXP split_keysSEXP, SEXP max_anomaliesSEXP, SEXP num_threadsSEXP) {
@@ -3881,6 +3964,10 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_yolo_transform_labels_cpp", (DL_FUNC) &_pliman_yolo_transform_labels_cpp, 10},
     {"_pliman_yolo_scale_labels_cpp", (DL_FUNC) &_pliman_yolo_scale_labels_cpp, 12},
     {"_pliman_yolo_cutmix_labels_cpp", (DL_FUNC) &_pliman_yolo_cutmix_labels_cpp, 11},
+    {"_pliman_yolo_build_aug_svg_json_cpp", (DL_FUNC) &_pliman_yolo_build_aug_svg_json_cpp, 3},
+    {"_pliman_mixup_images_raw_cpp", (DL_FUNC) &_pliman_mixup_images_raw_cpp, 3},
+    {"_pliman_image_mosaic_cpp", (DL_FUNC) &_pliman_image_mosaic_cpp, 17},
+    {"_pliman_yolo_mosaic_labels_cpp", (DL_FUNC) &_pliman_yolo_mosaic_labels_cpp, 20},
     {"_pliman_parse_yolo_labels_cpp", (DL_FUNC) &_pliman_parse_yolo_labels_cpp, 9},
     {"_pliman_parallel_copy_files_cpp", (DL_FUNC) &_pliman_parallel_copy_files_cpp, 4},
     {"_pliman_parallel_remap_labels_cpp", (DL_FUNC) &_pliman_parallel_remap_labels_cpp, 4},

@@ -2214,15 +2214,21 @@ yolo_dataset_augment <- function(data,
       }
     }
 
-    if (length(rects) == 0L) return(arr)
+    if (length(rects) == 0L) return(list(image = arr, labels = raw_lines))
     rect_mat <- do.call(rbind, rects)
-    apply_cutout_cpp(
+    out_arr <- apply_cutout_cpp(
       arr,
       rects = rect_mat,
       fill_vals = if (is.null(fill_val)) numeric(0) else as.numeric(fill_val),
       fill_noise = fill_is_noise,
       seed = as.integer(sample.int(1000000L, 1L))
     )
+    out_lines <- if (length(raw_lines) > 0L) {
+      .yolo_occlude_labels_by_rects(raw_lines, rect_mat, W = W, H = H, min_area = 0.10, task = task)
+    } else {
+      raw_lines
+    }
+    list(image = out_arr, labels = out_lines)
   }
 
   sample_rot <- .get_rotate_sampler(rotate, rotate_range)
@@ -2252,7 +2258,7 @@ yolo_dataset_augment <- function(data,
     f
   }
 
-  .sample_chosen_ops <- function() {
+  .sample_chosen_ops <- function(used_ops = 0L) {
     eligible_ops <- character(0)
     if (isTRUE(flip_h)) eligible_ops <- c(eligible_ops, "flip_h")
     if (isTRUE(flip_v)) eligible_ops <- c(eligible_ops, "flip_v")
@@ -2267,25 +2273,34 @@ yolo_dataset_augment <- function(data,
     if (isTRUE(blur)) eligible_ops <- c(eligible_ops, "blur")
     if (isTRUE(cutout)) eligible_ops <- c(eligible_ops, "cutout")
 
+    empty_ops <- list(
+      do_fh = FALSE, do_fv = FALSE, do_rot = FALSE, ang = 0,
+      do_shear = FALSE, sh_x = 0, sh_y = 0, sh_xy = c(0, 0),
+      do_persp = FALSE, persp_pars = NULL,
+      do_scale = FALSE, sfac = 1,
+      do_bgr = has_bgr_prob && (runif(1L) < bgr_p),
+      do_bright = FALSE, do_contrast = FALSE, do_noise = FALSE,
+      do_blur = FALSE, do_cutout = FALSE
+    )
+
     if (length(eligible_ops) == 0L) {
-      return(list(
-        do_fh = FALSE, do_fv = FALSE, do_rot = FALSE, ang = 0,
-        do_shear = FALSE, sh_x = 0, sh_y = 0, sh_xy = c(0, 0),
-        do_persp = FALSE, persp_pars = NULL,
-        do_scale = FALSE, sfac = 1,
-        do_bgr = has_bgr_prob && (runif(1L) < bgr_p),
-        do_bright = FALSE, do_contrast = FALSE, do_noise = FALSE,
-        do_blur = FALSE, do_cutout = FALSE
-      ))
+      return(empty_ops)
     }
 
     if (!is.null(max_ops)) {
       k_min <- if (length(max_ops) >= 2L) max(1L, as.integer(min(max_ops))) else 1L
-      k_max <- as.integer(max(max_ops))
-      k_max <- max(k_min, k_max)
-      k_min <- min(k_min, length(eligible_ops))
-      k_max <- min(k_max, length(eligible_ops))
-      n_ops <- if (k_min == k_max) k_min else sample(k_min:k_max, 1L)
+      k_max <- max(k_min, as.integer(max(max_ops)))
+      rem_min <- max(0L, k_min - as.integer(used_ops))
+      rem_max <- max(0L, k_max - as.integer(used_ops))
+      if (rem_max == 0L) {
+        return(empty_ops)
+      }
+      rem_min <- min(rem_min, length(eligible_ops))
+      rem_max <- min(rem_max, length(eligible_ops))
+      n_ops <- if (rem_min == rem_max) rem_min else sample(rem_min:rem_max, 1L)
+      if (n_ops == 0L) {
+        return(empty_ops)
+      }
       chosen <- sample(eligible_ops, size = n_ops, replace = FALSE)
 
       do_fh <- "flip_h" %in% chosen
@@ -2440,14 +2455,18 @@ yolo_dataset_augment <- function(data,
     class_subdirs <- class_subdirs[nzchar(class_subdirs) & !startsWith(class_subdirs, ".")]
 
     cls_img_map <- list()
+    cls_aug_map <- list()
     for (cls in class_subdirs) {
       c_dir <- file.path(tr_dir, cls)
       fls <- list.files(c_dir, pattern = "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$", full.names = TRUE, ignore.case = TRUE)
-      fls <- fls[!grepl("_aug\\d+", basename(fls))]
-      cls_img_map[[cls]] <- fls
+      is_aug_fl <- grepl("_aug\\d+", basename(fls), ignore.case = TRUE)
+      cls_aug_map[[cls]] <- fls[is_aug_fl]
+      cls_img_map[[cls]] <- fls[!is_aug_fl]
     }
 
     n_orig <- sum(vapply(cls_img_map, length, integer(1)))
+    n_existing_aug <- sum(vapply(cls_aug_map, length, integer(1)))
+    n_existing_total <- n_orig + n_existing_aug
     if (n_orig == 0L) {
       if (isTRUE(verbose)) cli::cli_alert_warning("No original training images found in {.path {tr_dir}}.")
       return(.wrap_aug(target_dir, "classify", classes, 0L))
@@ -2475,13 +2494,13 @@ yolo_dataset_augment <- function(data,
 
     if (!is.null(total_imgs)) {
       target_tot <- as.integer(total_imgs[1])
-      if (target_tot <= n_orig) {
+      if (target_tot <= n_existing_total) {
         if (isTRUE(verbose)) {
-          cli::cli_alert_info("Training split already contains {n_orig} images (>= total_imgs = {target_tot}). No augmented images generated.")
+          cli::cli_alert_info("Training split already contains {n_existing_total} images ({n_orig} original + {n_existing_aug} augmented >= total_imgs = {target_tot}). No augmented images generated.")
         }
         return(.wrap_aug(target_dir, "classify", classes, 0L))
       }
-      target_new <- target_tot - n_orig
+      target_new <- target_tot - n_existing_total
       class_targets <- vapply(class_subdirs, function(cls) {
         length(cls_img_map[[cls]]) / n_orig * target_new
       }, numeric(1))
@@ -2514,13 +2533,7 @@ yolo_dataset_augment <- function(data,
 
       if (!is.null(total_imgs)) {
         c_target <- class_new[[cls]]
-        c_base <- c_target %/% n_c
-        c_rem <- c_target %% n_c
-        img_copies <- rep(c_base, n_c)
-        if (c_rem > 0L) {
-          extra_idx <- sample(seq_len(n_c), c_rem)
-          img_copies[extra_idx] <- img_copies[extra_idx] + 1L
-        }
+        img_copies <- .yolo_allocate_incremental_copies(fls, cls_aug_map[[cls]], c_target)
       } else if (!is.null(sub_n_cls)) {
         img_copies <- integer(n_c)
         take_c <- min(n_c, as.integer(sub_n_cls[[cls]]))
@@ -2541,36 +2554,41 @@ yolo_dataset_augment <- function(data,
         stem <- sub("\\.[a-zA-Z0-9]+$", "", basename(f))
 
         for (cp in seq_len(n_cp)) {
-          do_mos <- has_mosaic && (runif(1) < mosaic_p)
+          max_comp <- if (!is.null(max_ops)) max(1L, as.integer(max(max_ops))) else Inf
+          comp_used <- 0L
+          do_mos <- has_mosaic && (comp_used < max_comp) && (runif(1) < mosaic_p)
           if (do_mos && n_c >= 2L) {
             other_fls <- sample(fls, 3L, replace = (n_c < 4L))
             four_fls <- c(f, other_fls)
             cur_im <- image_mosaic(images = four_fls, overlap = mosaic_overlap,
                                    crop_region = mosaic_crop, blend = mosaic_blend,
                                    plot = FALSE, verbose = FALSE)
+            comp_used <- comp_used + 1L
           } else {
             cur_im <- im
           }
           did_mix <- FALSE
-          if (has_mixup && n_c >= 2L && (runif(1) < mixup_p)) {
+          if (has_mixup && (comp_used < max_comp) && n_c >= 2L && (runif(1) < mixup_p)) {
             p_idx <- sample(setdiff(seq_len(n_c), i), 1L)
             im2 <- try(image_import(fls[p_idx]), silent = TRUE)
             if (!inherits(im2, "try-error") && is_image(im2)) {
               cur_im <- .yolo_mixup_pair(cur_im, character(0), im2, character(0), ratio = mixup_ratio, alpha = mixup_alpha)$image
               did_mix <- TRUE
+              comp_used <- comp_used + 1L
             }
           }
           did_cm <- FALSE
-          if (has_cutmix && n_c >= 2L && (runif(1) < cutmix_p)) {
+          if (has_cutmix && (comp_used < max_comp) && n_c >= 2L && (runif(1) < cutmix_p)) {
             p_idx <- sample(setdiff(seq_len(n_c), i), 1L)
             im2 <- try(image_import(fls[p_idx]), silent = TRUE)
             if (!inherits(im2, "try-error") && is_image(im2)) {
               cur_im <- .yolo_cutmix_pair(cur_im, character(0), im2, character(0), size_range = cutmix_size, min_area = cutmix_min_area)$image
               did_cm <- TRUE
+              comp_used <- comp_used + 1L
             }
           }
 
-          ops <- .sample_chosen_ops()
+          ops <- .sample_chosen_ops(used_ops = comp_used)
           do_fh <- ops$do_fh
           do_fv <- ops$do_fv
           do_rot <- ops$do_rot
@@ -2650,7 +2668,7 @@ yolo_dataset_augment <- function(data,
             if (do_cutout) {
               arr <- .apply_cutout(arr, raw_lines = character(0), target = "image",
                                    n_cutouts = cutout_n, size_range = cutout_size, fill = cutout_fill,
-                                   pos = cutout_pos)
+                                   pos = cutout_pos)$image
             }
             img_to_write <- arr
           } else {
@@ -2727,9 +2745,12 @@ yolo_dataset_augment <- function(data,
     cli::cli_abort("Missing {.path images/train/} or {.path labels/train/} directory.")
   }
 
-  img_files <- list.files(tr_img_dir, pattern = "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$", full.names = TRUE, ignore.case = TRUE)
-  img_files <- img_files[!grepl("_aug\\d+", basename(img_files))]
+  all_tr_imgs <- list.files(tr_img_dir, pattern = "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$", full.names = TRUE, ignore.case = TRUE)
+  is_aug_tr <- grepl("_aug\\d+", basename(all_tr_imgs), ignore.case = TRUE)
+  existing_aug_files <- all_tr_imgs[is_aug_tr]
+  img_files <- all_tr_imgs[!is_aug_tr]
   n_orig <- length(img_files)
+  n_existing_total <- length(all_tr_imgs)
 
   if (n_orig == 0L) {
     if (isTRUE(verbose)) cli::cli_alert_warning("No original training images found in {.path {tr_img_dir}}.")
@@ -2738,20 +2759,14 @@ yolo_dataset_augment <- function(data,
 
   if (!is.null(total_imgs)) {
     target_tot <- as.integer(total_imgs[1])
-    if (target_tot <= n_orig) {
+    if (target_tot <= n_existing_total) {
       if (isTRUE(verbose)) {
-        cli::cli_alert_info("Training split already contains {n_orig} images (>= total_imgs = {target_tot}). No augmented images generated.")
+        cli::cli_alert_info("Training split already contains {n_existing_total} images ({n_orig} original + {length(existing_aug_files)} augmented >= total_imgs = {target_tot}). No augmented images generated.")
       }
       return(.wrap_aug(target_dir, task, classes, 0L))
     }
-    target_new <- target_tot - n_orig
-    base_copies <- target_new %/% n_orig
-    rem <- target_new %% n_orig
-    img_copies <- rep(base_copies, n_orig)
-    if (rem > 0L) {
-      extra_idx <- sample(seq_len(n_orig), rem)
-      img_copies[extra_idx] <- img_copies[extra_idx] + 1L
-    }
+    target_new <- target_tot - n_existing_total
+    img_copies <- .yolo_allocate_incremental_copies(img_files, existing_aug_files, target_new)
   } else if (!is.null(n) || !is.null(prop)) {
     n_sel <- if (!is.null(n)) {
       nv <- as.integer(n[1])
@@ -2802,18 +2817,22 @@ yolo_dataset_augment <- function(data,
     raw_lines <- raw_lines[nzchar(trimws(raw_lines))]
 
     for (cp in seq_len(n_cp)) {
-      do_mos <- has_mosaic && (runif(1) < mosaic_p)
+      max_comp <- if (!is.null(max_ops)) max(1L, as.integer(max(max_ops))) else Inf
+      comp_used <- 0L
+      do_mos <- has_mosaic && (comp_used < max_comp) && (runif(1) < mosaic_p)
       if (do_mos && n_orig >= 2L) {
         other_idx <- sample(seq_along(img_files), 3L, replace = (n_orig < 4L))
-        four_idx <- c(i, other_idx)
-        four_img_files <- img_files[four_idx]
-        four_lbls <- lapply(four_idx, function(idx) {
-          st_k <- sub("\\.[a-zA-Z0-9]+$", "", basename(img_files[idx]))
-          lf_k <- file.path(tr_lbl_dir, paste0(st_k, ".txt"))
-          if (file.exists(lf_k)) readLines(lf_k, warn = FALSE) else character(0)
-        })
+        four_img_list <- list(im, img_files[other_idx[1L]], img_files[other_idx[2L]], img_files[other_idx[3L]])
+        four_lbls <- c(
+          list(raw_lines),
+          lapply(other_idx, function(idx) {
+            st_k <- sub("\\.[a-zA-Z0-9]+$", "", basename(img_files[idx]))
+            lf_k <- file.path(tr_lbl_dir, paste0(st_k, ".txt"))
+            if (file.exists(lf_k)) readLines(lf_k, warn = FALSE) else character(0)
+          })
+        )
         mos_out <- image_mosaic(
-          images = four_img_files,
+          images = four_img_list,
           labels = four_lbls,
           overlap = mosaic_overlap,
           crop_region = mosaic_crop,
@@ -2824,16 +2843,17 @@ yolo_dataset_augment <- function(data,
         )
         cur_im <- mos_out
         cur_lines <- attr(mos_out, "labels")
+        comp_used <- comp_used + 1L
       } else {
         cur_im <- im
         cur_lines <- raw_lines
       }
 
       did_mix <- FALSE
-      if (has_mixup && n_orig >= 2L && (runif(1) < mixup_p)) {
+      if (has_mixup && (comp_used < max_comp) && n_orig >= 2L && (runif(1) < mixup_p)) {
         p_idx <- sample(setdiff(seq_len(n_orig), i), 1L)
-        im2 <- try(image_import(img_files[p_idx]), silent = TRUE)
-        if (!inherits(im2, "try-error") && is_image(im2)) {
+        im2 <- try(read_image_cpp(img_files[p_idx]), silent = TRUE)
+        if (!inherits(im2, "try-error") && !is.null(dim(im2))) {
           st2 <- sub("\\.[a-zA-Z0-9]+$", "", basename(img_files[p_idx]))
           lf2 <- file.path(tr_lbl_dir, paste0(st2, ".txt"))
           ln2 <- if (file.exists(lf2)) readLines(lf2, warn = FALSE) else character(0)
@@ -2842,14 +2862,15 @@ yolo_dataset_augment <- function(data,
           cur_im <- mix_res$image
           cur_lines <- mix_res$labels
           did_mix <- TRUE
+          comp_used <- comp_used + 1L
         }
       }
 
       did_cm <- FALSE
-      if (has_cutmix && n_orig >= 2L && (runif(1) < cutmix_p)) {
+      if (has_cutmix && (comp_used < max_comp) && n_orig >= 2L && (runif(1) < cutmix_p)) {
         p_idx <- sample(setdiff(seq_len(n_orig), i), 1L)
-        im2 <- try(image_import(img_files[p_idx]), silent = TRUE)
-        if (!inherits(im2, "try-error") && is_image(im2)) {
+        im2 <- try(read_image_cpp(img_files[p_idx]), silent = TRUE)
+        if (!inherits(im2, "try-error") && !is.null(dim(im2))) {
           st2 <- sub("\\.[a-zA-Z0-9]+$", "", basename(img_files[p_idx]))
           lf2 <- file.path(tr_lbl_dir, paste0(st2, ".txt"))
           ln2 <- if (file.exists(lf2)) readLines(lf2, warn = FALSE) else character(0)
@@ -2858,21 +2879,23 @@ yolo_dataset_augment <- function(data,
           cur_im <- cm_res$image
           cur_lines <- cm_res$labels
           did_cm <- TRUE
+          comp_used <- comp_used + 1L
         }
       }
 
       did_perm_pos <- NULL
-      do_perm <- isTRUE(permute) && (runif(1) < permute_prob)
+      do_perm <- isTRUE(permute) && (comp_used < max_comp) && (runif(1) < permute_prob)
       if (do_perm && length(cur_lines) > 0L) {
         perm_res <- .permute_cluster_single(cur_im, cur_lines, position = permute_pos, fill = permute_fill, margin = permute_margin)
         if (isTRUE(perm_res$shifted)) {
           cur_im <- perm_res$image
           cur_lines <- perm_res$labels
           did_perm_pos <- perm_res$pos
+          comp_used <- comp_used + 1L
         }
       }
 
-      ops <- .sample_chosen_ops()
+      ops <- .sample_chosen_ops(used_ops = comp_used)
       do_fh <- ops$do_fh
       do_fv <- ops$do_fv
       do_rot <- ops$do_rot
@@ -2976,9 +2999,11 @@ yolo_dataset_augment <- function(data,
           arr <- image_noise_cpp(arr, type = 1L, mean = 0.0, sd = sd_val, p = 0.0, seed = seed_val)
         }
         if (do_cutout) {
-          arr <- .apply_cutout(arr, raw_lines = cur_lines, target = cutout_target,
-                               n_cutouts = cutout_n, size_range = cutout_size, fill = cutout_fill,
-                               pos = cutout_pos)
+          cut_res <- .apply_cutout(arr, raw_lines = cur_lines, target = cutout_target,
+                                   n_cutouts = cutout_n, size_range = cutout_size, fill = cutout_fill,
+                                   pos = cutout_pos)
+          arr <- cut_res$image
+          cur_lines <- cut_res$labels
         }
         img_to_write <- arr
       } else {
@@ -3594,7 +3619,7 @@ yolo_dataset_clean_perm <- yolo_dataset_permute_undo
 #' @param train_prop Numeric. Proportion of scrambled background images placed in the `train` split
 #'   vs `val` split. Defaults to `0.80`.
 #' @param prefix Character. Filename prefix for the generated scrambled background files (default: `"scramble_"`).
-#'   Each generated image and label is named `<prefix><uuid>.<ext>` (e.g. `scramble_6dfb8eb1fe94439dac814f8b1fbe1b45.jpg`),
+#'   Each generated image and label is named `<prefix><uuid>.<ext>` (e.g. `scramble_6dfb8eb1fe.jpg`),
 #'   guaranteeing unique identifiers and preventing accidental file overwrites when running repeatedly.
 #' @param quality Integer (1-100). JPEG compression quality (default: `90`).
 #' @param seed Optional integer seed for reproducibility (default: `42`).
@@ -3787,8 +3812,8 @@ yolo_dataset_scramble <- function(data,
   created_train <- character()
   created_val <- character()
 
-  uids_train <- tolower(gsub("-", "", uuid(length(sample_tr))))
-  uids_val   <- if (length(sample_val) > 0L) tolower(gsub("-", "", uuid(length(sample_val)))) else character(0)
+  uids_train <- substr(tolower(gsub("-", "", uuid(length(sample_tr), usetime = FALSE))), 1L, 10L)
+  uids_val   <- if (length(sample_val) > 0L) substr(tolower(gsub("-", "", uuid(length(sample_val), usetime = FALSE))), 1L, 10L) else character(0)
 
   # Helper to process a slice
   process_slice <- function(src_list, uids_list, dest_img_dir, dest_lbl_dir, split_tag) {
@@ -4773,6 +4798,199 @@ yolo_dataset_detect_to_segment <- yolo_dataset_to_segment
 #' @rdname yolo_dataset_to_segment
 #' @export
 yolo_dataset_det_to_seg <- yolo_dataset_to_segment
+
+
+#' @title Convert YOLO Segmentation Dataset to Object Detection (Bounding Boxes)
+#' @name yolo_dataset_seg_to_det
+#' @aliases yolo_dataset_to_detect yolo_dataset_segment_to_detect
+#' @description
+#' `yolo_dataset_seg_to_det()` converts an existing YOLO instance segmentation dataset
+#' (normalized polygon coordinates `class x1 y1 x2 y2 ...`) into a YOLO object detection
+#' dataset by computing tight axis-aligned bounding boxes (`class xc yc w h`) around each
+#' polygon across all dataset splits (`train`, `val`, `test`). Existing 5-value bounding-box
+#' lines and empty background label files (`.txt`) are preserved.
+#'
+#' @param data A `yolo_dataset` object or path to a YOLO segmentation dataset directory
+#'   containing `images/` and `labels/` splits.
+#' @param out_dir Output directory path for the converted detection dataset when
+#'   `in_place = FALSE`. If `NULL` (default), uses `<data>_det`.
+#' @param in_place Logical. If `FALSE` (default), writes the converted dataset to `out_dir`
+#'   without modifying the original files. If `TRUE`, overwrites `.txt` labels and `data.yaml`
+#'   directly inside `data`.
+#' @param check_in_place Logical. If `TRUE` (default) and `in_place = TRUE` in an
+#'   interactive session, asks for user confirmation before overwriting files in place.
+#' @param copy Logical. When `in_place = FALSE`, whether to copy images from `data` to
+#'   `out_dir` (`TRUE`, default). Set to `FALSE` to convert only labels and `data.yaml`.
+#' @param overwrite Logical. When `in_place = FALSE`, whether to overwrite an existing
+#'   `out_dir` (default: `FALSE`).
+#' @param verbose Logical. Whether to display informative `cli` messages (default: `TRUE`).
+#'
+#' @return A `yolo_dataset` object pointing to the converted detection dataset (`task = "detect"`).
+#' @seealso [yolo_dataset_to_segment()] (`yolo_dataset_det_to_seg()`) for the reverse conversion.
+#' @export
+#' @examplesIf interactive()
+#' library(pliman)
+#'
+#' # Convert a segmentation dataset into bounding-box detection format
+#' ds_det <- yolo_dataset_seg_to_det("wood_log_seg", out_dir = "wood_log_det")
+yolo_dataset_seg_to_det <- function(data,
+                                    out_dir = NULL,
+                                    in_place = FALSE,
+                                    check_in_place = TRUE,
+                                    copy = TRUE,
+                                    overwrite = FALSE,
+                                    verbose = TRUE) {
+  dir_path <- normalizePath(.yolo_get_dir(data), winslash = "/", mustWork = FALSE)
+  if (!dir.exists(dir_path)) {
+    cli::cli_abort("Source dataset directory {.path {dir_path}} does not exist.")
+  }
+
+  classes <- .yolo_get_classes(dir_path)
+  if (length(classes) == 0L) classes <- "object"
+
+  if (isTRUE(in_place)) {
+    if (isTRUE(check_in_place) && interactive()) {
+      ans <- readline(prompt = sprintf(
+        "Overwrite labels and data.yaml in-place inside '%s'? (y/N): ", dir_path
+      ))
+      if (!tolower(trimws(ans)) %in% c("y", "yes", "s", "sim")) {
+        cli::cli_alert_warning("Conversion cancelled by user.")
+        return(invisible(.yolo_wrap_dataset(dir_path, task = .yolo_detect_task(dir_path), classes = classes)))
+      }
+    }
+    target_dir <- dir_path
+  } else {
+    target_dir <- if (is.null(out_dir) || !nzchar(trimws(out_dir))) {
+      paste0(sub("/+$", "", dir_path), "_det")
+    } else {
+      normalizePath(out_dir, winslash = "/", mustWork = FALSE)
+    }
+    if (identical(target_dir, dir_path)) {
+      cli::cli_abort("{.arg out_dir} resolves to the source directory; pass {.code in_place = TRUE} to modify in-place.")
+    }
+    if (dir.exists(target_dir)) {
+      if (!isTRUE(overwrite)) {
+        cli::cli_abort("Output directory {.path {target_dir}} already exists. Set {.code overwrite = TRUE} or {.code in_place = TRUE}.")
+      }
+    } else {
+      dir.create(target_dir, recursive = TRUE, showWarnings = FALSE)
+    }
+  }
+
+  splits <- c("train", "val", "test")
+  img_patt <- "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$"
+
+  total_files <- 0L
+  total_objects <- 0L
+  total_converted_polys <- 0L
+  total_kept_boxes <- 0L
+  total_bg_files <- 0L
+
+  for (sp in splits) {
+    src_img_dir <- file.path(dir_path, "images", sp)
+    src_lbl_dir <- file.path(dir_path, "labels", sp)
+    if (!dir.exists(src_img_dir) && !dir.exists(src_lbl_dir)) next
+
+    dst_img_dir <- file.path(target_dir, "images", sp)
+    dst_lbl_dir <- file.path(target_dir, "labels", sp)
+    if (!isTRUE(in_place)) {
+      if (isTRUE(copy) && dir.exists(src_img_dir) && !dir.exists(dst_img_dir)) {
+        dir.create(dst_img_dir, recursive = TRUE, showWarnings = FALSE)
+      }
+      if (!dir.exists(dst_lbl_dir)) {
+        dir.create(dst_lbl_dir, recursive = TRUE, showWarnings = FALSE)
+      }
+    }
+
+    if (!isTRUE(in_place) && isTRUE(copy) && dir.exists(src_img_dir)) {
+      src_imgs <- list.files(src_img_dir, pattern = img_patt, full.names = TRUE, ignore.case = TRUE)
+      if (length(src_imgs) > 0L) {
+        file.copy(src_imgs, file.path(dst_img_dir, basename(src_imgs)), overwrite = TRUE)
+      }
+    }
+
+    if (!dir.exists(src_lbl_dir)) next
+    lbl_files <- list.files(src_lbl_dir, pattern = "\\.txt$", full.names = TRUE, ignore.case = TRUE)
+    if (length(lbl_files) == 0L) next
+
+    for (lf in lbl_files) {
+      total_files <- total_files + 1L
+      raw_lines <- readLines(lf, warn = FALSE)
+      raw_lines <- raw_lines[nzchar(trimws(raw_lines))]
+      dest_lf <- file.path(dst_lbl_dir, basename(lf))
+
+      if (length(raw_lines) == 0L) {
+        total_bg_files <- total_bg_files + 1L
+        writeLines(character(0), dest_lf)
+        next
+      }
+
+      det_lines <- character(0)
+      for (ln in raw_lines) {
+        vals <- suppressWarnings(as.numeric(strsplit(trimws(ln), "\\s+")[[1L]]))
+        if (length(vals) < 5L || anyNA(vals)) next
+        cid <- as.integer(vals[1L])
+
+        if (length(vals) == 5L) {
+          xc <- max(0.0, min(1.0, vals[2L]))
+          yc <- max(0.0, min(1.0, vals[3L]))
+          bw <- max(0.0, min(1.0, vals[4L]))
+          bh <- max(0.0, min(1.0, vals[5L]))
+          if (bw <= 1e-6 || bh <= 1e-6) next
+          det_lines <- c(det_lines, sprintf("%d %.6f %.6f %.6f %.6f", cid, xc, yc, bw, bh))
+          total_kept_boxes <- total_kept_boxes + 1L
+          total_objects <- total_objects + 1L
+        } else if (length(vals) >= 7L) {
+          co <- vals[-1L]
+          if (length(co) %% 2L != 0L) co <- co[-length(co)]
+          if (length(co) < 6L) next
+          xs <- pmax(0.0, pmin(1.0, co[seq(1L, length(co), by = 2L)]))
+          ys <- pmax(0.0, pmin(1.0, co[seq(2L, length(co), by = 2L)]))
+          x1 <- min(xs); x2 <- max(xs)
+          y1 <- min(ys); y2 <- max(ys)
+          bw <- x2 - x1
+          bh <- y2 - y1
+          if (bw <= 1e-6 || bh <= 1e-6) next
+          xc <- (x1 + x2) * 0.5
+          yc <- (y1 + y2) * 0.5
+          det_lines <- c(det_lines, sprintf("%d %.6f %.6f %.6f %.6f", cid, xc, yc, bw, bh))
+          total_converted_polys <- total_converted_polys + 1L
+          total_objects <- total_objects + 1L
+        }
+      }
+      writeLines(det_lines, dest_lf)
+    }
+  }
+
+  # Invalidate stale YOLO label caches
+  for (sp in splits) {
+    unlink(file.path(target_dir, "labels", paste0(sp, ".cache")), force = TRUE)
+  }
+
+  test_rel <- if (dir.exists(file.path(target_dir, "images", "test"))) "images/test" else NULL
+  .yolo_write_yaml(target_dir, classes = classes, test_dir = test_rel, task = "detect")
+
+  if (isTRUE(verbose)) {
+    cli::cli_alert_success("Converted segmentation dataset to object detection in {.path {target_dir}}.")
+    cli::cli_bullets(c(
+      "*" = "Label files processed: {total_files} ({total_bg_files} empty background)",
+      "*" = "Polygons converted to bounding boxes: {total_converted_polys}",
+      if (total_kept_boxes > 0L) "*" = "Existing bounding boxes preserved: {total_kept_boxes}",
+      "*" = "Total detection objects: {total_objects}",
+      "v" = "Updated data.yaml (task: detect) and cleared label caches."
+    ))
+  }
+
+  invisible(.yolo_wrap_dataset(target_dir, task = "detect", classes = classes))
+}
+
+#' @rdname yolo_dataset_seg_to_det
+#' @export
+yolo_dataset_to_detect <- yolo_dataset_seg_to_det
+
+#' @rdname yolo_dataset_seg_to_det
+#' @export
+yolo_dataset_segment_to_detect <- yolo_dataset_seg_to_det
 
 
 # 7. DATASET PARTITIONING & RE-SPLITTING (yolo_dataset_split)
@@ -8086,6 +8304,26 @@ yolo_unzip <- yolo_dataset_unzip
     scaled_im <- image_resize(im, width = new_w, height = new_h, filter = filter, verbose = FALSE, plot = FALSE)
     is_raw_im <- is.raw(scaled_im)
 
+    # Mirror-reflect border texture seamlessly (BORDER_REFLECT_101) without 1-pixel stripes
+    if (pad_mode == "reflect") {
+      reflect_idx <- function(idx, n) {
+        if (n <= 1L) return(rep(1L, length(idx)))
+        p <- 2L * (n - 1L)
+        z <- ((idx - 1L) %% p + p) %% p
+        as.integer(ifelse(z >= n, p - z, z) + 1L)
+      }
+      map_x <- reflect_idx(seq_len(target_w) - pad_x, new_w)
+      map_y <- reflect_idx(seq_len(target_h) - pad_y, new_h)
+      st <- if (is_raw_im) "raw" else "double"
+      if (n_ch >= 3L) {
+        arr <- scaled_im[map_x, map_y, 1:n_ch, drop = FALSE]
+        return(as_image(arr, colormode = cm, storage = st))
+      } else {
+        arr <- scaled_im[map_x, map_y, drop = FALSE]
+        return(as_image(arr, colormode = "grayscale", storage = st))
+      }
+    }
+
     # Replicate border pixels outward to simulate expanded natural background
     if (pad_mode == "edge") {
       map_x <- pmax(1L, pmin(new_w, seq_len(target_w) - pad_x))
@@ -8255,10 +8493,11 @@ yolo_unzip <- yolo_dataset_unzip
 #' @param height Optional integer. Target height in pixels. If provided, overrides \code{size}.
 #' @param rel_size Optional numeric. Relative scaling factor as percentage (e.g., \code{50} for 50 percent).
 #' @param mode Character string specifying the resize strategy: \code{"letterbox"} (default, scale preserving aspect ratio and pad canvas), \code{"stretch"} (distort width and height to target dimensions), or \code{"crop"} (scale preserving aspect ratio and center-crop).
-#' @param bg_col Color for canvas padding in \code{"letterbox"} mode when \code{pad_mode = "color"}. Default is \code{"black"}. Can also accept \code{"edge"} or \code{"mean_edge"} as a shortcut to \code{pad_mode}.
+#' @param bg_col Color for canvas padding in \code{"letterbox"} mode when \code{pad_mode = "color"}. Default is \code{"black"}. Can also accept \code{"reflect"}, \code{"edge"}, or \code{"mean_edge"} as a shortcut to \code{pad_mode}.
 #' @param pad_mode Character string specifying how padding areas are filled in \code{"letterbox"} mode:
 #' \itemize{
-#'   \item \code{"edge"} (default): Replicates boundary pixels outward (clamping / border replicate), seamlessly expanding the natural background of the scene (e.g. soil, table, lab paper).
+#'   \item \code{"reflect"} (default): Seamlessly mirrors the image border texture outward (\code{BORDER_REFLECT_101}), continuing the natural background pattern without stretched 1-pixel stripe artifacts.
+#'   \item \code{"edge"}: Replicates boundary pixels outward (clamping / border replicate).
 #'   \item \code{"color"}: Fills padding bars with the solid color specified by \code{bg_col} (default: \code{"black"}).
 #'   \item \code{"mean_edge"}: Fills padding bars with the average color along each adjacent image border.
 #' }
@@ -8303,7 +8542,7 @@ yolo_dataset_resize <- function(data,
                                 rel_size = NULL,
                                 mode = c("letterbox", "stretch", "crop"),
                                 bg_col = "black",
-                                pad_mode = c("edge", "color",  "mean_edge"),
+                                pad_mode = c("reflect", "edge", "color", "mean_edge"),
                                 filter = c("lanczos", "bilinear", "nearest"),
                                 quality = 95,
                                 skip_existing = TRUE,
@@ -8319,10 +8558,12 @@ yolo_dataset_resize <- function(data,
   mode <- match.arg(mode)
   filter <- match.arg(filter)
 
-  # Check if bg_col was used as a shortcut for pad_mode (e.g. bg_col = "edge")
+  # Check if bg_col was used as a shortcut for pad_mode (e.g. bg_col = "reflect" or "edge")
   if (is.character(bg_col) && length(bg_col) == 1L) {
     low_bg <- tolower(trimws(bg_col))
-    if (low_bg %in% c("edge", "border", "replicate")) {
+    if (low_bg %in% c("reflect", "mirror")) {
+      pad_mode <- "reflect"
+    } else if (low_bg %in% c("edge", "border", "replicate")) {
       pad_mode <- "edge"
     } else if (low_bg %in% c("mean_edge", "edge_mean", "mean")) {
       pad_mode <- "mean_edge"
@@ -8828,6 +9069,68 @@ yolo_resize <- yolo_dataset_resize
 #' @export
 yolo_dataset_rescale <- yolo_dataset_resize
 
+.yolo_aug_breakdown <- function(split_records, total_images) {
+  aug_recs <- unlist(lapply(split_records, function(recs) {
+    if (length(recs) == 0L) return(list())
+    keep <- vapply(recs, function(r) identical(r$ptype, "Augmented"), logical(1))
+    recs[keep]
+  }), recursive = FALSE, use.names = FALSE)
+
+  n_aug <- length(aug_recs)
+  if (n_aug == 0L) return(NULL)
+
+  aug_stems <- vapply(aug_recs, function(r) r$stem %||% "", character(1))
+  aug_imgs  <- vapply(aug_recs, function(r) r$img %||% "", character(1))
+  aug_lbls  <- vapply(aug_recs, function(r) r$lbl %||% "", character(1))
+  tags <- sub("^.*_aug[0-9]+_?", "", aug_stems, ignore.case = TRUE)
+
+  parse_one_tag <- function(tg) {
+    if (!nzchar(tg)) return("untagged")
+    ops <- character(0)
+    if (grepl("(^|_)mosaic(_|$)", tg, ignore.case = TRUE))   ops <- c(ops, "mosaic")
+    if (grepl("(^|_)mixup(_|$)", tg, ignore.case = TRUE))    ops <- c(ops, "mixup")
+    if (grepl("(^|_)cutmix(_|$)", tg, ignore.case = TRUE))   ops <- c(ops, "cutmix")
+    if (grepl("(^|_)perm_", tg, ignore.case = TRUE))         ops <- c(ops, "permute")
+    if (grepl("(^|_)fliph(_|$)", tg, ignore.case = TRUE))    ops <- c(ops, "flip_h")
+    if (grepl("(^|_)flipv(_|$)", tg, ignore.case = TRUE))    ops <- c(ops, "flip_v")
+    if (grepl("(^|_)persp_", tg, ignore.case = TRUE))        ops <- c(ops, "perspective")
+    if (grepl("(^|_)shear_", tg, ignore.case = TRUE))        ops <- c(ops, "shear")
+    if (grepl("(^|_)rot_?[0-9]+(_|$)", tg, ignore.case = TRUE)) ops <- c(ops, "rotate")
+    if (grepl("(^|_)scale[0-9]+(_|$)", tg, ignore.case = TRUE)) ops <- c(ops, "scale")
+    if (grepl("(^|_)bgr(_|$)", tg, ignore.case = TRUE))      ops <- c(ops, "bgr")
+    if (grepl("(^|_)bright(_|$)", tg, ignore.case = TRUE))   ops <- c(ops, "brightness")
+    if (grepl("(^|_)contrast(_|$)", tg, ignore.case = TRUE)) ops <- c(ops, "contrast")
+    if (grepl("(^|_)noise(_|$)", tg, ignore.case = TRUE))    ops <- c(ops, "noise")
+    if (grepl("(^|_)blur(_|$)", tg, ignore.case = TRUE))     ops <- c(ops, "blur")
+    if (grepl("(^|_)cutout_", tg, ignore.case = TRUE))       ops <- c(ops, "cutout")
+    if (length(ops) == 0L) return(tg)
+    paste(ops, collapse = " + ")
+  }
+
+  combos <- vapply(tags, parse_one_tag, character(1), USE.NAMES = FALSE)
+  tbl <- sort(table(combos), decreasing = TRUE)
+  cnts <- as.integer(tbl)
+  df <- data.frame(
+    Augmentation = names(tbl),
+    Images = cnts,
+    Pct_Augmented = round(cnts / n_aug * 100, 1),
+    Pct_Dataset = if (total_images > 0L) round(cnts / total_images * 100, 1) else rep(0.0, length(cnts)),
+    stringsAsFactors = FALSE
+  )
+  files_map <- lapply(names(tbl), function(cmb) {
+    idx <- which(combos == cmb)
+    data.frame(
+      stem = aug_stems[idx],
+      file = basename(aug_imgs[idx]),
+      path = normalizePath(aug_imgs[idx], winslash = "/", mustWork = FALSE),
+      lbl  = aug_lbls[idx],
+      stringsAsFactors = FALSE
+    )
+  })
+  names(files_map) <- names(tbl)
+  attr(df, "files_map") <- files_map
+  df
+}
 
 # ==============================================================================
 # 13. COMPREHENSIVE DATASET PROFILING & DESCRIPTION (yolo_dataset_describe)
@@ -8885,6 +9188,7 @@ yolo_dataset_rescale <- yolo_dataset_resize
 #'   \item \code{total_synthetic}: Count of synthetic background images (\code{synth_bg_}).
 #'   \item \code{total_tiled}: Count of sliced/tiled crop images (\code{_tile_}).
 #'   \item \code{provenance_summary}: A \code{data.frame} detailing image counts and percentages by origin (Original, Augmented, Synthetic, Tiled) across splits.
+#'   \item \code{augmentation_summary}: A \code{data.frame} breaking down augmented images by transformation or combination (e.g. \code{perspective}, \code{perspective + noise}, \code{shear}), with image counts and shares (or \code{NULL} when no augmented images exist).
 #'   \item \code{splits_summary}: A \code{data.frame} summarizing images, background ratios, and object counts per split.
 #'   \item \code{classes_summary}: A \code{data.frame} detailing object frequencies, proportions, image occurrences, and spatial sizes per class.
 #'   \item \code{density_summary}: A \code{data.frame} categorizing images into object count density buckets.
@@ -8971,7 +9275,7 @@ yolo_dataset_describe <- function(data,
           for (f in fls) {
             stem <- tools::file_path_sans_ext(basename(f))
             is_aug <- grepl("_aug\\d+", stem, ignore.case = TRUE)
-            is_synth <- grepl("(^synth_bg_|^synth_|_synth_|_synth$)", stem, ignore.case = TRUE)
+            is_synth <- grepl("(^synth_bg_|^synth_|_synth_|_synth$|^scramble_|_scramble_|_scramble$)", stem, ignore.case = TRUE)
             is_tile <- grepl("(_tile_\\d+_\\d+|_tile_)", stem, ignore.case = TRUE)
             ptype <- if (is_aug) "Augmented" else if (is_synth) "Synthetic_BG" else if (is_tile) "Tiled" else "Original"
             class_split_prov[ptype, sp] <- class_split_prov[ptype, sp] + 1L
@@ -9113,6 +9417,7 @@ yolo_dataset_describe <- function(data,
       n_boxes = 0L,
       n_polygons = 0L,
       provenance_summary = prov_df,
+      augmentation_summary = .yolo_aug_breakdown(split_records, total_images),
       formats_summary = formats_df,
       density_summary = NULL,
       scale_summary = NULL,
@@ -9194,7 +9499,7 @@ yolo_dataset_describe <- function(data,
     lbl_exists <- file.exists(lbl_cands)
 
     is_aug <- grepl("_aug\\d+", stems, ignore.case = TRUE)
-    is_synth <- grepl("(^synth_bg_|^synth_|_synth_|_synth$)", stems, ignore.case = TRUE)
+    is_synth <- grepl("(^synth_bg_|^synth_|_synth_|_synth$|^scramble_|_scramble_|_scramble$)", stems, ignore.case = TRUE)
     is_tile <- grepl("(_tile_\\d+_\\d+|_tile_)", stems, ignore.case = TRUE)
     ptypes <- ifelse(is_aug, "Augmented", ifelse(is_synth, "Synthetic_BG", ifelse(is_tile, "Tiled", "Original")))
 
@@ -9465,6 +9770,7 @@ yolo_dataset_describe <- function(data,
     n_boxes = n_boxes_total,
     n_polygons = n_polys_total,
     provenance_summary = prov_df,
+    augmentation_summary = .yolo_aug_breakdown(split_records, total_imgs_all),
     formats_summary = formats_df,
     density_summary = density_df,
     scale_summary = scale_df,
@@ -9546,6 +9852,16 @@ print.yolo_dataset_desc <- function(x, ...) {
     cat("\n")
     cli::cli_h2("Dataset Provenance & Composition")
     print(x$provenance_summary, row.names = FALSE)
+  }
+
+  if (!is.null(x$augmentation_summary) && nrow(x$augmentation_summary) > 0L) {
+    cat("\n")
+    cli::cli_alert_info("Augmentation breakdown ({x$total_augmented} augmented image{?s}):")
+    aug_show <- utils::head(x$augmentation_summary, 20L)
+    print(aug_show, row.names = FALSE)
+    if (nrow(x$augmentation_summary) > 20L) {
+      cli::cli_alert_info("... and {nrow(x$augmentation_summary) - 20L} more combination(s). Inspect {.code x$augmentation_summary} for the full table.")
+    }
   }
 
   cat("\n")
