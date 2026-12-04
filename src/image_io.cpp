@@ -1101,6 +1101,46 @@ static void draw_hud_modern(
         size_t cp = t.find(':');
         item.value = (cp != std::string::npos) ? trim_str(t.substr(cp + 1)) : t;
         item.val_r = 255; item.val_g = 160; item.val_b = 120; // Warm Coral
+      } else if (t_lower.rfind("mask cov", 0) == 0 || t_lower.rfind("cov", 0) == 0) {
+        item.label = (t_lower.rfind("mask cov", 0) == 0) ? "MASK COV" : "COV";
+        size_t cp = t.find(':');
+        item.value = (cp != std::string::npos) ? trim_str(t.substr(cp + 1)) : t;
+        item.val_r = 255; item.val_g = 160; item.val_b = 120; // Warm Coral
+      } else if (t_lower.rfind("area", 0) == 0) {
+        item.label = "AREA";
+        size_t cp = t.find(':');
+        item.value = (cp != std::string::npos) ? trim_str(t.substr(cp + 1)) : t;
+        item.val_r = 210; item.val_g = 180; item.val_b = 255; // Soft Lavender
+      } else if (t_lower.rfind("perim", 0) == 0) {
+        item.label = "PERIM";
+        size_t cp = t.find(':');
+        item.value = (cp != std::string::npos) ? trim_str(t.substr(cp + 1)) : t;
+        item.val_r = 100; item.val_g = 240; item.val_b = 200; // Mint Aqua
+      } else if (t_lower.rfind("dims", 0) == 0) {
+        item.label = "DIMS";
+        size_t cp = t.find(':');
+        item.value = (cp != std::string::npos) ? trim_str(t.substr(cp + 1)) : t;
+        item.val_r = 255; item.val_g = 215; item.val_b = 110; // Warm Gold
+      } else if (t_lower.rfind("circ", 0) == 0) {
+        item.label = "CIRC";
+        size_t cp = t.find(':');
+        item.value = (cp != std::string::npos) ? trim_str(t.substr(cp + 1)) : t;
+        item.val_r = 245; item.val_g = 165; item.val_b = 225; // Orchid Pink
+      } else if (t_lower.rfind("shape", 0) == 0) {
+        item.label = "SHAPE";
+        size_t cp = t.find(':');
+        item.value = (cp != std::string::npos) ? trim_str(t.substr(cp + 1)) : t;
+        item.val_r = 175; item.val_g = 200; item.val_b = 255; // Sky Violet
+      } else if (t_lower.find(" seg") != std::string::npos || t_lower.rfind("segments", 0) == 0) {
+        item.label = "SEGMENTS";
+        size_t cp = t.find(':');
+        if (cp != std::string::npos) {
+          item.value = trim_str(t.substr(cp + 1));
+        } else {
+          size_t sp = t_lower.find(" seg");
+          item.value = (sp != std::string::npos) ? trim_str(t.substr(0, sp)) : t;
+        }
+        item.val_r = 100; item.val_g = 240; item.val_b = 200; // Mint Aqua
       } else if (t_lower.find("det") != std::string::npos || t_lower.rfind("objects", 0) == 0) {
         item.label = "OBJECTS";
         size_t dp = t.find(':');
@@ -1126,37 +1166,49 @@ static void draw_hud_modern(
 
   if (items.empty()) return;
 
+  int margin = 14;
   double scale = std::max(0.4, font_scale);
-  auto S = [scale](double v) -> int { return std::max(1, (int)std::round(v * scale)); };
+  auto S = [&scale](double v) -> int { return std::max(1, (int)std::round(v * scale)); };
 
   int card_w = 0, card_h = 0;
   bool is_vertical = (hud_layout != "horizontal" && hud_layout != "horiz");
   bool has_spark = detailed_telemetry && sparkline.isNotNull();
 
   if (is_vertical) {
-    int max_label_w = 0, max_val_w = 0;
-    int num_dividers = 0;
-    for (size_t k = 0; k < items.size(); ++k) {
-      int lw = get_text_width_modern(items[k].label, scale);
-      int vw = get_text_width_modern(items[k].value, scale);
-      if (lw > max_label_w) max_label_w = lw;
-      if (vw > max_val_w) max_val_w = vw;
-      if (detailed_telemetry) {
-        if (items[k].label.find("GUI") != std::string::npos ||
-            (items[k].label == "LATENCY" && (k + 1 >= items.size() || items[k + 1].label.find("INF") == std::string::npos)) ||
-            items[k].label == "MOTION" ||
-            items[k].label == "COUNTED" ||
-            items[k].label == "ROI OCC") {
-          num_dividers++;
+    auto compute_vert_dims = [&](double sc) {
+      auto Sc = [sc](double v) -> int { return std::max(1, (int)std::round(v * sc)); };
+      int max_label_w = 0, max_val_w = 0;
+      int num_dividers = 0;
+      for (size_t k = 0; k < items.size(); ++k) {
+        int lw = get_text_width_modern(items[k].label, sc);
+        int vw = get_text_width_modern(items[k].value, sc);
+        if (lw > max_label_w) max_label_w = lw;
+        if (vw > max_val_w) max_val_w = vw;
+        if (detailed_telemetry) {
+          if (items[k].label.find("GUI") != std::string::npos ||
+              (items[k].label == "LATENCY" && (k + 1 >= items.size() || items[k + 1].label.find("INF") == std::string::npos)) ||
+              items[k].label == "MOTION" ||
+              items[k].label == "COUNTED" ||
+              items[k].label == "ROI OCC" ||
+              items[k].label == "MASK COV") {
+            num_dividers++;
+          }
         }
       }
+      int cw = std::max(Sc(140), max_label_w + max_val_w + Sc(24));
+      if (detailed_telemetry) {
+        cw = std::max(cw, Sc(260));
+      }
+      int spark_extra = has_spark ? Sc(130) : 0;
+      int ch = Sc(28 + (int)items.size() * 19 + num_dividers * 6 + 10) + spark_extra;
+      card_w = cw;
+      card_h = ch;
+    };
+    compute_vert_dims(scale);
+    if (orig_h > 2 * margin + 60 && card_h > orig_h - 2 * margin) {
+      scale = std::max(0.35, scale * (double)(orig_h - 2 * margin) / (double)card_h);
+      compute_vert_dims(scale);
     }
-    card_w = std::max(S(140), max_label_w + max_val_w + S(24));
-    if (detailed_telemetry) {
-      card_w = std::max(card_w, S(260));
-    }
-    int spark_extra = has_spark ? S(130) : 0;
-    card_h = S(28 + (int)items.size() * 19 + num_dividers * 6 + 10) + spark_extra;
   } else {
     // Horizontal layout
     int content_w = S(26); // dot + padding
@@ -1170,7 +1222,6 @@ static void draw_hud_modern(
   }
 
   // 2. Position calculation
-  int margin = 14;
   std::string pos_str = hud_pos;
   for (size_t k = 0; k < pos_str.size(); ++k) pos_str[k] = (char)::tolower(pos_str[k]);
 
@@ -1276,7 +1327,8 @@ static void draw_hud_modern(
             (items[k].label == "LATENCY" && items[k + 1].label.find("INF") == std::string::npos) ||
             items[k].label == "MOTION" ||
             items[k].label == "COUNTED" ||
-            items[k].label == "ROI OCC") {
+            items[k].label == "ROI OCC" ||
+            items[k].label == "MASK COV") {
           draw_line_rgb(p, orig_w, orig_h, x1 + S(8), cur_y - S(2), x2 - S(8), cur_y - S(2), 1, 35, 55, 78);
           cur_y += S(6);
         }

@@ -444,20 +444,31 @@ If \code{return_data = TRUE}, an object of class \code{c("pliman_video_detect", 
 \code{avg_abundance_frame} (\eqn{\bar{N}}), \code{max_abundance_frame} (\eqn{N_{\text{peak}}}),
 \code{peak_frame} (\eqn{t_{\text{peak}}}), \code{peak_time_sec} (\eqn{T_{\text{peak}}}),
 \code{shannon_index} (\eqn{H'}), \code{simpson_index} (\eqn{1-D}), \code{pielou_evenness} (\eqn{J'}),
-and optionally \code{total_counted} (when \code{count_line} is used).
+optionally \code{total_counted} (when \code{count_line} is used), and (when using instance segmentation
+models) mask morphometric summaries: \code{mean_area}, \code{sd_area}, \code{cv_area}, \code{mean_perimeter},
+\code{mean_length}, \code{mean_width}, \code{mean_circularity}, \code{mean_eccentricity}, \code{mean_asp_ratio},
+\code{mean_mask_coverage}, and \code{max_mask_coverage}.
 \item \code{by_class}: A \code{data.frame} sorted by total detections detailing per-class metrics:
 \code{class}, \code{total_detections} (\eqn{n_c}), \code{relative_abundance} (\eqn{p_c}, \\%),
 \code{unique_objects} (\eqn{U_c}), \code{n_frames_present} (\eqn{F_c}), \code{occurrence_rate} (\eqn{O_c}, \\%),
 \code{mean_abundance_when_present} (\eqn{\bar{n}_{c, \text{present}}}), \code{mean_abundance_overall} (\eqn{\bar{n}_{c, \text{overall}}}),
 \code{max_per_frame}, \code{mean_confidence} (\eqn{\bar{s}_c}), \code{first_seen_sec} (\eqn{t_{\text{first}, c}}),
-\code{last_seen_sec} (\eqn{t_{\text{last}, c}}), and optionally \code{total_counted}.
+\code{last_seen_sec} (\eqn{t_{\text{last}, c}}), optionally \code{total_counted}, and (when using instance
+segmentation models) per-class mask morphometrics: \code{mean_area}, \code{sd_area}, \code{cv_area},
+\code{mean_perimeter}, \code{mean_radius}, \code{mean_length}, \code{mean_width}, \code{mean_circularity},
+\code{mean_eccentricity}, \code{mean_asp_ratio}, and \code{mean_coverage_pct}.
 \item \code{unique_objects}: A \code{data.frame} aggregating every unique tracked object across all observed frames:
 \code{id}, \code{label}, \code{n_frames}, \code{first_frame}, \code{last_frame}, \code{duration_sec}, \code{mean_score},
-and (when using instance segmentation models) detailed morphological shape features:
-\code{area} (in pixels), \code{area_sd}, \code{perimeter}, \code{radius_mean}, \code{length}, \code{width}, \code{circularity}, \code{eccentricity}, and \code{asp_ratio}.
+kinematic summaries (\code{distance_px}, \code{displacement_px}, \code{straightness}, \code{mean_speed_px_s}),
+and (when using instance segmentation models) detailed mask morphological features:
+\code{area} (in pixels), \code{area_sd}, \code{area_cv}, \code{perimeter}, \code{radius_mean}, \code{length}, \code{width},
+\code{circularity}, \code{eccentricity}, and \code{asp_ratio}.
 \item \code{temporal}: A \code{data.frame} of frame-by-frame time series at resolution \eqn{t \in \{1, \dots, F\}}:
 \code{frame}, \code{timestamp} (in seconds), instantaneous \code{abundance} (\eqn{N_t}), instantaneous \code{richness} (\eqn{S_t}),
-instantaneous \code{shannon} diversity (\eqn{H'_t}), and individual count columns for every detected class.
+instantaneous \code{shannon} diversity (\eqn{H'_t}), individual count columns for every detected class,
+and (when using instance segmentation models) per-frame mask morphometry and coverage:
+\code{total_area}, \code{mask_coverage}, \code{mean_area}, \code{sd_area}, \code{mean_perimeter}, \code{mean_length},
+\code{mean_width}, \code{mean_circularity}, \code{mean_eccentricity}, and \code{mean_asp_ratio}.
 \item \code{cumulative}: A \code{data.frame} of cumulative progression:
 \code{frame}, \code{timestamp}, \code{cumulative_detections} (\eqn{N_{\text{cum}}(t)}),
 \code{cumulative_richness} (Species Accumulation Curve / Collector's Curve, \eqn{S_{\text{cum}}(t)}),
@@ -468,10 +479,12 @@ and optionally \code{cumulative_unique_objects} (\eqn{U_{\text{cum}}(t)}).
 \code{berger_parker_d} (\eqn{d}), \code{mean_richness_per_frame}, and \code{mean_abundance_per_frame}.
 \item \code{detections}: A \code{data.frame} of all raw candidate detections across all frames:
 \code{frame}, \code{timestamp}, \code{id}, \code{xmin}, \code{ymin}, \code{xmax}, \code{ymax}, \code{label}, \code{score}, and \code{class_id}
-(plus shape features when running segmentation models).
-\item \code{crossings}: (Optional) A \code{data.frame} of virtual tripwire crossing events when \code{count_line} is specified.
+(plus mask morphometry columns \code{area}, \code{perimeter}, \code{radius_mean}, \code{length}, \code{width},
+\code{circularity}, \code{eccentricity}, \code{asp_ratio} when running instance segmentation models).
+\item \code{crossings}: (Optional) A \code{data.frame} of virtual tripwire crossing events when \code{count_line} is specified
+(including mask morphometric attributes for instance segmentation models).
 \item \code{keypoints}: (Optional) A \code{data.frame} of 17 keypoint anatomical landmarks when running pose estimation models.
-\item \code{roi}, \code{roi_mode}, \code{count_line}, \code{output}: Additional metadata reflecting execution configuration.
+\item \code{task}, \code{roi}, \code{roi_mode}, \code{count_line}, \code{output}: Additional metadata reflecting execution configuration.
 }
 If \code{return_data = FALSE}, returns \code{invisible(NULL)}.
 }
@@ -628,6 +641,7 @@ The returned object has class \code{c("pliman_video_detect", "list")} and provid
 \item \code{"richness"}: Step-function curve of class richness over time.
 \item \code{"cumulative"}: Two-panel plot of the Species Accumulation Curve (Collector's Curve) and cumulative detection volume.
 \item \code{"class"}: Horizontal barplot displaying total detections and relative abundance percentages for each class.
+\item \code{"morphometry"}: 2x2 diagnostic grid of mask area, frame/ROI mask coverage percentage, mean length/width, and circularity/eccentricity over time (for instance segmentation models).
 \item \code{"all"}: 2x2 multi-panel overview combining abundance, richness, class distribution, and the Collector's Curve.
 }
 \item \code{summary(x)}: Formats and displays an overview table with video metadata, ecological metrics, and class distribution.

@@ -2311,6 +2311,19 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// onnx_reserve_vram_cpp
+Rcpp::List onnx_reserve_vram_cpp(std::string keep_model_path, double need_mb, int device_id);
+RcppExport SEXP _pliman_onnx_reserve_vram_cpp(SEXP keep_model_pathSEXP, SEXP need_mbSEXP, SEXP device_idSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type keep_model_path(keep_model_pathSEXP);
+    Rcpp::traits::input_parameter< double >::type need_mb(need_mbSEXP);
+    Rcpp::traits::input_parameter< int >::type device_id(device_idSEXP);
+    rcpp_result_gen = Rcpp::wrap(onnx_reserve_vram_cpp(keep_model_path, need_mb, device_id));
+    return rcpp_result_gen;
+END_RCPP
+}
 // onnx_clear_encoder_cache_cpp
 void onnx_clear_encoder_cache_cpp();
 RcppExport SEXP _pliman_onnx_clear_encoder_cache_cpp() {
@@ -2538,6 +2551,49 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< bool >::type use_gpu(use_gpuSEXP);
     Rcpp::traits::input_parameter< int >::type device_id(device_idSEXP);
     rcpp_result_gen = Rcpp::wrap(run_yolo_sem_cpp(tensor_vec, in_w, in_h, orig_w, orig_h, model_path, lib_path, num_threads, use_gpu, device_id));
+    return rcpp_result_gen;
+END_RCPP
+}
+// run_panoptic_cpp
+Rcpp::List run_panoptic_cpp(Rcpp::NumericVector tensor_vec, int in_size, int valid_w, int valid_h, int orig_w, int orig_h, std::string model_path, std::string lib_path, Rcpp::IntegerVector thing_ids, double score_threshold, double overlap_threshold, double mask_threshold, bool fuse_stuff, int num_threads, bool use_gpu, int device_id);
+RcppExport SEXP _pliman_run_panoptic_cpp(SEXP tensor_vecSEXP, SEXP in_sizeSEXP, SEXP valid_wSEXP, SEXP valid_hSEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP model_pathSEXP, SEXP lib_pathSEXP, SEXP thing_idsSEXP, SEXP score_thresholdSEXP, SEXP overlap_thresholdSEXP, SEXP mask_thresholdSEXP, SEXP fuse_stuffSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type tensor_vec(tensor_vecSEXP);
+    Rcpp::traits::input_parameter< int >::type in_size(in_sizeSEXP);
+    Rcpp::traits::input_parameter< int >::type valid_w(valid_wSEXP);
+    Rcpp::traits::input_parameter< int >::type valid_h(valid_hSEXP);
+    Rcpp::traits::input_parameter< int >::type orig_w(orig_wSEXP);
+    Rcpp::traits::input_parameter< int >::type orig_h(orig_hSEXP);
+    Rcpp::traits::input_parameter< std::string >::type model_path(model_pathSEXP);
+    Rcpp::traits::input_parameter< std::string >::type lib_path(lib_pathSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type thing_ids(thing_idsSEXP);
+    Rcpp::traits::input_parameter< double >::type score_threshold(score_thresholdSEXP);
+    Rcpp::traits::input_parameter< double >::type overlap_threshold(overlap_thresholdSEXP);
+    Rcpp::traits::input_parameter< double >::type mask_threshold(mask_thresholdSEXP);
+    Rcpp::traits::input_parameter< bool >::type fuse_stuff(fuse_stuffSEXP);
+    Rcpp::traits::input_parameter< int >::type num_threads(num_threadsSEXP);
+    Rcpp::traits::input_parameter< bool >::type use_gpu(use_gpuSEXP);
+    Rcpp::traits::input_parameter< int >::type device_id(device_idSEXP);
+    rcpp_result_gen = Rcpp::wrap(run_panoptic_cpp(tensor_vec, in_size, valid_w, valid_h, orig_w, orig_h, model_path, lib_path, thing_ids, score_threshold, overlap_threshold, mask_threshold, fuse_stuff, num_threads, use_gpu, device_id));
+    return rcpp_result_gen;
+END_RCPP
+}
+// panoptic_overlay_cpp
+Rcpp::NumericVector panoptic_overlay_cpp(Rcpp::NumericVector img, Rcpp::IntegerMatrix ids, Rcpp::NumericMatrix cols, double alpha, Rcpp::NumericVector border, double border_w, double scale);
+RcppExport SEXP _pliman_panoptic_overlay_cpp(SEXP imgSEXP, SEXP idsSEXP, SEXP colsSEXP, SEXP alphaSEXP, SEXP borderSEXP, SEXP border_wSEXP, SEXP scaleSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type img(imgSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerMatrix >::type ids(idsSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type cols(colsSEXP);
+    Rcpp::traits::input_parameter< double >::type alpha(alphaSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type border(borderSEXP);
+    Rcpp::traits::input_parameter< double >::type border_w(border_wSEXP);
+    Rcpp::traits::input_parameter< double >::type scale(scaleSEXP);
+    rcpp_result_gen = Rcpp::wrap(panoptic_overlay_cpp(img, ids, cols, alpha, border, border_w, scale));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -3068,8 +3124,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // update_tracker_cpp
-Rcpp::List update_tracker_cpp(Rcpp::NumericVector xmin, Rcpp::NumericVector ymin, Rcpp::NumericVector xmax, Rcpp::NumericVector ymax, Rcpp::CharacterVector labels, Rcpp::NumericVector scores, Rcpp::List state, Rcpp::Nullable<Rcpp::NumericVector> count_line, Rcpp::Nullable<Rcpp::NumericVector> roi, double max_dist, double min_iou, int max_lost, int max_history, double current_time, int frame_w, int frame_h, Rcpp::Nullable<Rcpp::IntegerVector> class_ids, Rcpp::Nullable<Rcpp::IntegerVector> mask_ids, bool interpolate_box, bool interpolate_mask, int min_hits);
-RcppExport SEXP _pliman_update_tracker_cpp(SEXP xminSEXP, SEXP yminSEXP, SEXP xmaxSEXP, SEXP ymaxSEXP, SEXP labelsSEXP, SEXP scoresSEXP, SEXP stateSEXP, SEXP count_lineSEXP, SEXP roiSEXP, SEXP max_distSEXP, SEXP min_iouSEXP, SEXP max_lostSEXP, SEXP max_historySEXP, SEXP current_timeSEXP, SEXP frame_wSEXP, SEXP frame_hSEXP, SEXP class_idsSEXP, SEXP mask_idsSEXP, SEXP interpolate_boxSEXP, SEXP interpolate_maskSEXP, SEXP min_hitsSEXP) {
+Rcpp::List update_tracker_cpp(Rcpp::NumericVector xmin, Rcpp::NumericVector ymin, Rcpp::NumericVector xmax, Rcpp::NumericVector ymax, Rcpp::CharacterVector labels, Rcpp::NumericVector scores, Rcpp::List state, Rcpp::Nullable<Rcpp::NumericVector> count_line, Rcpp::Nullable<Rcpp::NumericVector> roi, double max_dist, double min_iou, int max_lost, int max_history, double current_time, int frame_w, int frame_h, Rcpp::Nullable<Rcpp::IntegerVector> class_ids, Rcpp::Nullable<Rcpp::IntegerVector> mask_ids, bool interpolate_box, bool interpolate_mask, int min_hits, Rcpp::Nullable<Rcpp::NumericMatrix> seg_stats);
+RcppExport SEXP _pliman_update_tracker_cpp(SEXP xminSEXP, SEXP yminSEXP, SEXP xmaxSEXP, SEXP ymaxSEXP, SEXP labelsSEXP, SEXP scoresSEXP, SEXP stateSEXP, SEXP count_lineSEXP, SEXP roiSEXP, SEXP max_distSEXP, SEXP min_iouSEXP, SEXP max_lostSEXP, SEXP max_historySEXP, SEXP current_timeSEXP, SEXP frame_wSEXP, SEXP frame_hSEXP, SEXP class_idsSEXP, SEXP mask_idsSEXP, SEXP interpolate_boxSEXP, SEXP interpolate_maskSEXP, SEXP min_hitsSEXP, SEXP seg_statsSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -3094,7 +3150,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< bool >::type interpolate_box(interpolate_boxSEXP);
     Rcpp::traits::input_parameter< bool >::type interpolate_mask(interpolate_maskSEXP);
     Rcpp::traits::input_parameter< int >::type min_hits(min_hitsSEXP);
-    rcpp_result_gen = Rcpp::wrap(update_tracker_cpp(xmin, ymin, xmax, ymax, labels, scores, state, count_line, roi, max_dist, min_iou, max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids, interpolate_box, interpolate_mask, min_hits));
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::NumericMatrix> >::type seg_stats(seg_statsSEXP);
+    rcpp_result_gen = Rcpp::wrap(update_tracker_cpp(xmin, ymin, xmax, ymax, labels, scores, state, count_line, roi, max_dist, min_iou, max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids, interpolate_box, interpolate_mask, min_hits, seg_stats));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -3120,8 +3177,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // tracker_update_cpp
-Rcpp::List tracker_update_cpp(SEXP tracker, Rcpp::NumericVector xmin, Rcpp::NumericVector ymin, Rcpp::NumericVector xmax, Rcpp::NumericVector ymax, Rcpp::CharacterVector labels, Rcpp::NumericVector scores, Rcpp::Nullable<Rcpp::NumericVector> count_line, Rcpp::Nullable<Rcpp::NumericVector> roi, double max_dist, double min_iou, int max_lost, int max_history, double current_time, int frame_w, int frame_h, Rcpp::Nullable<Rcpp::IntegerVector> class_ids, Rcpp::Nullable<Rcpp::IntegerVector> mask_ids, bool interpolate_box, bool interpolate_mask, int min_hits);
-RcppExport SEXP _pliman_tracker_update_cpp(SEXP trackerSEXP, SEXP xminSEXP, SEXP yminSEXP, SEXP xmaxSEXP, SEXP ymaxSEXP, SEXP labelsSEXP, SEXP scoresSEXP, SEXP count_lineSEXP, SEXP roiSEXP, SEXP max_distSEXP, SEXP min_iouSEXP, SEXP max_lostSEXP, SEXP max_historySEXP, SEXP current_timeSEXP, SEXP frame_wSEXP, SEXP frame_hSEXP, SEXP class_idsSEXP, SEXP mask_idsSEXP, SEXP interpolate_boxSEXP, SEXP interpolate_maskSEXP, SEXP min_hitsSEXP) {
+Rcpp::List tracker_update_cpp(SEXP tracker, Rcpp::NumericVector xmin, Rcpp::NumericVector ymin, Rcpp::NumericVector xmax, Rcpp::NumericVector ymax, Rcpp::CharacterVector labels, Rcpp::NumericVector scores, Rcpp::Nullable<Rcpp::NumericVector> count_line, Rcpp::Nullable<Rcpp::NumericVector> roi, double max_dist, double min_iou, int max_lost, int max_history, double current_time, int frame_w, int frame_h, Rcpp::Nullable<Rcpp::IntegerVector> class_ids, Rcpp::Nullable<Rcpp::IntegerVector> mask_ids, bool interpolate_box, bool interpolate_mask, int min_hits, Rcpp::Nullable<Rcpp::NumericMatrix> seg_stats);
+RcppExport SEXP _pliman_tracker_update_cpp(SEXP trackerSEXP, SEXP xminSEXP, SEXP yminSEXP, SEXP xmaxSEXP, SEXP ymaxSEXP, SEXP labelsSEXP, SEXP scoresSEXP, SEXP count_lineSEXP, SEXP roiSEXP, SEXP max_distSEXP, SEXP min_iouSEXP, SEXP max_lostSEXP, SEXP max_historySEXP, SEXP current_timeSEXP, SEXP frame_wSEXP, SEXP frame_hSEXP, SEXP class_idsSEXP, SEXP mask_idsSEXP, SEXP interpolate_boxSEXP, SEXP interpolate_maskSEXP, SEXP min_hitsSEXP, SEXP seg_statsSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -3146,7 +3203,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< bool >::type interpolate_box(interpolate_boxSEXP);
     Rcpp::traits::input_parameter< bool >::type interpolate_mask(interpolate_maskSEXP);
     Rcpp::traits::input_parameter< int >::type min_hits(min_hitsSEXP);
-    rcpp_result_gen = Rcpp::wrap(tracker_update_cpp(tracker, xmin, ymin, xmax, ymax, labels, scores, count_line, roi, max_dist, min_iou, max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids, interpolate_box, interpolate_mask, min_hits));
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::NumericMatrix> >::type seg_stats(seg_statsSEXP);
+    rcpp_result_gen = Rcpp::wrap(tracker_update_cpp(tracker, xmin, ymin, xmax, ymax, labels, scores, count_line, roi, max_dist, min_iou, max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids, interpolate_box, interpolate_mask, min_hits, seg_stats));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -3899,6 +3957,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_pliman_gpu_info_cpp", (DL_FUNC) &_pliman_pliman_gpu_info_cpp, 0},
     {"_pliman_clear_onnx_sessions_cpp", (DL_FUNC) &_pliman_clear_onnx_sessions_cpp, 0},
     {"_pliman_onnx_evict_session_cpp", (DL_FUNC) &_pliman_onnx_evict_session_cpp, 1},
+    {"_pliman_onnx_reserve_vram_cpp", (DL_FUNC) &_pliman_onnx_reserve_vram_cpp, 3},
     {"_pliman_onnx_clear_encoder_cache_cpp", (DL_FUNC) &_pliman_onnx_clear_encoder_cache_cpp, 0},
     {"_pliman_pliman_zncc_fft_stats_cpp", (DL_FUNC) &_pliman_pliman_zncc_fft_stats_cpp, 0},
     {"_pliman_pliman_omp_max_threads_cpp", (DL_FUNC) &_pliman_pliman_omp_max_threads_cpp, 0},
@@ -3914,6 +3973,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_inspect_onnx_model_cpp", (DL_FUNC) &_pliman_inspect_onnx_model_cpp, 2},
     {"_pliman_run_depth_anything_cpp", (DL_FUNC) &_pliman_run_depth_anything_cpp, 10},
     {"_pliman_run_yolo_sem_cpp", (DL_FUNC) &_pliman_run_yolo_sem_cpp, 10},
+    {"_pliman_run_panoptic_cpp", (DL_FUNC) &_pliman_run_panoptic_cpp, 16},
+    {"_pliman_panoptic_overlay_cpp", (DL_FUNC) &_pliman_panoptic_overlay_cpp, 7},
     {"_pliman_run_dinov2_cpp", (DL_FUNC) &_pliman_run_dinov2_cpp, 10},
     {"_pliman_get_onnx_model_io_shape_cpp", (DL_FUNC) &_pliman_get_onnx_model_io_shape_cpp, 5},
     {"_pliman_yolo_prefetch_cpp", (DL_FUNC) &_pliman_yolo_prefetch_cpp, 7},
@@ -3944,10 +4005,10 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_pliman_clock_ms_cpp", (DL_FUNC) &_pliman_pliman_clock_ms_cpp, 0},
     {"_pliman_pliman_clock_info_cpp", (DL_FUNC) &_pliman_pliman_clock_info_cpp, 0},
     {"_pliman_pliman_process_memory_cpp", (DL_FUNC) &_pliman_pliman_process_memory_cpp, 0},
-    {"_pliman_update_tracker_cpp", (DL_FUNC) &_pliman_update_tracker_cpp, 21},
+    {"_pliman_update_tracker_cpp", (DL_FUNC) &_pliman_update_tracker_cpp, 22},
     {"_pliman_tracker_create_cpp", (DL_FUNC) &_pliman_tracker_create_cpp, 0},
     {"_pliman_tracker_configure_cpp", (DL_FUNC) &_pliman_tracker_configure_cpp, 2},
-    {"_pliman_tracker_update_cpp", (DL_FUNC) &_pliman_tracker_update_cpp, 21},
+    {"_pliman_tracker_update_cpp", (DL_FUNC) &_pliman_tracker_update_cpp, 22},
     {"_pliman_tracker_velocities_cpp", (DL_FUNC) &_pliman_tracker_velocities_cpp, 1},
     {"_pliman_tracker_n_tracks_cpp", (DL_FUNC) &_pliman_tracker_n_tracks_cpp, 1},
     {"_pliman_tracker_export_state_cpp", (DL_FUNC) &_pliman_tracker_export_state_cpp, 1},

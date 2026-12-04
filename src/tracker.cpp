@@ -118,6 +118,8 @@ struct TrackObj {
   int mask_id;
   double mask_shift_x;
   double mask_shift_y;
+  bool has_seg = false;
+  double seg_vals[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
   int hits;
   int consecutive_hits;
   bool confirmed;
@@ -154,6 +156,8 @@ struct CrossingEvent {
   std::string label;
   std::string direction;
   double x, y;
+  bool has_seg = false;
+  double seg_vals[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 };
 
 struct TrackerState {
@@ -187,13 +191,31 @@ static Rcpp::List tracker_events_to_list(const TrackerState& S) {
   Rcpp::List out(S.crossing_events.size());
   for (size_t i = 0; i < S.crossing_events.size(); ++i) {
     const CrossingEvent& e = S.crossing_events[i];
-    out[i] = Rcpp::List::create(
-      Rcpp::Named("id") = e.id,
-      Rcpp::Named("label") = e.label,
-      Rcpp::Named("direction") = e.direction,
-      Rcpp::Named("x") = e.x,
-      Rcpp::Named("y") = e.y
-    );
+    if (e.has_seg) {
+      out[i] = Rcpp::List::create(
+        Rcpp::Named("id") = e.id,
+        Rcpp::Named("label") = e.label,
+        Rcpp::Named("direction") = e.direction,
+        Rcpp::Named("x") = e.x,
+        Rcpp::Named("y") = e.y,
+        Rcpp::Named("area") = e.seg_vals[0],
+        Rcpp::Named("perimeter") = e.seg_vals[1],
+        Rcpp::Named("radius_mean") = e.seg_vals[2],
+        Rcpp::Named("length") = e.seg_vals[3],
+        Rcpp::Named("width") = e.seg_vals[4],
+        Rcpp::Named("circularity") = e.seg_vals[5],
+        Rcpp::Named("eccentricity") = e.seg_vals[6],
+        Rcpp::Named("asp_ratio") = e.seg_vals[7]
+      );
+    } else {
+      out[i] = Rcpp::List::create(
+        Rcpp::Named("id") = e.id,
+        Rcpp::Named("label") = e.label,
+        Rcpp::Named("direction") = e.direction,
+        Rcpp::Named("x") = e.x,
+        Rcpp::Named("y") = e.y
+      );
+    }
   }
   return out;
 }
@@ -202,6 +224,11 @@ static Rcpp::List tracker_state_to_list(const TrackerState& S) {
   Rcpp::List new_tracks_list(S.tracks.size());
   for (size_t i = 0; i < S.tracks.size(); ++i) {
     const TrackObj& t = S.tracks[i];
+    Rcpp::NumericVector seg_vec;
+    if (t.has_seg) {
+      seg_vec = Rcpp::NumericVector(8);
+      for (int s = 0; s < 8; ++s) seg_vec[s] = t.seg_vals[s];
+    }
     new_tracks_list[i] = Rcpp::List::create(
       Rcpp::Named("id") = t.id,
       Rcpp::Named("label") = t.label,
@@ -227,6 +254,8 @@ static Rcpp::List tracker_state_to_list(const TrackerState& S) {
       Rcpp::Named("mask_id") = t.mask_id,
       Rcpp::Named("mask_shift_x") = t.mask_shift_x,
       Rcpp::Named("mask_shift_y") = t.mask_shift_y,
+      Rcpp::Named("has_seg") = t.has_seg,
+      Rcpp::Named("seg_vals") = t.has_seg ? Rcpp::wrap(seg_vec) : R_NilValue,
       Rcpp::Named("hits") = t.hits,
       Rcpp::Named("consecutive_hits") = t.consecutive_hits,
       Rcpp::Named("confirmed") = t.confirmed
@@ -275,6 +304,13 @@ static void tracker_state_from_list(Rcpp::List state, TrackerState& S, int min_h
       ce.direction = Rcpp::as<std::string>(e["direction"]);
       ce.x = Rcpp::as<double>(e["x"]);
       ce.y = Rcpp::as<double>(e["y"]);
+      if (e.containsElementNamed("area")) {
+        ce.has_seg = true;
+        const char* seg_names[8] = {"area", "perimeter", "radius_mean", "length", "width", "circularity", "eccentricity", "asp_ratio"};
+        for (int s = 0; s < 8; ++s) {
+          ce.seg_vals[s] = e.containsElementNamed(seg_names[s]) ? Rcpp::as<double>(e[seg_names[s]]) : NA_REAL;
+        }
+      }
       S.crossing_events.push_back(ce);
     }
   }
@@ -328,6 +364,11 @@ static void tracker_state_from_list(Rcpp::List state, TrackerState& S, int min_h
       tracks[i].mask_id = t.containsElementNamed("mask_id") ? Rcpp::as<int>(t["mask_id"]) : -1;
       tracks[i].mask_shift_x = t.containsElementNamed("mask_shift_x") ? Rcpp::as<double>(t["mask_shift_x"]) : 0.0;
       tracks[i].mask_shift_y = t.containsElementNamed("mask_shift_y") ? Rcpp::as<double>(t["mask_shift_y"]) : 0.0;
+      tracks[i].has_seg = t.containsElementNamed("has_seg") ? Rcpp::as<bool>(t["has_seg"]) : false;
+      if (tracks[i].has_seg && t.containsElementNamed("seg_vals") && !Rf_isNull(t["seg_vals"])) {
+        Rcpp::NumericVector sv = Rcpp::as<Rcpp::NumericVector>(t["seg_vals"]);
+        for (int s = 0; s < 8 && s < sv.size(); ++s) tracks[i].seg_vals[s] = sv[s];
+      }
       tracks[i].hits = t.containsElementNamed("hits") ? Rcpp::as<int>(t["hits"]) : tracks[i].age;
       tracks[i].consecutive_hits = t.containsElementNamed("consecutive_hits") ? Rcpp::as<int>(t["consecutive_hits"]) : (tracks[i].lost == 0 ? 1 : 0);
       tracks[i].confirmed = t.containsElementNamed("confirmed") ? Rcpp::as<bool>(t["confirmed"]) : (min_hits <= 1);
@@ -635,7 +676,8 @@ static Rcpp::List tracker_step(
     bool interpolate_box,
     bool interpolate_mask,
     int min_hits,
-    bool include_state
+    bool include_state,
+    Rcpp::Nullable<Rcpp::NumericMatrix> seg_stats = R_NilValue
 ) {
   int& next_id = S.next_id;
   int& total_count = S.total_count;
@@ -664,6 +706,15 @@ static Rcpp::List tracker_step(
   bool has_mids = mask_ids.isNotNull();
   Rcpp::IntegerVector mids;
   if (has_mids) mids = Rcpp::as<Rcpp::IntegerVector>(mask_ids);
+
+  bool has_seg_in = false;
+  Rcpp::NumericMatrix seg_in;
+  if (seg_stats.isNotNull()) {
+    seg_in = Rcpp::as<Rcpp::NumericMatrix>(seg_stats);
+    if (seg_in.nrow() == num_dets && seg_in.ncol() >= 8) {
+      has_seg_in = true;
+    }
+  }
 
   std::vector<double> ncx(num_dets), ncy(num_dets);
   for (int j = 0; j < num_dets; ++j) {
@@ -842,6 +893,17 @@ static Rcpp::List tracker_step(
     }
   }
 
+  // Update morphometry for all matched tracks (both simple and extended trackers)
+  if (has_seg_in) {
+    for (int j = 0; j < num_dets; ++j) {
+      if (det_matched[j] && det_to_track[j] >= 0 && !ISNAN(seg_in(j, 0))) {
+        TrackObj& tr = tracks[det_to_track[j]];
+        tr.has_seg = true;
+        for (int s = 0; s < 8; ++s) tr.seg_vals[s] = seg_in(j, s);
+      }
+    }
+  }
+
   // Parse count line if supplied: c(lx1, ly1, lx2, ly2)
   bool has_line = false;
   double lx1 = 0, ly1 = 0, lx2 = 0, ly2 = 0;
@@ -923,10 +985,12 @@ static Rcpp::List tracker_step(
       total_count += 1;
       new_crossings += 1;
 
-      // Update Welford accumulator for counted object area (W * H)
+      // Update Welford accumulator for counted object area (mask area if segmentation, else W * H)
       double bw = std::max(0.0, tracks[i].xmax - tracks[i].xmin);
       double bh = std::max(0.0, tracks[i].ymax - tracks[i].ymin);
-      double obj_area = bw * bh;
+      double obj_area = (tracks[i].has_seg && !ISNAN(tracks[i].seg_vals[0]) && tracks[i].seg_vals[0] > 0.0)
+                          ? tracks[i].seg_vals[0]
+                          : (bw * bh);
       welford_n += 1.0;
       double delta = obj_area - welford_mean;
       welford_mean += delta / welford_n;
@@ -951,6 +1015,10 @@ static Rcpp::List tracker_step(
       ev.direction = tracks[i].last_dir;
       ev.x = tracks[i].cx;
       ev.y = tracks[i].cy;
+      if (tracks[i].has_seg) {
+        ev.has_seg = true;
+        for (int s = 0; s < 8; ++s) ev.seg_vals[s] = tracks[i].seg_vals[s];
+      }
       S.crossing_events.push_back(ev);
     }
   }
@@ -989,6 +1057,10 @@ static Rcpp::List tracker_step(
       nt.mask_id = (has_mids && j < mids.size()) ? mids[j] : (j + 1);
       nt.mask_shift_x = 0.0;
       nt.mask_shift_y = 0.0;
+      if (has_seg_in && !ISNAN(seg_in(j, 0))) {
+        nt.has_seg = true;
+        for (int s = 0; s < 8; ++s) nt.seg_vals[s] = seg_in(j, s);
+      }
 
       if (extended) {
         const double w = xmax[j] - xmin[j], h = ymax[j] - ymin[j];
@@ -1107,6 +1179,37 @@ static Rcpp::List tracker_step(
     out_history_y[out_idx] = Rcpp::wrap(tracks[t_idx].history_y);
   }
 
+  // Align mask morphometry matrix (total_out x 8) with emitted tracks
+  bool any_out_seg = has_seg_in;
+  if (!any_out_seg) {
+    for (size_t k = 0; k < confirmed_det_indices.size(); ++k) {
+      if (tracks[det_to_track[confirmed_det_indices[k]]].has_seg) { any_out_seg = true; break; }
+    }
+  }
+  if (!any_out_seg) {
+    for (size_t k = 0; k < interp_track_indices.size(); ++k) {
+      if (tracks[interp_track_indices[k]].has_seg) { any_out_seg = true; break; }
+    }
+  }
+  Rcpp::NumericMatrix out_seg_stats;
+  if (any_out_seg) {
+    out_seg_stats = Rcpp::NumericMatrix(total_out, 8);
+    std::fill(out_seg_stats.begin(), out_seg_stats.end(), NA_REAL);
+    for (size_t k = 0; k < confirmed_det_indices.size(); ++k) {
+      int t_idx = det_to_track[confirmed_det_indices[k]];
+      if (tracks[t_idx].has_seg) {
+        for (int s = 0; s < 8; ++s) out_seg_stats(k, s) = tracks[t_idx].seg_vals[s];
+      }
+    }
+    for (size_t k = 0; k < interp_track_indices.size(); ++k) {
+      int t_idx = interp_track_indices[k];
+      size_t out_idx = confirmed_det_indices.size() + k;
+      if (tracks[t_idx].has_seg) {
+        for (int s = 0; s < 8; ++s) out_seg_stats(out_idx, s) = tracks[t_idx].seg_vals[s];
+      }
+    }
+  }
+
   // Compute Welford summary metrics
   double area_var = (welford_n > 1.0) ? (welford_m2 / (welford_n - 1.0)) : 0.0;
   double area_sd = std::sqrt(area_var);
@@ -1161,7 +1264,11 @@ static Rcpp::List tracker_step(
 
       double bw = std::max(0.0, surviving_tracks[i].xmax - surviving_tracks[i].xmin);
       double bh = std::max(0.0, surviving_tracks[i].ymax - surviving_tracks[i].ymin);
-      roi_box_area_sum += bw * bh;
+      if (surviving_tracks[i].has_seg && !ISNAN(surviving_tracks[i].seg_vals[0]) && surviving_tracks[i].seg_vals[0] > 0.0) {
+        roi_box_area_sum += surviving_tracks[i].seg_vals[0];
+      } else {
+        roi_box_area_sum += bw * bh;
+      }
     }
   }
 
@@ -1230,9 +1337,11 @@ static Rcpp::List tracker_step(
     Rcpp::Named("flow_history") = Rcpp::wrap(flow_history),
     Rcpp::Named("vel_mean") = vel_mean,
     Rcpp::Named("vel_jit") = vel_jit,
+    Rcpp::Named("welford_n") = welford_n,
     Rcpp::Named("welford_mean") = welford_mean,
     Rcpp::Named("welford_cv") = area_cv,
-    Rcpp::Named("roi_occ") = roi_occ
+    Rcpp::Named("roi_occ") = roi_occ,
+    Rcpp::Named("seg_stats") = any_out_seg ? Rcpp::wrap(out_seg_stats) : R_NilValue
   );
   if (include_state) {
     // Same element order as the historical API: "state" first.
@@ -1274,13 +1383,14 @@ Rcpp::List update_tracker_cpp(
     Rcpp::Nullable<Rcpp::IntegerVector> mask_ids = R_NilValue,
     bool interpolate_box = true,
     bool interpolate_mask = true,
-    int min_hits = 1
+    int min_hits = 1,
+    Rcpp::Nullable<Rcpp::NumericMatrix> seg_stats = R_NilValue
 ) {
   TrackerState S;
   tracker_state_from_list(state, S, min_hits);
   return tracker_step(S, xmin, ymin, xmax, ymax, labels, scores, count_line, roi, max_dist, min_iou,
                       max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids,
-                      interpolate_box, interpolate_mask, min_hits, true);
+                      interpolate_box, interpolate_mask, min_hits, true, seg_stats);
 }
 
 static TrackerState* tracker_from_xptr(SEXP tracker) {
@@ -1345,12 +1455,13 @@ Rcpp::List tracker_update_cpp(
     Rcpp::Nullable<Rcpp::IntegerVector> mask_ids = R_NilValue,
     bool interpolate_box = true,
     bool interpolate_mask = true,
-    int min_hits = 1
+    int min_hits = 1,
+    Rcpp::Nullable<Rcpp::NumericMatrix> seg_stats = R_NilValue
 ) {
   TrackerState* S = tracker_from_xptr(tracker);
   return tracker_step(*S, xmin, ymin, xmax, ymax, labels, scores, count_line, roi, max_dist, min_iou,
                       max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids,
-                      interpolate_box, interpolate_mask, min_hits, false);
+                      interpolate_box, interpolate_mask, min_hits, false, seg_stats);
 }
 
 // [[Rcpp::export]]

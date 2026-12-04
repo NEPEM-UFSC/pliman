@@ -43,6 +43,7 @@ always read the license distributed with the weights you download.
 | `birefnet-lite` (BiRefNet) | MIT |
 | `sam2.1`, `persam` (SAM 2.1) | Apache-2.0 |
 | `dinov2` (DINOv2 ViT-S/14) | Apache-2.0 |
+| `mask2former-swin-t` (Mask2Former Swin-T, COCO-Panoptic; `facebook/mask2former-swin-tiny-coco-panoptic`) | MIT (Mask2Former code); check the Hugging Face model card for the weights |
 | `realesrgan`, `realesrgan_x2_full`, `realesrgan_x4_full` (Real-ESRGAN) | BSD-3-Clause |
 | `clip-vit-b32` (CLIP) | MIT |
 | `craft` (CRAFT) | MIT |

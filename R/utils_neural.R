@@ -967,6 +967,14 @@ pliman_available_models <- function(dir = pliman_model_dir(), refresh = FALSE) {
       filename = "dinov2-vits14.onnx",
       url = paste0(base_url, "dinov2-vits14.onnx")
     ),
+    list(
+      name = "mask2former-swin-t",
+      description = "Mask2Former (Swin-T, Meta AI): Panoptic segmentation, COCO-Panoptic 80 things + 53 stuff (1024x1024)",
+      size_mb = 193.0,
+      input_size = 1024,
+      filename = "coco_panoptic.onnx",
+      url = paste0(base_url, "coco_panoptic.onnx")
+    ),
     # YOLO26 Object Detection (Ultralytics)
     list(
       name = "yolo26n",
@@ -4196,8 +4204,9 @@ image_remove_bg_dl <- function(img,
         pch = 21,
         bg = k_col,
         col = "white",
-        cex = max(0.6, kpt_radius / 3),
-        lwd = 1.5
+        # kpt_radius 4 -> cex 1.33; no lower floor, so small values shrink the dots
+        cex = max(0.05, kpt_radius / 3),
+        lwd = min(1.5, max(0.3, kpt_radius / 3))
       )
     }
   }
@@ -5396,18 +5405,20 @@ image_remove_bg_dl <- function(img,
     )
   }
 
-  sem_mat <- run_yolo_sem_cpp(
-    tensor_vec  = tensor_in,
-    in_w        = target_size,
-    in_h        = target_size,
-    orig_w      = as.integer(orig_w),
-    orig_h      = as.integer(orig_h),
-    model_path  = model_file,
-    lib_path    = lib_path,
-    num_threads = as.integer(threads),
-    use_gpu     = isTRUE(use_gpu),
-    device_id   = as.integer(device_id)
-  )
+  sem_mat <- .with_gpu_fallback(function(gpu) {
+    run_yolo_sem_cpp(
+      tensor_vec  = tensor_in,
+      in_w        = target_size,
+      in_h        = target_size,
+      orig_w      = as.integer(orig_w),
+      orig_h      = as.integer(orig_h),
+      model_path  = model_file,
+      lib_path    = lib_path,
+      num_threads = as.integer(threads),
+      use_gpu     = gpu,
+      device_id   = as.integer(device_id)
+    )
+  }, use_gpu = isTRUE(use_gpu), what = "YOLO semantic segmentation")
 
   embedded_classes <- .get_onnx_classes(model_file)
   class_names <- if (!is.null(labels)) {
@@ -5656,25 +5667,29 @@ image_remove_bg_dl <- function(img,
     )
   }
 
-  raw_res <- run_yolo_cpp(
-    tensor_vec = tensor_in,
-    orig_w = orig_w,
-    orig_h = orig_h,
-    conf_threshold = conf_threshold,
-    iou_threshold = iou_threshold,
-    model_path = model_file,
-    lib_path = lib_path,
-    num_threads = as.integer(threads),
-    use_gpu = use_gpu,
-    device_id = as.integer(device_id),
-    need_masks = isTRUE(need_masks),
-    return_features = isTRUE(return_features),
-    txt_feats = txt_feats,
-    target_size = as.integer(target_size),
-    max_det = as.integer(max_det)
-  )
+  raw_res <- .with_gpu_fallback(function(gpu) {
+    run_yolo_cpp(
+      tensor_vec = tensor_in,
+      orig_w = orig_w,
+      orig_h = orig_h,
+      conf_threshold = conf_threshold,
+      iou_threshold = iou_threshold,
+      model_path = model_file,
+      lib_path = lib_path,
+      num_threads = as.integer(threads),
+      use_gpu = gpu,
+      device_id = as.integer(device_id),
+      need_masks = isTRUE(need_masks),
+      return_features = isTRUE(return_features),
+      txt_feats = txt_feats,
+      target_size = as.integer(target_size),
+      max_det = as.integer(max_det)
+    )
+  }, use_gpu = use_gpu, what = "YOLO inference")
 
-  if (isTRUE(need_masks) && !isTRUE(raw_res$is_seg) && (is.null(raw_res$labels) || !is.matrix(raw_res$labels) || nrow(raw_res$labels) == 0L || ncol(raw_res$labels) == 0L)) {
+  # pose models return boxes + keypoints and never mask prototypes
+  is_pose_out <- length(raw_res$keypoints) > 0L || grepl("[-_]pose", basename(model_file))
+  if (isTRUE(need_masks) && !is_pose_out && !isTRUE(raw_res$is_seg) && (is.null(raw_res$labels) || !is.matrix(raw_res$labels) || nrow(raw_res$labels) == 0L || ncol(raw_res$labels) == 0L)) {
     seg_suggestion <- sub("(\\.(onnx|pt))?$", "-seg\\1", basename(model))
     if (!grepl("-seg", seg_suggestion)) seg_suggestion <- paste0(sub("\\.(onnx|pt)$", "", basename(model)), "-seg")
     cli::cli_abort(c(
@@ -7871,6 +7886,8 @@ image_segment_dl <- function(img,
 #' @export
 pliman_clear_sessions <- function() {
   clear_onnx_sessions_cpp()
+  # re-enables the GPU after a device reset (see .with_gpu_fallback())
+  .gpu_reset_lost()
   if (exists(".pliman_vocab_cache")) {
     rm(list = ls(envir = .pliman_vocab_cache), envir = .pliman_vocab_cache)
   }
@@ -8013,18 +8030,20 @@ image_depth_dl <- function(img,
     letterbox = FALSE
   )
 
-  depth_mat <- run_depth_anything_cpp(
-    tensor_vec = tensor,
-    in_w = in_size,
-    in_h = in_size,
-    orig_w = orig_w,
-    orig_h = orig_h,
-    model_path = model_file,
-    lib_path = lib_path,
-    num_threads = as.integer(threads),
-    use_gpu = use_gpu,
-    device_id = as.integer(device_id)
-  )
+  depth_mat <- .with_gpu_fallback(function(gpu) {
+    run_depth_anything_cpp(
+      tensor_vec = tensor,
+      in_w = in_size,
+      in_h = in_size,
+      orig_w = orig_w,
+      orig_h = orig_h,
+      model_path = model_file,
+      lib_path = lib_path,
+      num_threads = as.integer(threads),
+      use_gpu = gpu,
+      device_id = as.integer(device_id)
+    )
+  }, use_gpu = use_gpu, what = "Depth estimation")
 
   min_d <- min(depth_mat, na.rm = TRUE)
   max_d <- max(depth_mat, na.rm = TRUE)
@@ -9693,10 +9712,14 @@ list_cameras <- function(details = FALSE) {
 #' @param kpt_threshold Minimum confidence threshold for rendering individual keypoints and skeleton limbs (default 0.3).
 #' @param col Optional color or palette for bounding boxes and keypoint markers.
 #' @param lwd Line width for bounding boxes and skeleton limbs (default 2).
-#' @param kpt_radius Radius/size for keypoint markers (default 4).
+#' @param kpt_radius Radius/size for keypoint markers (default 4, i.e. `cex = 4/3`).
+#'   This, not `cex`, controls the size of the keypoint dots; e.g. `kpt_radius = 1.5`
+#'   gives small dots. The aliases `point_size`, `point_cex`, `kpt_size` and `kpt_cex`
+#'   (passed through `...`) set the dot `cex` directly (`kpt_radius = 3 * value`).
 #' @param bbox Logical. Whether to draw bounding boxes around detected persons (default `TRUE`).
 #' @param skeleton Logical. Whether to render the 17-keypoint anatomical skeleton (default `TRUE`).
-#' @param cex Size factor for bounding box label text (default `1.0`).
+#' @param cex Size factor for bounding box label text (default `1.0`). It does not
+#'   change the keypoint dots: use `kpt_radius` for those.
 #' @param pad Padding multiplier controlling the background badge size around label text (default `1.0`).
 #' @param show_text Logical. Whether to display text labels on bounding boxes (default `TRUE`).
 #' @param show_conf Logical. Whether to display confidence scores in labels (default `TRUE`).
@@ -9766,6 +9789,11 @@ image_pose_dl <- function(img,
   if ("show_labels" %in% names(dots)) show_class <- isTRUE(dots$show_labels)
   if ("show_scores" %in% names(dots)) show_conf <- isTRUE(dots$show_scores)
   if ("label_box" %in% names(dots)) badge <- isTRUE(dots$label_box)
+  # aliases for the keypoint marker size (used by other plotting helpers)
+  for (nm in c("point_size", "point_cex", "kpt_size", "kpt_cex")) {
+    if (nm %in% names(dots)) kpt_radius <- dots[[nm]] * 3
+  }
+  dots <- dots[setdiff(names(dots), c("point_size", "point_cex", "kpt_size", "kpt_cex"))]
 
   if (length(cex) > 1L) {
     if (missing(pad)) pad <- cex[2]
@@ -9823,6 +9851,7 @@ image_pose_dl <- function(img,
     threads = threads,
     engine = engine,
     device_id = device_id,
+    need_masks = FALSE,  # pose models output boxes + keypoints, no mask prototypes
     dir = dir,
     imgsz = imgsz
   )
@@ -9840,7 +9869,7 @@ image_pose_dl <- function(img,
   num_inst <- nrow(df_boxes)
 
   if (isTRUE(plot)) {
-    plot(as_image(mat), ...)
+    do.call(graphics::plot, c(list(as_image(mat)), dots))
     if (num_inst > 0) {
       palette_colors <- if (!is.null(col)) {
         rep(col, length.out = num_inst)

@@ -333,6 +333,67 @@ pliman_gpu_provider <- function(provider = NULL,
   invisible(TRUE)
 }
 
+# ------------------------------------------------------------------------------
+# GPU device loss (DirectML / DXGI): automatic CPU fallback
+#
+# When Windows resets the GPU (TDR: a kernel took too long, or the card ran out of
+# memory), DirectML reports DXGI_ERROR_DEVICE_REMOVED (887A0005), DEVICE_HUNG
+# (887A0006) or DEVICE_RESET (887A0007). From then on every DirectML session built on
+# that device fails, so the cached sessions are discarded, the call is repeated on the
+# CPU, and the GPU is not used again in this R session (re-running the same model on
+# the GPU would most likely reset it again, freezing the screen for seconds).
+# pliman_clear_sessions() re-enables the GPU.
+# ------------------------------------------------------------------------------
+.gpu_state <- new.env(parent = emptyenv())
+
+.is_gpu_device_lost <- function(msg) {
+  grepl("887A000[5-7]|DXGI_ERROR_DEVICE|DEVICE_REMOVED|DEVICE_HUNG|DEVICE_RESET|GetDeviceRemovedReason|device (was |has been )?removed|device hung",
+        msg, ignore.case = TRUE)
+}
+
+.gpu_lost <- function() isTRUE(.gpu_state$lost)
+
+.gpu_reset_lost <- function() {
+  .gpu_state$lost <- FALSE
+  if (exists("gpu_lost_notice", envir = .warned_env, inherits = FALSE)) {
+    rm("gpu_lost_notice", envir = .warned_env)
+  }
+  invisible(NULL)
+}
+
+# Runs `fun(use_gpu)`; on a GPU device loss it clears the ONNX sessions and repeats the
+# call with `use_gpu = FALSE`. Other errors are re-raised unchanged.
+.with_gpu_fallback <- function(fun, use_gpu, what = "Inference", on_fallback = NULL) {
+  if (isTRUE(use_gpu) && .gpu_lost()) {
+    .warn_once("gpu_lost_notice", c(
+      "i" = "GPU disabled for this R session after a device reset: running on CPU.",
+      " " = "Run {.fn pliman_clear_sessions} (or restart R) to try the GPU again."
+    ))
+    return(fun(FALSE))
+  }
+  tryCatch(
+    fun(use_gpu),
+    error = function(e) {
+      msg <- conditionMessage(e)
+      if (!isTRUE(use_gpu) || !.is_gpu_device_lost(msg)) stop(e)
+      .gpu_state$lost <- TRUE
+      assign("gpu_lost_notice", TRUE, envir = .warned_env)
+      try(clear_onnx_sessions_cpp(), silent = TRUE)
+      # e.g. close the caller's GPU progress step before the warnings are printed
+      if (is.function(on_fallback)) try(on_fallback(), silent = TRUE)
+      cli::cli_alert_warning(c(
+        "{what} failed on the GPU: the device was reset by Windows (DXGI device removed/hung). ",
+        "Repeating on CPU."
+      ))
+      cli::cli_bullets(c(
+        "i" = "Usual causes: the model is too large for the GPU memory or a kernel exceeded the Windows TDR timeout.",
+        " " = "The GPU stays disabled in this R session; {.fn pliman_clear_sessions} re-enables it."
+      ))
+      fun(FALSE)
+    }
+  )
+}
+
 #' List the execution providers of the installed ONNX Runtime
 #'
 #' Returns the execution providers compiled into the ONNX Runtime library that pliman

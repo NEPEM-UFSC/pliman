@@ -1694,6 +1694,58 @@ int onnx_evict_session_cpp(std::string model_path) {
   return (int)stale.size();
 }
 
+// Makes room on the GPU for a large model before its session is built. Releases the
+// GPU sessions of every *other* model (least recently used first, regardless of idle
+// time) until at least `need_mb` of the DXGI budget is free. The automatic guard in
+// get_or_create_cached_session() only reacts once usage exceeds 80% of the budget and
+// does not know how much the next model needs; for a model that alone takes most of
+// a small GPU (Mask2Former at 1024 px: ~2.9 GB), the earlier sessions must go first or
+// WDDM pages to system memory and Windows resets the device (DXGI 887A0005/6).
+// Returns usage/budget after eviction (NA when not measurable: non-Windows or no DXGI),
+// the number of sessions released and whether `keep_model_path` is already cached.
+// [[Rcpp::export]]
+Rcpp::List onnx_reserve_vram_cpp(std::string keep_model_path, double need_mb, int device_id = -1) {
+  const std::string prefix = keep_model_path + "_th_";
+  bool keep_cached = false;
+  for (std::map<std::string, CachedSession>::const_iterator it = g_session_cache.begin();
+       it != g_session_cache.end(); ++it) {
+    if (it->first.rfind(prefix, 0) == 0) {
+      auto mit = g_session_meta.find(it->first);
+      if (mit != g_session_meta.end() && mit->second && mit->second->is_gpu) keep_cached = true;
+    }
+  }
+  int evicted = 0;
+  double u = NA_REAL, b = NA_REAL;
+#ifdef _WIN32
+  int id = (device_id >= 0) ? device_id : find_best_gpu_id();
+  double uu = 0.0, bb = 0.0;
+  if (dxgi_vram_usage(id, &uu, &bb) && bb > 0.0) {
+    while (bb - uu < need_mb && g_ort_api != NULL) {
+      std::string victim;
+      for (size_t i = 0; i < g_session_lru_order.size(); ++i) {   // oldest first
+        const std::string& k = g_session_lru_order[i];
+        if (k.rfind(prefix, 0) == 0) continue;
+        auto mit = g_session_meta.find(k);
+        if (mit == g_session_meta.end() || !mit->second || !mit->second->is_gpu) continue;
+        victim = k;
+        break;
+      }
+      if (victim.empty()) break;
+      evict_cached_session_by_key(g_ort_api, victim);
+      evicted++;
+      if (!dxgi_vram_usage(id, &uu, &bb) || bb <= 0.0) break;
+    }
+    u = uu; b = bb;
+  }
+#else
+  (void)device_id; (void)need_mb;
+#endif
+  return Rcpp::List::create(Rcpp::Named("usage_mb") = u,
+                            Rcpp::Named("budget_mb") = b,
+                            Rcpp::Named("evicted") = evicted,
+                            Rcpp::Named("keep_cached") = keep_cached);
+}
+
 // Drops the cached SAM 2.1 encoder features without touching the ONNX sessions.
 // [[Rcpp::export]]
 void onnx_clear_encoder_cache_cpp() {
@@ -4610,6 +4662,384 @@ Rcpp::IntegerMatrix run_yolo_sem_cpp(
   ort->ReleaseRunOptions(run_options);
 
   return sem_mat;
+}
+
+// ---------------------------------------------------------------------------
+// Panoptic segmentation (Mask2Former / MaskFormer-style "mask classification")
+//
+// Model contract (see inst/python/export_panoptic_onnx.py):
+//   input  : float32 [1, 3, S, S]  ImageNet-normalized, letterboxed at top-left
+//   outputs: class_queries_logits [1, Q, C + 1]  (last column = "no object")
+//            masks_queries_logits [1, Q, mh, mw] (usually S / 4)
+//
+// Post-processing follows transformers' post_process_panoptic_segmentation():
+//   1. softmax over classes; keep queries whose best label is not "no object"
+//      and whose score > score_threshold;
+//   2. every output pixel is assigned to argmax_k(sigmoid(mask_k) * score_k);
+//   3. a query becomes a segment when the pixels it won cover more than
+//      overlap_threshold of its own (sigmoid >= mask_threshold) area;
+//   4. stuff classes (not in thing_ids) are fused into one segment per class.
+// Masks are bilinearly sampled straight from the low-resolution logits at each
+// output pixel (letterbox undone in the same step), so no full-size per-query
+// planes are ever allocated.
+//
+// Returns the panoptic id map (orig_w x orig_h, EBImage x-first layout; 0 = void)
+// and one row per segment.
+// [[Rcpp::export]]
+Rcpp::List run_panoptic_cpp(
+    Rcpp::NumericVector tensor_vec,
+    int in_size,
+    int valid_w,
+    int valid_h,
+    int orig_w,
+    int orig_h,
+    std::string model_path,
+    std::string lib_path,
+    Rcpp::IntegerVector thing_ids,
+    double score_threshold = 0.8,
+    double overlap_threshold = 0.8,
+    double mask_threshold = 0.5,
+    bool fuse_stuff = true,
+    int num_threads = 0,
+    bool use_gpu = false,
+    int device_id = -1
+) {
+  if (in_size <= 0 || orig_w <= 0 || orig_h <= 0) Rcpp::stop("run_panoptic_cpp: invalid sizes.");
+  valid_w = std::max(1, std::min(valid_w, in_size));
+  valid_h = std::max(1, std::min(valid_h, in_size));
+
+  const OrtApi* ort = get_ort_api(lib_path);
+  CachedSession cs = get_or_create_cached_session(ort, model_path, num_threads, use_gpu, device_id);
+  OrtSession* session = cs.session;
+  OrtMemoryInfo* memory_info = cs.mem_info;
+
+  std::vector<std::string> in_names_str, out_names_str;
+  std::vector<const char*> in_names, out_names;
+  get_session_io_names(ort, session, in_names_str, in_names, out_names_str, out_names);
+  if (out_names.size() < 2) {
+    Rcpp::stop("Panoptic model must have 2 outputs (class_queries_logits, masks_queries_logits); found %d.",
+               (int)out_names.size());
+  }
+
+  // Input: the letterbox padding is set to 0 (the normalized mean color), as the
+  // Hugging Face image processor pads after normalization.
+  const size_t S = (size_t)in_size;
+  const size_t total_floats = 3 * S * S;
+  std::vector<float> input_vals;
+  sexp_to_float(tensor_vec, input_vals, total_floats);
+  if (valid_w < in_size || valid_h < in_size) {
+    for (size_t c = 0; c < 3; ++c) {
+      float* plane = input_vals.data() + c * S * S;
+      for (size_t y = 0; y < S; ++y) {
+        if ((int)y >= valid_h) {
+          std::fill(plane + y * S, plane + (y + 1) * S, 0.0f);
+        } else {
+          std::fill(plane + y * S + valid_w, plane + (y + 1) * S, 0.0f);
+        }
+      }
+    }
+  }
+
+  int64_t in_shape[4] = {1, 3, (int64_t)in_size, (int64_t)in_size};
+  OrtValue* in_tensor = NULL;
+  (void)ort->CreateTensorWithDataAsOrtValue(
+    memory_info, input_vals.data(), total_floats * sizeof(float),
+    in_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_tensor
+  );
+
+  OrtRunOptions* run_options = NULL;
+  (void)ort->CreateRunOptions(&run_options);
+  (void)ort->RunOptionsSetRunLogSeverityLevel(run_options, ORT_LOGGING_LEVEL_ERROR);
+
+  const size_t n_out = out_names.size();
+  std::vector<OrtValue*> out_tensors(n_out, NULL);
+  OrtStatus* status = ort->Run(
+    session, run_options, in_names.data(), (const OrtValue* const*)&in_tensor,
+    1, out_names.data(), n_out, out_tensors.data()
+  );
+  if (status != NULL) {
+    std::string msg = ort->GetErrorMessage(status);
+    ort->ReleaseStatus(status);
+    ort->ReleaseRunOptions(run_options);
+    ort->ReleaseValue(in_tensor);
+    for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
+    Rcpp::stop("Panoptic segmentation run failed: " + msg);
+  }
+
+  // Identify the outputs by rank: 3-D = class logits, 4-D = mask logits
+  const float* cls_data = NULL;
+  const float* msk_data = NULL;
+  std::vector<int64_t> cls_shape, msk_shape;
+  for (size_t i = 0; i < n_out; ++i) {
+    OrtTensorTypeAndShapeInfo* si = NULL;
+    (void)ort->GetTensorTypeAndShape(out_tensors[i], &si);
+    size_t nd = 0;
+    (void)ort->GetDimensionsCount(si, &nd);
+    std::vector<int64_t> shp(nd);
+    (void)ort->GetDimensions(si, shp.data(), nd);
+    ort->ReleaseTensorTypeAndShapeInfo(si);
+    float* ptr = NULL;
+    (void)ort->GetTensorMutableData(out_tensors[i], (void**)&ptr);
+    if (nd == 3 && cls_data == NULL) { cls_data = ptr; cls_shape = shp; }
+    else if (nd == 4 && msk_data == NULL) { msk_data = ptr; msk_shape = shp; }
+  }
+  auto release_all = [&]() {
+    for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
+    ort->ReleaseValue(in_tensor);
+    ort->ReleaseRunOptions(run_options);
+  };
+  if (cls_data == NULL || msk_data == NULL || cls_shape[1] != msk_shape[1]) {
+    release_all();
+    Rcpp::stop("Unexpected panoptic outputs: need [1, Q, C+1] class logits and [1, Q, h, w] mask logits.");
+  }
+
+  const int Q = (int)cls_shape[1];
+  const int C1 = (int)cls_shape[2];          // classes + "no object"
+  const int mh = (int)msk_shape[2];
+  const int mw = (int)msk_shape[3];
+  const size_t mplane = (size_t)mh * mw;
+
+  // 1. Softmax + query filtering
+  std::vector<int> keep_q, keep_label;
+  std::vector<float> keep_score;
+  for (int q = 0; q < Q; ++q) {
+    const float* row = cls_data + (size_t)q * C1;
+    float mx = row[0];
+    int best = 0;
+    for (int c = 1; c < C1; ++c) if (row[c] > mx) { mx = row[c]; best = c; }
+    double den = 0.0;
+    for (int c = 0; c < C1; ++c) den += std::exp((double)(row[c] - mx));
+    double sc = 1.0 / den;
+    if (best != C1 - 1 && sc > score_threshold) {
+      keep_q.push_back(q);
+      keep_label.push_back(best);
+      keep_score.push_back((float)sc);
+    }
+  }
+  const int K = (int)keep_q.size();
+
+  Rcpp::IntegerMatrix pan(orig_w, orig_h);
+  auto empty_df = [&]() {
+    return Rcpp::DataFrame::create(
+      Rcpp::_["id"] = Rcpp::IntegerVector(0), Rcpp::_["class_id"] = Rcpp::IntegerVector(0),
+      Rcpp::_["is_thing"] = Rcpp::LogicalVector(0), Rcpp::_["score"] = Rcpp::NumericVector(0),
+      Rcpp::_["area"] = Rcpp::IntegerVector(0),
+      Rcpp::_["xmin"] = Rcpp::IntegerVector(0), Rcpp::_["ymin"] = Rcpp::IntegerVector(0),
+      Rcpp::_["xmax"] = Rcpp::IntegerVector(0), Rcpp::_["ymax"] = Rcpp::IntegerVector(0));
+  };
+  if (K == 0) {
+    release_all();
+    return Rcpp::List::create(Rcpp::_["panoptic"] = pan, Rcpp::_["segments"] = empty_df(),
+                              Rcpp::_["n_queries"] = Q, Rcpp::_["n_kept"] = 0);
+  }
+
+  // Contiguous copy of the kept mask logits [K, mh, mw]
+  std::vector<float> kmask((size_t)K * mplane);
+  for (int k = 0; k < K; ++k) {
+    std::memcpy(kmask.data() + (size_t)k * mplane, msk_data + (size_t)keep_q[k] * mplane,
+                mplane * sizeof(float));
+  }
+  release_all();
+
+  // Output pixel -> mask-grid coordinate (letterbox undone): the output image maps to
+  // [0, valid_w) x [0, valid_h) of the S x S input, which maps to the mh x mw grid.
+  auto build_axis = [](int n_out_px, int n_valid, int n_in, int n_grid,
+                       std::vector<int>& i0, std::vector<int>& i1, std::vector<float>& w) {
+    i0.resize(n_out_px); i1.resize(n_out_px); w.resize(n_out_px);
+    const double s = (double)n_valid / (double)n_out_px * (double)n_grid / (double)n_in;
+    for (int o = 0; o < n_out_px; ++o) {
+      double src = (o + 0.5) * s - 0.5;
+      if (src < 0) src = 0;
+      int a = (int)std::floor(src);
+      if (a > n_grid - 1) a = n_grid - 1;
+      int b = std::min(a + 1, n_grid - 1);
+      i0[o] = a; i1[o] = b; w[o] = (float)(src - a);
+    }
+  };
+  std::vector<int> x0, x1, y0, y1;
+  std::vector<float> wx, wy;
+  build_axis(orig_w, valid_w, in_size, mw, x0, x1, wx);
+  build_axis(orig_h, valid_h, in_size, mh, y0, y1, wy);
+
+  // 2. Per-pixel argmax over kept queries + per-query "own" area (sigmoid >= thr)
+  const double mt = std::min(std::max(mask_threshold, 1e-6), 1.0 - 1e-6);
+  const float logit_thr = (float)std::log(mt / (1.0 - mt));
+  const size_t npx = (size_t)orig_w * orig_h;
+  std::vector<uint16_t> owner(npx);
+  std::vector<long long> own_area(K, 0), won_area(K, 0);
+
+#ifdef _OPENMP
+  int n_thr = num_threads > 0 ? num_threads : omp_get_max_threads();
+#endif
+  #pragma omp parallel num_threads(n_thr) if(npx * (size_t)K > 200000)
+  {
+    std::vector<long long> own_loc(K, 0), won_loc(K, 0);
+    #pragma omp for schedule(static)
+    for (int oy = 0; oy < orig_h; ++oy) {
+      const size_t r0 = (size_t)y0[oy] * mw, r1 = (size_t)y1[oy] * mw;
+      const float fy = wy[oy];
+      for (int ox = 0; ox < orig_w; ++ox) {
+        const int a = x0[ox], b = x1[ox];
+        const float fx = wx[ox];
+        const float w00 = (1 - fy) * (1 - fx), w01 = (1 - fy) * fx, w10 = fy * (1 - fx), w11 = fy * fx;
+        float best = -1.0f;
+        int bk = 0;
+        for (int k = 0; k < K; ++k) {
+          const float* p = kmask.data() + (size_t)k * mplane;
+          const float lg = w00 * p[r0 + a] + w01 * p[r0 + b] + w10 * p[r1 + a] + w11 * p[r1 + b];
+          if (lg >= logit_thr) own_loc[k]++;
+          const float v = keep_score[k] / (1.0f + std::exp(-lg));
+          if (v > best) { best = v; bk = k; }
+        }
+        owner[(size_t)oy * orig_w + ox] = (uint16_t)bk;
+        won_loc[bk]++;
+      }
+    }
+    #pragma omp critical
+    {
+      for (int k = 0; k < K; ++k) { own_area[k] += own_loc[k]; won_area[k] += won_loc[k]; }
+    }
+  }
+
+  // 3-4. Segment validation and stuff fusion
+  std::vector<char> is_thing(C1, 0);
+  for (int i = 0; i < thing_ids.size(); ++i) {
+    int t = thing_ids[i];
+    if (t >= 0 && t < C1) is_thing[t] = 1;
+  }
+  std::vector<int> k2id(K, 0);
+  std::map<int, int> stuff_seg;               // class -> segment id
+  std::vector<int> seg_class;
+  std::vector<float> seg_score;
+  for (int k = 0; k < K; ++k) {
+    if (won_area[k] <= 0 || own_area[k] <= 0) continue;
+    if ((double)won_area[k] / (double)own_area[k] <= overlap_threshold) continue;
+    const int c = keep_label[k];
+    if (fuse_stuff && !is_thing[c]) {
+      auto it = stuff_seg.find(c);
+      if (it != stuff_seg.end()) {
+        k2id[k] = it->second;
+        seg_score[it->second - 1] = std::max(seg_score[it->second - 1], keep_score[k]);
+        continue;
+      }
+    }
+    seg_class.push_back(c);
+    seg_score.push_back(keep_score[k]);
+    k2id[k] = (int)seg_class.size();
+    if (fuse_stuff && !is_thing[c]) stuff_seg[c] = k2id[k];
+  }
+  const int NS = (int)seg_class.size();
+
+  const int imax = std::numeric_limits<int>::max();
+  std::vector<int> area(NS, 0), bx0(NS, imax), by0(NS, imax), bx1(NS, -1), by1(NS, -1);
+  std::vector<double> sumx(NS, 0.0), sumy(NS, 0.0);
+  int* pan_ptr = INTEGER(pan);
+  for (int oy = 0; oy < orig_h; ++oy) {
+    for (int ox = 0; ox < orig_w; ++ox) {
+      const size_t i = (size_t)oy * orig_w + ox;
+      const int id = k2id[owner[i]];
+      pan_ptr[i] = id;
+      if (id > 0) {
+        const int s = id - 1;
+        area[s]++;
+        sumx[s] += ox;
+        sumy[s] += oy;
+        if (ox < bx0[s]) bx0[s] = ox;
+        if (ox > bx1[s]) bx1[s] = ox;
+        if (oy < by0[s]) by0[s] = oy;
+        if (oy > by1[s]) by1[s] = oy;
+      }
+    }
+  }
+
+  Rcpp::IntegerVector r_id(NS), r_cls(NS), r_area(NS), r_x0(NS), r_y0(NS), r_x1(NS), r_y1(NS);
+  Rcpp::LogicalVector r_thing(NS);
+  Rcpp::NumericVector r_score(NS), r_cx(NS), r_cy(NS);
+  for (int s = 0; s < NS; ++s) {
+    r_cx[s] = area[s] > 0 ? sumx[s] / area[s] + 1.0 : NA_REAL;
+    r_cy[s] = area[s] > 0 ? sumy[s] / area[s] + 1.0 : NA_REAL;
+    r_id[s] = s + 1;
+    r_cls[s] = seg_class[s];
+    r_thing[s] = is_thing[seg_class[s]] != 0;
+    r_score[s] = seg_score[s];
+    r_area[s] = area[s];
+    // 1-based pixel coordinates, as in the other pliman DL outputs
+    r_x0[s] = area[s] > 0 ? bx0[s] + 1 : NA_INTEGER;
+    r_y0[s] = area[s] > 0 ? by0[s] + 1 : NA_INTEGER;
+    r_x1[s] = area[s] > 0 ? bx1[s] + 1 : NA_INTEGER;
+    r_y1[s] = area[s] > 0 ? by1[s] + 1 : NA_INTEGER;
+  }
+  Rcpp::DataFrame segs = Rcpp::DataFrame::create(
+    Rcpp::_["id"] = r_id, Rcpp::_["class_id"] = r_cls, Rcpp::_["is_thing"] = r_thing,
+    Rcpp::_["score"] = r_score, Rcpp::_["area"] = r_area,
+    Rcpp::_["xmin"] = r_x0, Rcpp::_["ymin"] = r_y0, Rcpp::_["xmax"] = r_x1, Rcpp::_["ymax"] = r_y1,
+    Rcpp::_["cx"] = r_cx, Rcpp::_["cy"] = r_cy);
+
+  return Rcpp::List::create(Rcpp::_["panoptic"] = pan, Rcpp::_["segments"] = segs,
+                            Rcpp::_["n_queries"] = Q, Rcpp::_["n_kept"] = K);
+}
+
+// Color overlay of a label/panoptic id map on an RGB image (W x H x 3, x-first).
+//   ids      : integer matrix W x H, 0 = void (left untouched)
+//   cols     : (max_id) x 3 matrix of RGB in [0, 1]; row i colors id i
+//   alpha    : opacity of the fill
+//   border   : RGB in [0, 1] (length 3) or empty for no border
+//   border_w : border half-width in pixels; a pixel is a border pixel when an id
+//              different from its own is found within ceil(border_w) pixels
+//              (4-neighbour). 0 = no border; 0 < border_w < 1 draws a 1-pixel border
+//              with opacity border_w (a thinner-looking line).
+// The image may be 0-1 or 0-255 (detected from `scale`).
+// [[Rcpp::export]]
+Rcpp::NumericVector panoptic_overlay_cpp(Rcpp::NumericVector img,
+                                         Rcpp::IntegerMatrix ids,
+                                         Rcpp::NumericMatrix cols,
+                                         double alpha = 0.6,
+                                         Rcpp::NumericVector border = Rcpp::NumericVector(0),
+                                         double border_w = 1.0,
+                                         double scale = 1.0) {
+  Rcpp::IntegerVector d = img.attr("dim");
+  const int W = d[0], H = d[1];
+  const int nch = d.size() >= 3 ? d[2] : 1;
+  if (ids.nrow() != W || ids.ncol() != H) Rcpp::stop("panoptic_overlay_cpp: ids must be W x H.");
+  const size_t plane = (size_t)W * H;
+  const int ncol = cols.nrow();
+  const bool draw_border = border.size() >= 3 && border_w > 0;
+  const int bw_px = draw_border ? std::max(1, (int)std::ceil(border_w - 1e-9)) : 0;
+  const double b_alpha = draw_border ? std::min(1.0, border_w) : 0.0;
+  const double inv = scale > 0 ? 1.0 / scale : 1.0;
+  Rcpp::NumericVector out(Rcpp::no_init((R_xlen_t)plane * 3));
+  out.attr("dim") = Rcpp::IntegerVector::create(W, H, 3);
+  const int* id = INTEGER(ids);
+  const double* src = REAL(img);
+  double* dst = REAL(out);
+  #pragma omp parallel for schedule(static) if(plane > 250000)
+  for (int y = 0; y < H; ++y) {
+    for (int x = 0; x < W; ++x) {
+      const size_t i = (size_t)y * W + x;
+      const int v = id[i];
+      bool is_border = false;
+      if (draw_border) {
+        for (int r = 1; r <= bw_px && !is_border; ++r) {
+          if ((x - r >= 0 && id[i - r] != v) || (x + r < W && id[i + r] != v) ||
+              (y - r >= 0 && id[i - (size_t)r * W] != v) || (y + r < H && id[i + (size_t)r * W] != v)) {
+            is_border = true;
+          }
+        }
+      }
+      for (int c = 0; c < 3; ++c) {
+        const double base = src[(size_t)(nch >= 3 ? c : 0) * plane + i] * inv;
+        double o = base;
+        if (v > 0 && v <= ncol) {
+          o = (1.0 - alpha) * base + alpha * cols(v - 1, c);
+        }
+        if (is_border) {
+          o = (1.0 - b_alpha) * o + b_alpha * border[c];
+        }
+        dst[(size_t)c * plane + i] = o;
+      }
+    }
+  }
+  return out;
 }
 
 // [[Rcpp::export]]

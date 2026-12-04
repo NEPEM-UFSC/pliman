@@ -1,0 +1,648 @@
+# Panoptic segmentation (Mask2Former / MaskFormer "mask classification" models)
+#
+# Inference and the panoptic merge run in C++ (run_panoptic_cpp(), src/onnx_inference.cpp);
+# the ONNX files are produced by inst/python/export_panoptic_onnx.py, which embeds the class
+# names (`names`), the thing classes (`thing_ids`) and the input size (`imgsz`) as metadata.
+
+# Contiguous ids of the "thing" classes, read from the ONNX metadata (`thing_ids [..]`).
+# Falls back to the COCO-panoptic convention (80 things first) for 133-class models.
+.get_onnx_thing_ids <- function(model_file, n_classes = NULL) {
+  res <- tryCatch({
+    sz <- as.numeric(file.size(model_file)[1])
+    cache_key <- paste0("thing_ids::", model_file, "::", sz)
+    if (exists(cache_key, envir = .onnx_meta_cache, inherits = FALSE)) {
+      get(cache_key, envir = .onnx_meta_cache, inherits = FALSE)
+    } else {
+      read_sz <- as.integer(min(sz, 262144L))
+      con <- file(model_file, "rb")
+      on.exit(close(con), add = TRUE)
+      seek(con, as.integer(max(0, sz - read_sz)))
+      chunk <- readBin(con, "raw", n = read_sz)
+      txt <- rawToChar(chunk[chunk >= 32 & chunk <= 126])
+      m <- regmatches(txt, regexec("thing_ids[^\\[]*\\[([0-9 ,]*)\\]", txt))[[1]]
+      out <- if (length(m) >= 2) {
+        v <- trimws(strsplit(m[2], ",")[[1]])
+        as.integer(v[nzchar(v)])
+      } else {
+        NULL
+      }
+      assign(cache_key, out, envir = .onnx_meta_cache)
+      out
+    }
+  }, error = function(e) NULL)
+  if (is.null(res) && identical(as.integer(n_classes), 133L)) res <- 0:79
+  if (is.null(res)) res <- integer(0)
+  res
+}
+
+# Deterministic, well separated colors: golden-angle hues on an HCL wheel
+.panoptic_colors <- function(keys, chroma = 70, luminance = 65) {
+  h <- (as.numeric(keys) * 137.508 + 15) %% 360
+  grDevices::hcl(h = h, c = chroma, l = luminance)
+}
+
+# Default class colors: meaningful colors for common COCO-panoptic / agricultural
+# classes (matched by keyword), golden-angle hues for everything else.
+.panoptic_class_colors <- function(labels, class_ids) {
+  cols <- .panoptic_colors(class_ids)
+  rules <- list(
+    c("grass|plant|leaves|flower|crop|weed", "#7CC242"),
+    c("tree|bush|vegetation|forest", "#2E8B3D"),
+    c("sky", "#5BC8E6"),
+    c("road|pavement|railroad|platform", "#8C8C8C"),
+    c("dirt|sand|gravel|mud|soil|ground", "#C98B4B"),
+    c("water|river|sea|lake|pond", "#2F6FD6"),
+    c("building|house|wall|roof|bridge|tent", "#C9B48A"),
+    c("fence|banner", "#8A4FD8"),
+    c("mountain|rock|stone", "#9C7A5B"),
+    c("snow", "#EEF3F7"),
+    c("^person$", "#E8453C"),
+    c("^(cow|horse|sheep|dog|cat|bird|elephant|bear|zebra|giraffe)$", "#F28C28"),
+    c("^(car|truck|bus|motorcycle|bicycle|train|boat|airplane)$", "#D6336C")
+  )
+  lab <- tolower(labels)
+  for (r in rules) {
+    hit <- grepl(r[1], lab)
+    cols[hit] <- r[2]
+  }
+  cols
+}
+
+# RGB array scaled to 0-1 (double), from raw, 0-255 or 0-1 data
+.as_unit_rgb <- function(mat) {
+  if (inherits(mat, c("Image", "image"))) mat <- image_data(mat)
+  if (is.raw(mat)) {
+    d <- dim(mat)
+    mat <- array(as.numeric(mat) / 255, dim = d)
+  } else if (!is.double(mat)) {
+    storage.mode(mat) <- "double"
+  }
+  if (length(dim(mat)) == 2L) mat <- array(mat, dim = c(dim(mat), 1L))
+  mx <- max(mat[seq_len(min(length(mat), 5000L))], na.rm = TRUE)
+  if (is.finite(mx) && mx > 1.5) mat <- mat / 255
+  mat
+}
+
+# Label anchor inside each segment: the centroid when it falls in the segment,
+# otherwise the segment pixel (on a sparse grid) nearest to it.
+.panoptic_anchors <- function(pan, segs) {
+  W <- nrow(pan)
+  H <- ncol(pan)
+  ax <- round(segs$cx)
+  ay <- round(segs$cy)
+  ok <- is.finite(ax) & is.finite(ay)
+  inside <- rep(FALSE, nrow(segs))
+  inside[ok] <- pan[cbind(pmin(pmax(ax[ok], 1L), W), pmin(pmax(ay[ok], 1L), H))] == segs$id[ok]
+  if (all(inside)) return(data.frame(x = ax, y = ay))
+  step <- max(1L, floor(sqrt(W * H / 250000)))
+  gx <- seq(1L, W, by = step)
+  gy <- seq(1L, H, by = step)
+  sub <- pan[gx, gy, drop = FALSE]
+  for (i in which(!inside)) {
+    idx <- which(sub == segs$id[i], arr.ind = TRUE)
+    if (nrow(idx) == 0L) next
+    px <- gx[idx[, 1]]
+    py <- gy[idx[, 2]]
+    j <- which.min((px - segs$cx[i])^2 + (py - segs$cy[i])^2)
+    ax[i] <- px[j]
+    ay[i] <- py[j]
+  }
+  data.frame(x = ax, y = ay)
+}
+
+# Segment labels in image (pixel) coordinates.
+#   "halo" : text with a thin contrasting outline (default; no box, so it keeps its look
+#            when the plot is resized/zoomed, as text is sized in points)
+#   "box"  : text on a tight semi-transparent box
+#   "plain": text only
+.panoptic_text <- function(x, y, labels, cex = 0.7, bg = "#000000B3", col = "white",
+                           style = c("halo", "box", "plain")) {
+  style <- match.arg(style)
+  if (length(labels) == 0L) return(invisible(NULL))
+  if (style == "box") {
+    w <- graphics::strwidth(labels, cex = cex, font = 2)
+    h <- abs(graphics::strheight("Mg", cex = cex, font = 2))
+    pad_x <- 0.25 * h
+    pad_y <- 0.2 * h
+    graphics::rect(x - w / 2 - pad_x, y - h / 2 - pad_y, x + w / 2 + pad_x, y + h / 2 + pad_y,
+                   col = bg, border = NA)
+  } else if (style == "halo") {
+    d <- abs(graphics::strheight("M", cex = cex, font = 2)) * 0.09
+    halo <- grDevices::adjustcolor(bg, alpha.f = 1)
+    ang <- seq(0, 2 * pi, length.out = 9)[-9]
+    for (a in ang) {
+      graphics::text(x + d * cos(a), y + d * sin(a), labels = labels, col = halo, cex = cex, font = 2)
+    }
+  }
+  graphics::text(x, y, labels = labels, col = col, cex = cex, font = 2)
+  invisible(NULL)
+}
+
+#' Panoptic Segmentation with Mask2Former
+#'
+#' Performs **panoptic segmentation**: every pixel of the image receives a class
+#' (*semantic* segmentation of "stuff" such as grass, sky, road, dirt or trees) and
+#' every countable object (*things* such as people, cows, dogs, cars) also receives
+#' its own instance id. The default model is Mask2Former (Swin-Tiny backbone,
+#' Meta AI) trained on COCO-Panoptic (133 classes: 80 things and 53 stuff
+#' classes).
+#'
+#' Pipeline:
+#' 1. the image is letterboxed (aspect ratio kept) into the model input
+#'    (1024 x 1024 by default), ImageNet-normalized;
+#' 2. the model predicts `Q` (100) mask queries, each with a class distribution
+#'    and a low-resolution mask (1/4 of the input);
+#' 3. queries whose best class is not "no object" and whose probability is above
+#'    `score_threshold` are kept; every pixel of the original image is assigned to
+#'    the query with the largest `sigmoid(mask) * score` (masks are sampled with
+#'    bilinear interpolation directly at the original resolution, letterbox undone);
+#' 4. a query becomes a segment when the pixels it won cover more than
+#'    `overlap_threshold` of its own mask (`sigmoid >= mask_threshold`);
+#'    stuff segments of the same class are fused into one region
+#'    (`fuse_stuff = TRUE`).
+#'
+#' This is the same procedure as `post_process_panoptic_segmentation()` in the
+#' Hugging Face `transformers` library, so results match the reference implementation.
+#'
+#' **Custom models**: any Mask2Former/MaskFormer checkpoint (e.g. trained on your own
+#' crop/weed/soil classes with `transformers`) can be exported with the script shipped
+#' in `system.file("python/export_panoptic_onnx.py", package = "pliman")` and passed
+#' as a file path to `model`. Class names, thing classes and input size are read from
+#' the ONNX metadata.
+#'
+#' **Hardware**: the model runs on the GPU (DirectML/CUDA, `engine = "gpu"`) when
+#' available. Speed gains depend on compatible hardware; on machines without a
+#' dedicated GPU use `engine = "cpu"` (Swin-T at 1024 x 1024 takes a few seconds per image).
+#' The model needs about 2.9 GB of video memory at 1024 px. Before it is loaded on the
+#' GPU, the cached GPU sessions of other models are released; if it still does not fit,
+#' it runs on the CPU, because overcommitting the memory of a small GPU makes Windows
+#' reset the device (the screen freezes for a few seconds). If a reset still happens,
+#' the call is repeated on the CPU. The estimate can be changed with
+#' `options(pliman.panoptic_vram_mb = ...)`.
+#'
+#' @param img An `Image` object, a 3D array, a path to an image file, or a list of these.
+#' @param model Model name or path to a panoptic ONNX file. Defaults to
+#'   `"mask2former-swin-t"` (COCO-Panoptic, 133 classes, ~193 MB).
+#' @param type Coloring of the overlay: `"class"` (default; one color per class, with
+#'   natural colors for common classes such as vegetation, sky, soil, road and water;
+#'   instances separated by borders) or `"instance"` (one color per thing instance; stuff regions
+#'   keep their class color).
+#' @param score_threshold Minimum class probability for a query to be kept. Default `0.8`.
+#'   Lower values (e.g., `0.5`) recover more objects at the cost of more false positives.
+#' @param overlap_threshold Minimum fraction of a query's own mask that must survive
+#'   the pixel competition for it to become a segment. Default `0.8`.
+#' @param mask_threshold Probability above which a mask pixel belongs to its own query
+#'   (used in the overlap test). Default `0.5`.
+#' @param fuse_stuff Logical. Fuse stuff segments of the same class into a single
+#'   region (default `TRUE`).
+#' @param classes Optional character vector of class names to keep. Other segments
+#'   become void (id 0).
+#' @param min_area Minimum segment area in pixels. Smaller segments become void. Default `0`.
+#' @param alpha Opacity of the color overlay (0-1). Default `0.75`.
+#' @param border Color of the segment borders, or `NA` for none. Default `"white"`.
+#' @param border_width Border half-width in pixels. Default `NULL` (scaled to the image
+#'   size). `0` removes the borders; values between 0 and 1 draw a 1-pixel border with
+#'   proportional opacity (a thinner-looking line).
+#' @param show_text Logical. Draw class labels. `FALSE` hides all labels. Default `TRUE`.
+#' @param show_stuff_text Logical. Draw class labels on stuff regions. Defaults to `show_text`.
+#' @param show_conf Logical. Append the score to thing labels. Default `FALSE`.
+#' @param label_style Label style: `"halo"` (default; text with a thin contrasting
+#'   outline), `"box"` (text on a small semi-transparent box) or `"plain"`.
+#' @param cex Text size of the labels. Default `0.7`.
+#' @param palette Optional named vector of colors to override class colors, e.g.
+#'   `c("grass-merged" = "forestgreen", cow = "orange")`.
+#' @param imgsz Optional input size. Only used for models exported with dynamic
+#'   shapes; by default the size stored in the model metadata is used.
+#' @param threads Number of CPU threads (0 = auto).
+#' @param engine Execution engine: `"gpu"` (default) or `"cpu"`.
+#' @param device_id GPU device id (-1 = auto).
+#' @param verbose Logical. Show progress messages.
+#' @param plot Logical. Plot the overlay.
+#' @param dir Model directory (default [pliman_model_dir()]).
+#' @param ... Further arguments passed to `plot()` of the image.
+#'
+#' @return An object of class `image_panoptic_dl`, a list with:
+#'   * `panoptic`: integer `Image` with the segment id of each pixel (0 = void).
+#'   * `semantic`: integer `Image` with the class of each pixel, coded as
+#'     `class_id + 1` (0 = void); class names in `classes`.
+#'   * `segments`: data frame with one row per segment: `id`, `label`, `class_id`,
+#'     `is_thing`, `score`, `area`, `area_pct`, bounding box (`xmin`, `ymin`, `xmax`,
+#'     `ymax`, 1-based pixels) and centroid (`cx`, `cy`).
+#'   * `counts`: number of instances per thing class.
+#'   * `coverage`: area and percentage of the image per class (things and stuff).
+#'   * `classes`, `thing_ids`: class names and the contiguous ids of thing classes.
+#'   * `image`: the input image data (used by [plot.image_panoptic_dl()]).
+#'   * `model`, `params`: model file and the thresholds used.
+#'
+#' @references Cheng, B., Misra, I., Schwing, A. G., Kirillov, A., & Girdhar, R. (2022).
+#'   Masked-attention Mask Transformer for Universal Image Segmentation. *CVPR 2022*.
+#'   \doi{10.1109/CVPR52688.2022.00135}
+#'
+#'   Kirillov, A., He, K., Girshick, R., Rother, C., & Dollar, P. (2019). Panoptic
+#'   Segmentation. *CVPR 2019*. \doi{10.1109/CVPR.2019.00963}
+#' @seealso [image_segment_dl()] for instance/salient segmentation and
+#'   [pliman_download_model()] to pre-download models.
+#' @export
+#' @examplesIf interactive()
+#' library(pliman)
+#' img <- image_pliman("farm.jpg")
+#' pan <- image_panoptic_dl(img)
+#' pan$counts
+#' pan$coverage
+#'
+#' # only animals and grass, one color per instance
+#' image_panoptic_dl(img, classes = c("cow", "dog", "horse", "sheep", "grass-merged"),
+#'                   type = "instance")
+image_panoptic_dl <- function(img,
+                              model = "mask2former-swin-t",
+                              type = c("class", "instance"),
+                              score_threshold = 0.8,
+                              overlap_threshold = 0.8,
+                              mask_threshold = 0.5,
+                              fuse_stuff = TRUE,
+                              classes = NULL,
+                              min_area = 0,
+                              alpha = 0.75,
+                              border = "white",
+                              border_width = NULL,
+                              show_text = TRUE,
+                              show_stuff_text = show_text,
+                              show_conf = FALSE,
+                              label_style = c("halo", "box", "plain"),
+                              cex = 0.7,
+                              palette = NULL,
+                              imgsz = NULL,
+                              threads = 0,
+                              engine = c("gpu", "cpu"),
+                              device_id = -1,
+                              verbose = TRUE,
+                              plot = TRUE,
+                              dir = pliman_model_dir(),
+                              ...) {
+  type <- match.arg(type)
+  engine <- match.arg(engine)
+  label_style <- match.arg(label_style)
+  force(show_stuff_text)
+
+  if (is.list(img) && !inherits(img, c("Image", "image")) && !is.array(img)) {
+    res <- lapply(img, function(x) {
+      image_panoptic_dl(x, model = model, type = type, score_threshold = score_threshold,
+                        overlap_threshold = overlap_threshold, mask_threshold = mask_threshold,
+                        fuse_stuff = fuse_stuff, classes = classes, min_area = min_area,
+                        alpha = alpha, border = border, border_width = border_width,
+                        show_text = show_text, show_stuff_text = show_stuff_text,
+                        show_conf = show_conf, label_style = label_style, cex = cex,
+                        palette = palette, imgsz = imgsz,
+                        threads = threads, engine = engine, device_id = device_id,
+                        verbose = verbose, plot = FALSE, dir = dir, ...)
+    })
+    return(res)
+  }
+  if (is.character(img) && length(img) == 1L && file.exists(img)) {
+    img <- image_import(img)
+  }
+  mat <- if (inherits(img, c("Image", "image"))) image_data(img) else img
+  dims <- dim(mat)
+  if (is.null(dims) || length(dims) < 2) {
+    cli::cli_abort("{.arg img} must be an image, a 2D/3D array or an image file path.")
+  }
+  orig_w <- dims[1]
+  orig_h <- dims[2]
+
+  # ---- model --------------------------------------------------------------
+  if (is.character(model) && !file.exists(model[1]) &&
+      (grepl("/", model[1], fixed = TRUE) || grepl("\\", model[1], fixed = TRUE) ||
+       grepl("\\.onnx$", model[1], ignore.case = TRUE)) &&
+      !grepl("^https?://", model[1])) {
+    cli::cli_abort(c(
+      "Model file {.file {model[1]}} not found.",
+      "i" = "Pass an existing {.file .onnx} path or a registered name such as {.val mask2former-swin-t}."
+    ))
+  }
+  model_file <- if (is.character(model) && file.exists(model[1])) {
+    normalizePath(model[1], winslash = "/")
+  } else {
+    m <- .resolve_model_name(model[1])
+    local_hit <- .find_local_model(m, dir = dir)
+    if (!is.null(local_hit)) local_hit else pliman_download_model(model = m, dir = dir)
+  }
+  lib_path <- pliman_onnx_library_path(engine = engine)
+  use_gpu <- engine == "gpu"
+
+  class_names <- .get_onnx_classes(model_file)
+  n_cls_meta <- length(class_names)
+  thing_ids <- .get_onnx_thing_ids(model_file, n_classes = n_cls_meta)
+
+  in_size <- if (!is.null(imgsz)) {
+    as.integer(imgsz[1])
+  } else {
+    sz <- .get_onnx_imgsz(model_file)
+    if (is.null(sz)) {
+      io <- tryCatch(
+        get_onnx_model_io_shape_cpp(model_file, lib_path, as.integer(threads), use_gpu, as.integer(device_id)),
+        error = function(e) NULL
+      )
+      if (!is.null(io) && isTRUE(io$expected_w > 0)) as.integer(io$expected_w) else 1024L
+    } else {
+      as.integer(sz)
+    }
+  }
+
+  # ---- GPU memory ---------------------------------------------------------
+  # Mask2Former at 1024 px takes ~2.9 GB of video memory. On small GPUs, building it
+  # next to other cached sessions overcommits the memory and Windows resets the
+  # device (DXGI 887A0005/6), freezing the screen. Release the other GPU sessions
+  # first, and run on the CPU if the model still does not fit.
+  if (use_gpu && .gpu_lost()) use_gpu <- FALSE
+  if (use_gpu) {
+    need_mb <- getOption("pliman.panoptic_vram_mb", 2900) * (in_size / 1024)^2
+    vr <- tryCatch(onnx_reserve_vram_cpp(model_file, need_mb, as.integer(device_id)),
+                   error = function(e) NULL)
+    if (!is.null(vr) && isTRUE(verbose) && vr$evicted > 0) {
+      cli::cli_alert_info("Released {vr$evicted} cached GPU session{?s} to make room for the panoptic model.")
+    }
+    if (!is.null(vr) && !isTRUE(vr$keep_cached) && is.finite(vr$budget_mb) &&
+        vr$budget_mb - vr$usage_mb < need_mb) {
+      use_gpu <- FALSE
+      cli::cli_alert_warning(c(
+        "Not enough GPU memory for the panoptic model ",
+        "({round(vr$budget_mb - vr$usage_mb)} MB free, ~{round(need_mb)} MB needed): running on CPU ",
+        "to avoid a GPU reset."
+      ))
+      cli::cli_bullets(c(" " = "Use a smaller {.arg imgsz} or set {.code options(pliman.panoptic_vram_mb = ...)} to change the estimate."))
+    }
+  }
+  run_engine <- if (use_gpu) "GPU" else "CPU"
+
+  # ---- inference ----------------------------------------------------------
+  if (isTRUE(verbose)) {
+    cli::cli_progress_step(
+      msg = "Running panoptic segmentation ({.file {basename(model_file)}}, {in_size}x{in_size}) [{run_engine}]...",
+      msg_done = "Panoptic segmentation complete [{run_engine}]",
+      msg_failed = "Panoptic segmentation failed [{run_engine}]"
+    )
+  }
+  tensor <- .preprocess_nchw(
+    mat,
+    target_size = in_size,
+    mean = c(0.485, 0.456, 0.406),
+    std = c(0.229, 0.224, 0.225),
+    letterbox = TRUE
+  )
+  lb <- attr(tensor, "letterbox_dims")
+  if (is.null(lb)) lb <- c(in_size, in_size)
+
+  pan_env <- environment()
+  raw <- .with_gpu_fallback(function(gpu) {
+    if (!gpu && use_gpu && isTRUE(verbose)) {
+      # GPU attempt failed (device reset): report the CPU rerun
+      assign("run_engine", "CPU", envir = pan_env)
+      cli::cli_progress_step(
+        msg = "Repeating panoptic segmentation [CPU]...",
+        msg_done = "Panoptic segmentation complete [CPU]",
+        .envir = pan_env
+      )
+    }
+    run_panoptic_cpp(
+      tensor_vec = tensor,
+      in_size = in_size,
+      valid_w = as.integer(lb[1]),
+      valid_h = as.integer(lb[2]),
+      orig_w = as.integer(orig_w),
+      orig_h = as.integer(orig_h),
+      model_path = model_file,
+      lib_path = lib_path,
+      thing_ids = as.integer(thing_ids),
+      score_threshold = as.numeric(score_threshold),
+      overlap_threshold = as.numeric(overlap_threshold),
+      mask_threshold = as.numeric(mask_threshold),
+      fuse_stuff = isTRUE(fuse_stuff),
+      num_threads = as.integer(threads),
+      use_gpu = gpu,
+      device_id = as.integer(device_id)
+    )
+  }, use_gpu = use_gpu, what = "Panoptic segmentation",
+  on_fallback = if (isTRUE(verbose)) function() {
+    cli::cli_progress_done(result = "failed", .envir = pan_env)
+  })
+  if (isTRUE(verbose)) cli::cli_progress_done()
+
+  pan <- raw$panoptic
+  segs <- raw$segments
+  if (is.null(class_names) || length(class_names) == 0L) {
+    n_cls <- max(c(segs$class_id, thing_ids, -1L)) + 1L
+    class_names <- paste0("class_", seq_len(max(n_cls, 1L)) - 1L)
+  }
+  segs$label <- ifelse(segs$class_id + 1L <= length(class_names),
+                       class_names[segs$class_id + 1L],
+                       paste0("class_", segs$class_id))
+
+  # ---- optional filtering (segments become void) ---------------------------
+  drop <- rep(FALSE, nrow(segs))
+  if (!is.null(classes)) {
+    unknown <- setdiff(classes, class_names)
+    if (length(unknown) > 0L && isTRUE(verbose)) {
+      cli::cli_alert_warning("Unknown class name{?s}: {.val {unknown}}. See {.code $classes} of the result.")
+    }
+    drop <- drop | !(segs$label %in% classes)
+  }
+  if (min_area > 0) drop <- drop | segs$area < min_area
+  if (any(drop)) {
+    new_id <- integer(nrow(segs))
+    new_id[!drop] <- seq_len(sum(!drop))
+    pan[] <- c(0L, new_id)[pan + 1L]
+    segs <- segs[!drop, , drop = FALSE]
+    segs$id <- seq_len(nrow(segs))
+  }
+
+  npx <- as.numeric(orig_w) * orig_h
+  segs$area_pct <- round(100 * segs$area / npx, 3)
+  segs <- segs[, c("id", "label", "class_id", "is_thing", "score", "area", "area_pct",
+                   "xmin", "ymin", "xmax", "ymax", "cx", "cy")]
+  rownames(segs) <- NULL
+
+  # semantic map: class_id + 1 (0 = void)
+  sem <- pan
+  sem[] <- c(0L, segs$class_id + 1L)[pan + 1L]
+
+  things <- segs[segs$is_thing, , drop = FALSE]
+  counts <- if (nrow(things) > 0L) {
+    tb <- table(factor(things$label, levels = unique(things$label)))
+    data.frame(class = names(tb), count = as.integer(tb), stringsAsFactors = FALSE)
+  } else {
+    data.frame(class = character(0), count = integer(0), stringsAsFactors = FALSE)
+  }
+  coverage <- if (nrow(segs) > 0L) {
+    ag <- stats::aggregate(area ~ label + is_thing, data = segs, FUN = sum)
+    ag$area_pct <- round(100 * ag$area / npx, 3)
+    ag <- ag[order(-ag$area), c("label", "is_thing", "area", "area_pct")]
+    rownames(ag) <- NULL
+    ag
+  } else {
+    data.frame(label = character(0), is_thing = logical(0), area = integer(0), area_pct = numeric(0))
+  }
+  void_pct <- round(100 * sum(pan == 0L) / npx, 3)
+
+  out <- list(
+    panoptic = as_image(pan, colormode = "Grayscale", storage = "integer"),
+    semantic = as_image(sem, colormode = "Grayscale", storage = "integer"),
+    segments = segs,
+    counts = counts,
+    coverage = coverage,
+    void_pct = void_pct,
+    classes = class_names,
+    thing_ids = thing_ids,
+    image = mat,
+    model = model_file,
+    params = list(score_threshold = score_threshold, overlap_threshold = overlap_threshold,
+                  mask_threshold = mask_threshold, fuse_stuff = fuse_stuff, imgsz = in_size,
+                  type = type,
+                  n_queries = raw$n_queries, n_kept = raw$n_kept)
+  )
+  class(out) <- c("image_panoptic_dl", "list")
+
+  if (isTRUE(verbose)) {
+    n_th <- sum(segs$is_thing)
+    cli::cli_alert_success(
+      "{nrow(segs)} segment{?s}: {n_th} thing instance{?s} and {nrow(segs) - n_th} stuff region{?s} ({void_pct}% void)."
+    )
+    if (nrow(counts) > 0L) {
+      cli::cli_alert_info("Things: {paste0(counts$count, ' ', counts$class, collapse = ', ')}")
+    }
+  }
+
+  if (isTRUE(plot)) {
+    plot.image_panoptic_dl(out, type = type, alpha = alpha, border = border,
+                           border_width = border_width, show_text = show_text,
+                           show_stuff_text = show_stuff_text, show_conf = show_conf,
+                           label_style = label_style, cex = cex, palette = palette, ...)
+  }
+  invisible(out)
+}
+
+#' Plot a panoptic segmentation result
+#'
+#' Draws the color overlay of an [image_panoptic_dl()] result on the original image.
+#'
+#' @param x An object of class `image_panoptic_dl`.
+#' @param type `"class"` (one color per class) or `"instance"` (one color per thing
+#'   instance; stuff regions keep their class color).
+#'   Defaults to the `type` used in [image_panoptic_dl()].
+#' @param alpha Overlay opacity (0-1).
+#' @param border Border color or `NA`.
+#' @param border_width Border half-width in pixels (`NULL` = scaled to image size).
+#'   `0` removes the borders; values between 0 and 1 draw a 1-pixel border with
+#'   proportional opacity (a thinner-looking line).
+#' @param show_text Logical. Draw class labels (`FALSE` hides all labels).
+#' @param show_stuff_text Logical. Draw labels on stuff regions. Defaults to `show_text`.
+#' @param show_conf Append the score to thing labels.
+#' @param label_style Label style: `"halo"` (default; text with a thin outline),
+#'   `"box"` (text on a small semi-transparent box) or `"plain"`.
+#' @param cex Label text size.
+#' @param palette Optional named vector of colors by class label.
+#' @param return_image Logical. If `TRUE`, returns the overlay as an `Image` instead of
+#'   only plotting it.
+#' @param plot Logical. Plot the overlay (default `TRUE`).
+#' @param ... Further arguments passed to `plot()` of the image.
+#' @return Invisibly, the overlay `Image` (or it visibly when `return_image = TRUE`).
+#' @export
+plot.image_panoptic_dl <- function(x,
+                                   type = c("class", "instance"),
+                                   alpha = 0.6,
+                                   border = "white",
+                                   border_width = NULL,
+                                   show_text = TRUE,
+                                   show_stuff_text = show_text,
+                                   show_conf = FALSE,
+                                   label_style = c("halo", "box", "plain"),
+                                   cex = 0.7,
+                                   palette = NULL,
+                                   return_image = FALSE,
+                                   plot = TRUE,
+                                   ...) {
+  # default coloring: the one used when the result was created
+  if (missing(type) && !is.null(x$params$type)) type <- x$params$type
+  type <- match.arg(type)
+  label_style <- match.arg(label_style)
+  if (is.null(show_stuff_text)) show_stuff_text <- show_text
+  segs <- x$segments
+  pan <- image_data(x$panoptic)
+  if (!is.matrix(pan)) pan <- matrix(pan, nrow = dim(pan)[1], ncol = dim(pan)[2])
+  storage.mode(pan) <- "integer"
+  W <- nrow(pan)
+  H <- ncol(pan)
+
+  # "instance": one color per thing instance; stuff regions (one per class after
+  # fusion) keep their class color, so grass stays green and sky stays blue.
+  cols <- .panoptic_class_colors(segs$label, segs$class_id)
+  if (type == "instance" && nrow(segs) > 0L) {
+    th <- as.logical(segs$is_thing)
+    cols[th] <- .panoptic_colors(segs$id)[th]
+  }
+  if (!is.null(palette) && !is.null(names(palette))) {
+    hit <- match(segs$label, names(palette))
+    cols[!is.na(hit)] <- palette[hit[!is.na(hit)]]
+  }
+  rgb <- if (length(cols) > 0L) t(grDevices::col2rgb(cols) / 255) else matrix(0, 0, 3)
+
+  bw <- if (!is.null(border_width)) {
+    max(0, as.numeric(border_width[1]))
+  } else {
+    max(1, round(max(W, H) / 900))
+  }
+  border_rgb <- if (length(border) == 1L && !is.na(border)) {
+    as.numeric(grDevices::col2rgb(border) / 255)
+  } else {
+    numeric(0)
+  }
+
+  base <- .as_unit_rgb(x$image)
+  ov <- panoptic_overlay_cpp(base, pan, rgb, alpha = alpha, border = border_rgb,
+                             border_w = bw, scale = 1.0)
+  ov_img <- as_image(ov)
+
+  if (isTRUE(plot)) {
+    plot(ov_img, ...)
+    if ((isTRUE(show_text) || isTRUE(show_stuff_text)) && nrow(segs) > 0L) {
+      anc <- .panoptic_anchors(pan, segs)
+      sel <- (segs$is_thing & isTRUE(show_text)) | (!segs$is_thing & isTRUE(show_stuff_text))
+      sel <- sel & is.finite(anc$x)
+      if (any(sel)) {
+        lab <- sub("-(merged|other-merged|other)$", "", segs$label)
+        if (isTRUE(show_conf)) {
+          lab[segs$is_thing] <- sprintf("%s %.2f", lab[segs$is_thing], segs$score[segs$is_thing])
+        }
+        bg <- ifelse(segs$is_thing, "#000000A6", "#FFFFFFA6")
+        fg <- ifelse(segs$is_thing, "white", "black")
+        for (i in which(sel)) {
+          .panoptic_text(anc$x[i], anc$y[i], lab[i], cex = cex, bg = bg[i], col = fg[i],
+                         style = label_style)
+        }
+      }
+    }
+  }
+  if (isTRUE(return_image)) return(ov_img)
+  invisible(ov_img)
+}
+
+#' @export
+print.image_panoptic_dl <- function(x, ...) {
+  segs <- x$segments
+  n_th <- sum(segs$is_thing)
+  d <- dim(x$panoptic)
+  cli::cli_h1("Panoptic segmentation")
+  cli::cli_bullets(c(
+    "*" = "Model: {.file {basename(x$model)}} ({length(x$classes)} classes, input {x$params$imgsz}px)",
+    "*" = "Image: {d[1]} x {d[2]} px",
+    "*" = "Segments: {nrow(segs)} ({n_th} thing instance{?s}, {nrow(segs) - n_th} stuff region{?s}); void {x$void_pct}%"
+  ))
+  if (nrow(x$counts) > 0L) {
+    cli::cli_h2("Things (instances)")
+    print(x$counts, row.names = FALSE)
+  }
+  if (nrow(x$coverage) > 0L) {
+    cli::cli_h2("Coverage (% of image)")
+    print(utils::head(x$coverage, 15L), row.names = FALSE)
+  }
+  invisible(x)
+}

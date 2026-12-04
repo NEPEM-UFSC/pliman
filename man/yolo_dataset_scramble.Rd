@@ -56,7 +56,7 @@ scrambled tiles (default: \code{TRUE}). Ignored when \code{mode = "pixel"}.}
 vs \code{val} split. Defaults to \code{0.80}.}
 
 \item{prefix}{Character. Filename prefix for the generated scrambled background files (default: \code{"scramble_"}).
-Each generated image and label is named \verb{<prefix><uuid>.<ext>} (e.g. \code{scramble_6dfb8eb1fe94439dac814f8b1fbe1b45.jpg}),
+Each generated image and label is named \verb{<prefix><uuid>.<ext>} (e.g. \code{scramble_6dfb8eb1fe.jpg}),
 guaranteeing unique identifiers and preventing accidental file overwrites when running repeatedly.}
 
 \item{quality}{Integer (1-100). JPEG compression quality (default: \code{90}).}

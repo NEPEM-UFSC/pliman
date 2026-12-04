@@ -665,7 +665,10 @@ frame_to_img <- function(video,
 
   # Metrics that represent object properties and should retain their last valid value
   # when no objects are present in the zone/frame, instead of plunging to 0
-  persist_keys <- c("flow", "vel_mean", "vel_jit", "size_mean", "size_cv", "conf_mean", "conf_sd", "conf_min")
+  persist_keys <- c(
+    "flow", "vel_mean", "vel_jit", "size_mean", "size_cv", "conf_mean", "conf_sd", "conf_min",
+    "perim_mean", "perim_sd", "len_mean", "wid_mean", "circ_mean", "circ_sd", "ecc_mean", "ar_mean"
+  )
 
   function(metrics_list) {
     if (!is.list(metrics_list) || length(metrics_list) == 0L) {
@@ -1024,6 +1027,7 @@ video_tracker_control <- function(motion = NULL,
 #'       \item `"richness"`: Step-function curve of class richness over time.
 #'       \item `"cumulative"`: Two-panel plot of the Species Accumulation Curve (Collector's Curve) and cumulative detection volume.
 #'       \item `"class"`: Horizontal barplot displaying total detections and relative abundance percentages for each class.
+#'       \item `"morphometry"`: 2x2 diagnostic grid of mask area, frame/ROI mask coverage percentage, mean length/width, and circularity/eccentricity over time (for instance segmentation models).
 #'       \item `"all"`: 2x2 multi-panel overview combining abundance, richness, class distribution, and the Collector's Curve.
 #'     }
 #'   \item `summary(x)`: Formats and displays an overview table with video metadata, ecological metrics, and class distribution.
@@ -1192,20 +1196,31 @@ video_tracker_control <- function(motion = NULL,
 #'     `avg_abundance_frame` (\eqn{\bar{N}}), `max_abundance_frame` (\eqn{N_{\text{peak}}}),
 #'     `peak_frame` (\eqn{t_{\text{peak}}}), `peak_time_sec` (\eqn{T_{\text{peak}}}),
 #'     `shannon_index` (\eqn{H'}), `simpson_index` (\eqn{1-D}), `pielou_evenness` (\eqn{J'}),
-#'     and optionally `total_counted` (when `count_line` is used).
+#'     optionally `total_counted` (when `count_line` is used), and (when using instance segmentation
+#'     models) mask morphometric summaries: `mean_area`, `sd_area`, `cv_area`, `mean_perimeter`,
+#'     `mean_length`, `mean_width`, `mean_circularity`, `mean_eccentricity`, `mean_asp_ratio`,
+#'     `mean_mask_coverage`, and `max_mask_coverage`.
 #'   \item `by_class`: A `data.frame` sorted by total detections detailing per-class metrics:
 #'     `class`, `total_detections` (\eqn{n_c}), `relative_abundance` (\eqn{p_c}, \%),
 #'     `unique_objects` (\eqn{U_c}), `n_frames_present` (\eqn{F_c}), `occurrence_rate` (\eqn{O_c}, \%),
 #'     `mean_abundance_when_present` (\eqn{\bar{n}_{c, \text{present}}}), `mean_abundance_overall` (\eqn{\bar{n}_{c, \text{overall}}}),
 #'     `max_per_frame`, `mean_confidence` (\eqn{\bar{s}_c}), `first_seen_sec` (\eqn{t_{\text{first}, c}}),
-#'     `last_seen_sec` (\eqn{t_{\text{last}, c}}), and optionally `total_counted`.
+#'     `last_seen_sec` (\eqn{t_{\text{last}, c}}), optionally `total_counted`, and (when using instance
+#'     segmentation models) per-class mask morphometrics: `mean_area`, `sd_area`, `cv_area`,
+#'     `mean_perimeter`, `mean_radius`, `mean_length`, `mean_width`, `mean_circularity`,
+#'     `mean_eccentricity`, `mean_asp_ratio`, and `mean_coverage_pct`.
 #'   \item `unique_objects`: A `data.frame` aggregating every unique tracked object across all observed frames:
 #'     `id`, `label`, `n_frames`, `first_frame`, `last_frame`, `duration_sec`, `mean_score`,
-#'     and (when using instance segmentation models) detailed morphological shape features:
-#'     `area` (in pixels), `area_sd`, `perimeter`, `radius_mean`, `length`, `width`, `circularity`, `eccentricity`, and `asp_ratio`.
+#'     kinematic summaries (`distance_px`, `displacement_px`, `straightness`, `mean_speed_px_s`),
+#'     and (when using instance segmentation models) detailed mask morphological features:
+#'     `area` (in pixels), `area_sd`, `area_cv`, `perimeter`, `radius_mean`, `length`, `width`,
+#'     `circularity`, `eccentricity`, and `asp_ratio`.
 #'   \item `temporal`: A `data.frame` of frame-by-frame time series at resolution \eqn{t \in \{1, \dots, F\}}:
 #'     `frame`, `timestamp` (in seconds), instantaneous `abundance` (\eqn{N_t}), instantaneous `richness` (\eqn{S_t}),
-#'     instantaneous `shannon` diversity (\eqn{H'_t}), and individual count columns for every detected class.
+#'     instantaneous `shannon` diversity (\eqn{H'_t}), individual count columns for every detected class,
+#'     and (when using instance segmentation models) per-frame mask morphometry and coverage:
+#'     `total_area`, `mask_coverage`, `mean_area`, `sd_area`, `mean_perimeter`, `mean_length`,
+#'     `mean_width`, `mean_circularity`, `mean_eccentricity`, and `mean_asp_ratio`.
 #'   \item `cumulative`: A `data.frame` of cumulative progression:
 #'     `frame`, `timestamp`, `cumulative_detections` (\eqn{N_{\text{cum}}(t)}),
 #'     `cumulative_richness` (Species Accumulation Curve / Collector's Curve, \eqn{S_{\text{cum}}(t)}),
@@ -1216,10 +1231,12 @@ video_tracker_control <- function(motion = NULL,
 #'     `berger_parker_d` (\eqn{d}), `mean_richness_per_frame`, and `mean_abundance_per_frame`.
 #'   \item `detections`: A `data.frame` of all raw candidate detections across all frames:
 #'     `frame`, `timestamp`, `id`, `xmin`, `ymin`, `xmax`, `ymax`, `label`, `score`, and `class_id`
-#'     (plus shape features when running segmentation models).
-#'   \item `crossings`: (Optional) A `data.frame` of virtual tripwire crossing events when `count_line` is specified.
+#'     (plus mask morphometry columns `area`, `perimeter`, `radius_mean`, `length`, `width`,
+#'     `circularity`, `eccentricity`, `asp_ratio` when running instance segmentation models).
+#'   \item `crossings`: (Optional) A `data.frame` of virtual tripwire crossing events when `count_line` is specified
+#'     (including mask morphometric attributes for instance segmentation models).
 #'   \item `keypoints`: (Optional) A `data.frame` of 17 keypoint anatomical landmarks when running pose estimation models.
-#'   \item `roi`, `roi_mode`, `count_line`, `output`: Additional metadata reflecting execution configuration.
+#'   \item `task`, `roi`, `roi_mode`, `count_line`, `output`: Additional metadata reflecting execution configuration.
 #' }
 #' If `return_data = FALSE`, returns `invisible(NULL)`.
 #' @section Performance:
@@ -1764,6 +1781,186 @@ video_detect_dl <- function(video = 0,
     df_b
   }
 
+  .attach_seg_stats_mat <- function(df_b, st_mat = NULL) {
+    n <- nrow(df_b)
+    if (n == 0L) {
+      df_b$area <- numeric(0)
+      df_b$perimeter <- numeric(0)
+      df_b$radius_mean <- numeric(0)
+      df_b$length <- numeric(0)
+      df_b$width <- numeric(0)
+      df_b$circularity <- numeric(0)
+      df_b$eccentricity <- numeric(0)
+      df_b$asp_ratio <- numeric(0)
+      return(df_b)
+    }
+    if (!is.null(st_mat) && is.matrix(st_mat) && nrow(st_mat) == n && ncol(st_mat) >= 8L) {
+      df_b$area <- round(as.numeric(st_mat[, 1]), 1)
+      df_b$perimeter <- round(as.numeric(st_mat[, 2]), 1)
+      df_b$radius_mean <- round(as.numeric(st_mat[, 3]), 2)
+      df_b$length <- round(as.numeric(st_mat[, 4]), 1)
+      df_b$width <- round(as.numeric(st_mat[, 5]), 1)
+      df_b$circularity <- round(as.numeric(st_mat[, 6]), 4)
+      df_b$eccentricity <- round(as.numeric(st_mat[, 7]), 4)
+      df_b$asp_ratio <- round(as.numeric(st_mat[, 8]), 3)
+    } else {
+      df_b$area <- rep(NA_real_, n)
+      df_b$perimeter <- rep(NA_real_, n)
+      df_b$radius_mean <- rep(NA_real_, n)
+      df_b$length <- rep(NA_real_, n)
+      df_b$width <- rep(NA_real_, n)
+      df_b$circularity <- rep(NA_real_, n)
+      df_b$eccentricity <- rep(NA_real_, n)
+      df_b$asp_ratio <- rep(NA_real_, n)
+    }
+    df_b
+  }
+
+  .compute_hud_telemetry_stats <- function(df_b, trk_info, is_seg, roi_coords, fw, fh, is_tracked) {
+    df_z <- if ("in_zone" %in% names(df_b) && nrow(df_b) > 0L) {
+      df_b[!is.na(df_b$in_zone) & df_b$in_zone, , drop = FALSE]
+    } else {
+      df_b
+    }
+    a_zone <- if (!is.null(roi_coords)) {
+      max(1.0, (roi_coords[3] - roi_coords[1]) * (roi_coords[4] - roi_coords[2]))
+    } else {
+      max(1.0, as.numeric(fw) * as.numeric(fh))
+    }
+
+    safe_mean <- function(v) {
+      v <- v[is.finite(v)]
+      if (length(v) > 0L) mean(v) else 0.0
+    }
+    safe_sd <- function(v) {
+      v <- v[is.finite(v)]
+      if (length(v) > 1L) stats::sd(v) else 0.0
+    }
+
+    if (isTRUE(is_seg)) {
+      a_vals <- if (nrow(df_z) > 0L && "area" %in% names(df_z)) df_z$area[is.finite(df_z$area)] else numeric(0)
+      area_mean <- if (length(a_vals) > 0L) mean(a_vals) else 0.0
+      area_sd_f <- if (length(a_vals) > 1L) stats::sd(a_vals) else 0.0
+      area_cv <- if (area_mean > 1e-4) (area_sd_f / area_mean * 100.0) else 0.0
+      mask_occ <- min(100.0, (sum(a_vals) / a_zone) * 100.0)
+
+      has_welford <- isTRUE(is_tracked) && !is.null(trk_info$welford_n) && trk_info$welford_n > 0
+      size_mean <- if (has_welford) trk_info$welford_mean else area_mean
+      size_cv <- if (has_welford) trk_info$welford_cv else area_cv
+      roi_occ <- if (isTRUE(is_tracked) && !is.null(trk_info$roi_occ)) trk_info$roi_occ else mask_occ
+
+      list(
+        size_mean = size_mean,
+        size_cv = size_cv,
+        roi_occ = roi_occ,
+        perim_mean = if (nrow(df_z) > 0L && "perimeter" %in% names(df_z)) safe_mean(df_z$perimeter) else 0.0,
+        perim_sd = if (nrow(df_z) > 0L && "perimeter" %in% names(df_z)) safe_sd(df_z$perimeter) else 0.0,
+        len_mean = if (nrow(df_z) > 0L && "length" %in% names(df_z)) safe_mean(df_z$length) else 0.0,
+        wid_mean = if (nrow(df_z) > 0L && "width" %in% names(df_z)) safe_mean(df_z$width) else 0.0,
+        circ_mean = if (nrow(df_z) > 0L && "circularity" %in% names(df_z)) safe_mean(df_z$circularity) else 0.0,
+        circ_sd = if (nrow(df_z) > 0L && "circularity" %in% names(df_z)) safe_sd(df_z$circularity) else 0.0,
+        ecc_mean = if (nrow(df_z) > 0L && "eccentricity" %in% names(df_z)) safe_mean(df_z$eccentricity) else 0.0,
+        ar_mean = if (nrow(df_z) > 0L && "asp_ratio" %in% names(df_z)) safe_mean(df_z$asp_ratio) else 0.0
+      )
+    } else {
+      b_areas <- if (nrow(df_z) > 0L) pmax(0.0, df_z$xmax - df_z$xmin) * pmax(0.0, df_z$ymax - df_z$ymin) else numeric(0)
+      b_mean <- if (length(b_areas) > 0L) mean(b_areas) else 0.0
+      b_sd <- if (length(b_areas) > 1L) stats::sd(b_areas) else 0.0
+      b_cv <- if (b_mean > 1e-4) (b_sd / b_mean * 100.0) else 0.0
+      b_occ <- min(100.0, (sum(b_areas) / a_zone) * 100.0)
+
+      has_welford <- isTRUE(is_tracked) && !is.null(trk_info$welford_n) && trk_info$welford_n > 0
+      list(
+        size_mean = if (has_welford) trk_info$welford_mean else b_mean,
+        size_cv = if (has_welford) trk_info$welford_cv else b_cv,
+        roi_occ = if (isTRUE(is_tracked) && !is.null(trk_info$roi_occ)) trk_info$roi_occ else b_occ
+      )
+    }
+  }
+
+  .format_hud_text <- function(is_detailed_flag, is_seg, is_tracked, is_cam, detect_flag,
+                               frame_idx, num_frames_val, sm_stats, trk_active,
+                               in_zone_v, total_count_v, n_objs, roi_coords_v) {
+    if (is_detailed_flag) {
+      f_line <- if (is_cam) sprintf("FRAME: %d", frame_idx) else sprintf("FRAME: %d/%d", frame_idx, num_frames_val)
+      act_line <- if (is_tracked) sprintf("TRACKS: %d ACT", trk_active) else sprintf("OBJECTS: %d", n_objs)
+      if (is_seg) {
+        cov_lbl <- if (!is.null(roi_coords_v)) "ROI OCC" else "MASK COV"
+        paste(
+          f_line,
+          sprintf("SPEED: %.1f FPS", sm_stats$fps),
+          sprintf("LATENCY: %dms", round(sm_stats$lat)),
+          sprintf("  INF: %dms", round(sm_stats$inf)),
+          sprintf("  TRK: %dms", round(sm_stats$trk)),
+          sprintf("  GUI: %dms", round(sm_stats$gui)),
+          act_line,
+          sprintf("CONF: %.2f \u00b1 %.2f (MIN: %.2f)", sm_stats$conf_mean, sm_stats$conf_sd, sm_stats$conf_min),
+          sprintf("FLOW: %.1f obj/s", sm_stats$flow),
+          sprintf("MOTION: %.1f px/f (JIT: %.1f)", sm_stats$vel_mean, sm_stats$vel_jit),
+          sprintf("IN ZONE: %d", in_zone_v),
+          sprintf("COUNTED: %d", total_count_v),
+          sprintf("AREA: %.0f px\u00b2 (CV: %.1f%%)", sm_stats$size_mean, sm_stats$size_cv),
+          sprintf("PERIM: %.1f \u00b1 %.1f px", sm_stats$perim_mean, sm_stats$perim_sd),
+          sprintf("DIMS: %.1f x %.1f px", sm_stats$len_mean, sm_stats$wid_mean),
+          sprintf("CIRC: %.2f \u00b1 %.2f", sm_stats$circ_mean, sm_stats$circ_sd),
+          sprintf("SHAPE: ECC %.2f, AR %.2f", sm_stats$ecc_mean, sm_stats$ar_mean),
+          sprintf("%s: %.1f%%", cov_lbl, sm_stats$roi_occ),
+          sep = "\n"
+        )
+      } else {
+        paste(
+          f_line,
+          sprintf("SPEED: %.1f FPS", sm_stats$fps),
+          sprintf("LATENCY: %dms", round(sm_stats$lat)),
+          sprintf("  INF: %dms", round(sm_stats$inf)),
+          sprintf("  TRK: %dms", round(sm_stats$trk)),
+          sprintf("  GUI: %dms", round(sm_stats$gui)),
+          sprintf("TRACKS: %d ACT", trk_active),
+          sprintf("CONF: %.2f \u00b1 %.2f (MIN: %.2f)", sm_stats$conf_mean, sm_stats$conf_sd, sm_stats$conf_min),
+          sprintf("FLOW: %.1f obj/s", sm_stats$flow),
+          sprintf("MOTION: %.1f px/f (JIT: %.1f)", sm_stats$vel_mean, sm_stats$vel_jit),
+          sprintf("IN ZONE: %d", in_zone_v),
+          sprintf("COUNTED: %d", total_count_v),
+          sprintf("SIZE: %.0f px\u00b2 (CV: %.1f%%)", sm_stats$size_mean, sm_stats$size_cv),
+          sprintf("ROI OCC: %.1f%%", sm_stats$roi_occ),
+          sep = "\n"
+        )
+      }
+    } else {
+      cov_lbl <- if (!is.null(roi_coords_v)) "ROI OCC" else "COV"
+      if (is_tracked) {
+        base_str <- if (is_cam) {
+          sprintf("%.1f FPS | IN ZONE: %d | COUNT: %d", sm_stats$fps, in_zone_v, total_count_v)
+        } else {
+          sprintf("Frame %d/%d | %.1f FPS | IN ZONE: %d | COUNT: %d", frame_idx, num_frames_val, sm_stats$fps, in_zone_v, total_count_v)
+        }
+        if (is_seg) {
+          paste0(base_str, sprintf(" | AREA: %.0f px\u00b2 | %s: %.1f%%", sm_stats$size_mean, cov_lbl, sm_stats$roi_occ))
+        } else {
+          base_str
+        }
+      } else if (detect_flag) {
+        if (is_seg) {
+          if (is_cam) {
+            sprintf("%.1f FPS | %d Segs | AREA: %.0f px\u00b2 | CIRC: %.2f | %s: %.1f%%",
+                    sm_stats$fps, n_objs, sm_stats$size_mean, sm_stats$circ_mean, cov_lbl, sm_stats$roi_occ)
+          } else {
+            sprintf("Frame %d/%d | %.1f FPS | %d Segs | AREA: %.0f px\u00b2 | CIRC: %.2f | %s: %.1f%%",
+                    frame_idx, num_frames_val, sm_stats$fps, n_objs, sm_stats$size_mean, sm_stats$circ_mean, cov_lbl, sm_stats$roi_occ)
+          }
+        } else {
+          if (is_cam) {
+            sprintf("%.1f FPS | %d Dets", sm_stats$fps, n_objs)
+          } else {
+            sprintf("Frame %d/%d | %.1f FPS | %d Dets", frame_idx, num_frames_val, sm_stats$fps, n_objs)
+          }
+        }
+      } else {
+        if (is_cam) sprintf("%.1f FPS", sm_stats$fps) else sprintf("Frame %d/%d | %.1f FPS", frame_idx, num_frames_val, sm_stats$fps)
+      }
+    }
+  }
+
   .save_object_crops_frame <- function(bm, df_b, frame_idx) {
     if (!save_crops || nrow(df_b) == 0L) return(invisible(NULL))
     b_dims <- dim(bm)
@@ -1891,18 +2088,20 @@ video_detect_dl <- function(video = 0,
     if (isTRUE(verbose)) cli::cli_alert_info("Warming up model {.file {basename(model_file)}}...")
     warm_bm <- raw(3L * 64L * 64L)
     dim(warm_bm) <- c(3L, 64L, 64L)
-    try(run_yolo_cpp(
+    warm_res <- tryCatch(run_yolo_cpp(
       tensor_vec = warm_bm, orig_w = 64, orig_h = 64,
       conf_threshold = 0.99, iou_threshold = iou_threshold,
       model_path = model_file, lib_path = lib_path,
       num_threads = as.integer(threads), use_gpu = use_gpu, device_id = as.integer(device_id),
       need_masks = FALSE, target_size = as.integer(target_size)
-    ), silent = TRUE)
-    rm(warm_bm)
+    ), error = function(e) NULL)
+    is_seg_model <- !is.null(warm_res) && isTRUE(warm_res$is_seg)
+    rm(warm_bm, warm_res)
   } else {
     model_file <- "None"
     class_names <- character(0)
     target_size <- 640L
+    is_seg_model <- FALSE
   }
 
   .filter_nested_mat <- function(boxes, scores, class_ids, stats = NULL,
@@ -2480,6 +2679,7 @@ video_detect_dl <- function(video = 0,
           label = character(0), score = numeric(0), class_id = integer(0),
           stringsAsFactors = FALSE
         )
+        if (is_seg_model) df_b <- .attach_seg_stats_mat(df_b, NULL)
         has_kpts <- FALSE
         has_masks <- FALSE
         kpt_mat_pass <- NULL
@@ -2514,6 +2714,7 @@ video_detect_dl <- function(video = 0,
           raw_res <- .run_video_yolo(bm_feed, feed_w, feed_h, need_masks_cam)
           t_infer_end <- Sys.time()
           t_inf_ms <- as.numeric(t_infer_end - t_infer_start, units = "secs") * 1000
+          if (isTRUE(raw_res$is_seg)) is_seg_model <- TRUE
 
           has_masks <- need_masks_cam && isTRUE(raw_res$is_seg) && !is.null(raw_res$labels) && is.matrix(raw_res$labels) && nrow(raw_res$boxes) > 0L
           num_boxes_orig <- nrow(raw_res$boxes)
@@ -2570,6 +2771,17 @@ video_detect_dl <- function(video = 0,
             }
 
             det_rows <- df_b$orig_idx
+            det_seg_mat <- if ((is_seg_model || isTRUE(raw_res$is_seg)) &&
+                               !is.null(raw_res$seg_stats) && is.matrix(raw_res$seg_stats) &&
+                               ncol(raw_res$seg_stats) >= 8L && nrow(df_b) > 0L) {
+              idx_s <- df_b$orig_idx
+              m_s <- matrix(NA_real_, nrow = nrow(df_b), ncol = 8L)
+              ok_s <- !is.na(idx_s) & idx_s > 0L & idx_s <= nrow(raw_res$seg_stats)
+              if (any(ok_s)) m_s[ok_s, ] <- raw_res$seg_stats[idx_s[ok_s], 1:8, drop = FALSE]
+              m_s
+            } else {
+              NULL
+            }
 
             if ((isTRUE(track) || !is.null(count_line))) {
               t_trk_start <- Sys.time()
@@ -2596,7 +2808,8 @@ video_detect_dl <- function(video = 0,
                   mask_ids = df_b$orig_idx,
                   interpolate_box = interpolate_box,
                   interpolate_mask = interpolate_mask,
-                  min_hits = min_hits_val
+                  min_hits = min_hits_val,
+                  seg_stats = det_seg_mat
                 )
                 total_count_val <- track_res$total_count
                 in_zone_val <- track_res$in_zone
@@ -2694,8 +2907,21 @@ video_detect_dl <- function(video = 0,
               df_b$in_zone <- cxs >= roi_coords[1] & cxs <= roi_coords[3] & cys >= roi_coords[2] & cys <= roi_coords[4]
             }
 
-            if (isTRUE(mask) && isTRUE(raw_res$is_seg) && nrow(df_b) > 0) {
-              df_b <- .populate_seg_stats_df(df_b, raw_res, num_boxes_orig)
+            if (!(isTRUE(track) || !is.null(count_line))) {
+              in_zone_val <- if ("in_zone" %in% names(df_b) && nrow(df_b) > 0L) {
+                sum(!is.na(df_b$in_zone) & df_b$in_zone)
+              } else {
+                nrow(df_b)
+              }
+            }
+
+            if (is_seg_model || isTRUE(raw_res$is_seg)) {
+              st_attach <- if (isTRUE(track) || !is.null(count_line)) {
+                if (!is.null(track_res)) track_res$seg_stats else NULL
+              } else {
+                det_seg_mat
+              }
+              df_b <- .attach_seg_stats_mat(df_b, st_attach)
             }
 
             if ((isTRUE(track) || !is.null(count_line)) && is.matrix(raw_res$keypoints) &&
@@ -2710,11 +2936,16 @@ video_detect_dl <- function(video = 0,
               kpt_mat_pass <- raw_res$keypoints
             }
           } else {
-            aged <- .age_tracker(round(t_elapsed, 3), orig_w, orig_h, line_coords, roi_coords)
-            if (!is.null(aged)) {
-              total_count_val <- aged$total_count
-              in_zone_val <- aged$in_zone
+            if (!(isTRUE(track) || !is.null(count_line))) {
+              in_zone_val <- 0L
+            } else {
+              aged <- .age_tracker(round(t_elapsed, 3), orig_w, orig_h, line_coords, roi_coords)
+              if (!is.null(aged)) {
+                total_count_val <- aged$total_count
+                in_zone_val <- aged$in_zone
+              }
             }
+            if (is_seg_model) df_b <- .attach_seg_stats_mat(df_b, NULL)
           }
 
           if (save_crops && nrow(df_b) > 0L) {
@@ -2823,6 +3054,7 @@ video_detect_dl <- function(video = 0,
 
         t_lat_ms <- max(1.0, t_inf_ms + t_trk_ms + last_gui_ms)
         if (telemetry != "none" && f_scale_hud > 0.05) {
+          is_tracked_hud <- isTRUE(track) || !is.null(count_line)
           trk_info <- if (!is.null(last_track_res)) last_track_res else list()
           trk_active <- if (!is.null(trk_info$active)) trk_info$active else in_zone_val
           conf_mean <- if (!is.null(trk_info$conf_mean)) trk_info$conf_mean else if (nrow(df_b) > 0) mean(df_b$score) else 0.0
@@ -2831,57 +3063,42 @@ video_detect_dl <- function(video = 0,
           flow_val <- if (!is.null(trk_info$flow)) trk_info$flow else 0.0
           vel_mean <- if (!is.null(trk_info$vel_mean)) trk_info$vel_mean else 0.0
           vel_jit <- if (!is.null(trk_info$vel_jit)) trk_info$vel_jit else 0.0
-          welford_mean <- if (!is.null(trk_info$welford_mean)) trk_info$welford_mean else 0.0
-          welford_cv <- if (!is.null(trk_info$welford_cv)) trk_info$welford_cv else 0.0
-          roi_occ <- if (!is.null(trk_info$roi_occ)) trk_info$roi_occ else 0.0
+          hud_morph <- .compute_hud_telemetry_stats(df_b, trk_info, is_seg_model, roi_coords, orig_w, orig_h, is_tracked_hud)
 
-          raw_stats <- list(
-            fps = cur_fps,
-            lat = t_lat_ms,
-            inf = t_inf_ms,
-            trk = t_trk_ms,
-            gui = last_gui_ms,
-            conf_mean = conf_mean,
-            conf_sd = conf_sd,
-            conf_min = conf_min,
-            flow = flow_val,
-            vel_mean = vel_mean,
-            vel_jit = vel_jit,
-            size_mean = welford_mean,
-            size_cv = welford_cv,
-            roi_occ = roi_occ
+          raw_stats <- c(
+            list(
+              fps = cur_fps,
+              lat = t_lat_ms,
+              inf = t_inf_ms,
+              trk = t_trk_ms,
+              gui = last_gui_ms,
+              conf_mean = conf_mean,
+              conf_sd = conf_sd,
+              conf_min = conf_min,
+              flow = flow_val,
+              vel_mean = vel_mean,
+              vel_jit = vel_jit
+            ),
+            hud_morph
           )
           sm_stats <- stats_smoother(raw_stats)
 
-          if (is_detailed) {
-            hud_msg <- paste(
-              sprintf("FRAME: %d", frame_count),
-              sprintf("SPEED: %.1f FPS", sm_stats$fps),
-              sprintf("LATENCY: %dms", round(sm_stats$lat)),
-              sprintf("  INF: %dms", round(sm_stats$inf)),
-              sprintf("  TRK: %dms", round(sm_stats$trk)),
-              sprintf("  GUI: %dms", round(sm_stats$gui)),
-              sprintf("TRACKS: %d ACT", trk_active),
-              sprintf("CONF: %.2f \u00b1 %.2f (MIN: %.2f)", sm_stats$conf_mean, sm_stats$conf_sd, sm_stats$conf_min),
-              sprintf("FLOW: %.1f obj/s", sm_stats$flow),
-              sprintf("MOTION: %.1f px/f (JIT: %.1f)", sm_stats$vel_mean, sm_stats$vel_jit),
-              sprintf("IN ZONE: %d", in_zone_val),
-              sprintf("COUNTED: %d", total_count_val),
-              sprintf("SIZE: %.0f px\u00b2 (CV: %.1f%%)", sm_stats$size_mean, sm_stats$size_cv),
-              sprintf("ROI OCC: %.1f%%", sm_stats$roi_occ),
-              sep = "\n"
-            )
-            sparkline_pass <- if (!is.null(trk_info$flow_history)) as.numeric(trk_info$flow_history) else NULL
-          } else {
-            hud_msg <- if (isTRUE(track) || !is.null(count_line)) {
-              sprintf("%.1f FPS | IN ZONE: %d | COUNT: %d", sm_stats$fps, in_zone_val, total_count_val)
-            } else if (detect) {
-              sprintf("%.1f FPS | %d Dets", sm_stats$fps, nrow(df_b))
-            } else {
-              sprintf("%.1f FPS", sm_stats$fps)
-            }
-            sparkline_pass <- NULL
-          }
+          hud_msg <- .format_hud_text(
+            is_detailed_flag = is_detailed,
+            is_seg = is_seg_model,
+            is_tracked = is_tracked_hud,
+            is_cam = TRUE,
+            detect_flag = detect,
+            frame_idx = frame_count,
+            num_frames_val = frame_count,
+            sm_stats = sm_stats,
+            trk_active = trk_active,
+            in_zone_v = in_zone_val,
+            total_count_v = total_count_val,
+            n_objs = nrow(df_b),
+            roi_coords_v = roi_coords
+          )
+          sparkline_pass <- if (is_detailed && !is.null(trk_info$flow_history)) as.numeric(trk_info$flow_history) else NULL
         } else {
           hud_msg <- ""
           sparkline_pass <- NULL
@@ -3327,6 +3544,7 @@ video_detect_dl <- function(video = 0,
           raw_res <- .run_video_yolo(bm_feed, feed_w, feed_h, need_masks_vid)
           t_inf_end <- Sys.time()
           t_inf_ms <<- as.numeric(t_inf_end - t_inf_start, units = "secs") * 1000
+          if (isTRUE(raw_res$is_seg)) is_seg_model <<- TRUE
           .toc("infer", t_inf_start)
 
           if (use_pipeline && i < num_frames) {
@@ -3409,6 +3627,17 @@ video_detect_dl <- function(video = 0,
             }
 
             det_rows <- df_b$orig_idx
+            det_seg_mat <- if ((is_seg_model || isTRUE(raw_res$is_seg)) &&
+                               !is.null(raw_res$seg_stats) && is.matrix(raw_res$seg_stats) &&
+                               ncol(raw_res$seg_stats) >= 8L && nrow(df_b) > 0L) {
+              idx_s <- df_b$orig_idx
+              m_s <- matrix(NA_real_, nrow = nrow(df_b), ncol = 8L)
+              ok_s <- !is.na(idx_s) & idx_s > 0L & idx_s <= nrow(raw_res$seg_stats)
+              if (any(ok_s)) m_s[ok_s, ] <- raw_res$seg_stats[idx_s[ok_s], 1:8, drop = FALSE]
+              m_s
+            } else {
+              NULL
+            }
 
             if ((isTRUE(track) || !is.null(count_line))) {
               t_trk_start <- Sys.time()
@@ -3435,7 +3664,8 @@ video_detect_dl <- function(video = 0,
                   mask_ids = df_b$orig_idx,
                   interpolate_box = interpolate_box,
                   interpolate_mask = interpolate_mask,
-                  min_hits = min_hits_val
+                  min_hits = min_hits_val,
+                  seg_stats = det_seg_mat
                 )
                 total_count_val <<- track_res$total_count
                 in_zone_val <<- track_res$in_zone
@@ -3534,8 +3764,21 @@ video_detect_dl <- function(video = 0,
               df_b$in_zone <- cxs >= roi_coords[1] & cxs <= roi_coords[3] & cys >= roi_coords[2] & cys <= roi_coords[4]
             }
 
-            if (isTRUE(mask) && isTRUE(raw_res$is_seg) && nrow(df_b) > 0) {
-              df_b <- .populate_seg_stats_df(df_b, raw_res, num_boxes_orig)
+            if (!(isTRUE(track) || !is.null(count_line))) {
+              in_zone_val <<- if ("in_zone" %in% names(df_b) && nrow(df_b) > 0L) {
+                sum(!is.na(df_b$in_zone) & df_b$in_zone)
+              } else {
+                nrow(df_b)
+              }
+            }
+
+            if (is_seg_model || isTRUE(raw_res$is_seg)) {
+              st_attach <- if (isTRUE(track) || !is.null(count_line)) {
+                if (!is.null(track_res)) track_res$seg_stats else NULL
+              } else {
+                det_seg_mat
+              }
+              df_b <- .attach_seg_stats_mat(df_b, st_attach)
             }
 
             if ((isTRUE(track) || !is.null(count_line)) && is.matrix(raw_res$keypoints) &&
@@ -3555,11 +3798,16 @@ video_detect_dl <- function(video = 0,
               xmin = numeric(0), ymin = numeric(0), xmax = numeric(0), ymax = numeric(0),
               label = character(0), score = numeric(0), class_id = integer(0)
             ), 0L)
-            aged <- .age_tracker(t_sec, src_w, src_h, line_coords, roi_coords)
-            if (!is.null(aged)) {
-              total_count_val <<- aged$total_count
-              in_zone_val <<- aged$in_zone
+            if (!(isTRUE(track) || !is.null(count_line))) {
+              in_zone_val <<- 0L
+            } else {
+              aged <- .age_tracker(t_sec, src_w, src_h, line_coords, roi_coords)
+              if (!is.null(aged)) {
+                total_count_val <<- aged$total_count
+                in_zone_val <<- aged$in_zone
+              }
             }
+            if (is_seg_model) df_b <- .attach_seg_stats_mat(df_b, NULL)
           }
 
           if (save_crops && nrow(df_b) > 0L) {
@@ -3626,6 +3874,7 @@ video_detect_dl <- function(video = 0,
             label = character(0), score = numeric(0), class_id = integer(0),
             stringsAsFactors = FALSE
           )
+          if (is_seg_model) df_b <- .attach_seg_stats_mat(df_b, NULL)
         }
 
         .t_rd <- .tic()
@@ -3710,6 +3959,7 @@ video_detect_dl <- function(video = 0,
           t_lat_ms <- max(1.0, t_inf_ms + t_trk_ms + last_gui_ms)
 
           if (telemetry != "none" && f_scale_hud > 0.05) {
+            is_tracked_hud <- isTRUE(track) || !is.null(count_line)
             trk_info <- if (!is.null(last_track_res)) last_track_res else list()
             trk_active <- if (!is.null(trk_info$active)) trk_info$active else in_zone_val
             conf_mean <- if (!is.null(trk_info$conf_mean)) trk_info$conf_mean else if (nrow(df_b) > 0) mean(df_b$score) else 0.0
@@ -3718,57 +3968,42 @@ video_detect_dl <- function(video = 0,
             flow_val <- if (!is.null(trk_info$flow)) trk_info$flow else 0.0
             vel_mean <- if (!is.null(trk_info$vel_mean)) trk_info$vel_mean else 0.0
             vel_jit <- if (!is.null(trk_info$vel_jit)) trk_info$vel_jit else 0.0
-            welford_mean <- if (!is.null(trk_info$welford_mean)) trk_info$welford_mean else 0.0
-            welford_cv <- if (!is.null(trk_info$welford_cv)) trk_info$welford_cv else 0.0
-            roi_occ <- if (!is.null(trk_info$roi_occ)) trk_info$roi_occ else 0.0
+            hud_morph <- .compute_hud_telemetry_stats(df_b, trk_info, is_seg_model, roi_coords, src_w, src_h, is_tracked_hud)
 
-            raw_stats <- list(
-              fps = cur_fps_inst,
-              lat = t_lat_ms,
-              inf = t_inf_ms,
-              trk = t_trk_ms,
-              gui = last_gui_ms,
-              conf_mean = conf_mean,
-              conf_sd = conf_sd,
-              conf_min = conf_min,
-              flow = flow_val,
-              vel_mean = vel_mean,
-              vel_jit = vel_jit,
-              size_mean = welford_mean,
-              size_cv = welford_cv,
-              roi_occ = roi_occ
+            raw_stats <- c(
+              list(
+                fps = cur_fps_inst,
+                lat = t_lat_ms,
+                inf = t_inf_ms,
+                trk = t_trk_ms,
+                gui = last_gui_ms,
+                conf_mean = conf_mean,
+                conf_sd = conf_sd,
+                conf_min = conf_min,
+                flow = flow_val,
+                vel_mean = vel_mean,
+                vel_jit = vel_jit
+              ),
+              hud_morph
             )
             sm_stats <- stats_smoother(raw_stats)
 
-            if (is_detailed) {
-              hud_txt <- paste(
-                sprintf("FRAME: %d/%d", i, num_frames),
-                sprintf("SPEED: %.1f FPS", sm_stats$fps),
-                sprintf("LATENCY: %dms", round(sm_stats$lat)),
-                sprintf("  INF: %dms", round(sm_stats$inf)),
-                sprintf("  TRK: %dms", round(sm_stats$trk)),
-                sprintf("  GUI: %dms", round(sm_stats$gui)),
-                sprintf("TRACKS: %d ACT", trk_active),
-                sprintf("CONF: %.2f \u00b1 %.2f (MIN: %.2f)", sm_stats$conf_mean, sm_stats$conf_sd, sm_stats$conf_min),
-                sprintf("FLOW: %.1f obj/s", sm_stats$flow),
-                sprintf("MOTION: %.1f px/f (JIT: %.1f)", sm_stats$vel_mean, sm_stats$vel_jit),
-                sprintf("IN ZONE: %d", in_zone_val),
-                sprintf("COUNTED: %d", total_count_val),
-                sprintf("SIZE: %.0f px\u00b2 (CV: %.1f%%)", sm_stats$size_mean, sm_stats$size_cv),
-                sprintf("ROI OCC: %.1f%%", sm_stats$roi_occ),
-                sep = "\n"
-              )
-              sparkline_pass <- if (!is.null(trk_info$flow_history)) as.numeric(trk_info$flow_history) else NULL
-            } else {
-              hud_txt <- if (isTRUE(track) || !is.null(count_line)) {
-                sprintf("Frame %d/%d | %.1f FPS | IN ZONE: %d | COUNT: %d", i, num_frames, sm_stats$fps, in_zone_val, total_count_val)
-              } else if (detect) {
-                sprintf("Frame %d/%d | %.1f FPS | %d Dets", i, num_frames, sm_stats$fps, nrow(df_b))
-              } else {
-                sprintf("Frame %d/%d | %.1f FPS", i, num_frames, sm_stats$fps)
-              }
-              sparkline_pass <- NULL
-            }
+            hud_txt <- .format_hud_text(
+              is_detailed_flag = is_detailed,
+              is_seg = is_seg_model,
+              is_tracked = is_tracked_hud,
+              is_cam = FALSE,
+              detect_flag = detect,
+              frame_idx = i,
+              num_frames_val = num_frames,
+              sm_stats = sm_stats,
+              trk_active = trk_active,
+              in_zone_v = in_zone_val,
+              total_count_v = total_count_val,
+              n_objs = nrow(df_b),
+              roi_coords_v = roi_coords
+            )
+            sparkline_pass <- if (is_detailed && !is.null(trk_info$flow_history)) as.numeric(trk_info$flow_history) else NULL
           } else {
             hud_txt <- ""
             sparkline_pass <- NULL
@@ -3961,6 +4196,18 @@ video_detect_dl <- function(video = 0,
               c(sprintf("FRAME: %d/%d", i, num_frames),
                 sprintf("SPEED: %.1f FPS", cur_fps_est))
             }
+            if (isTRUE(is_seg_model) && detect && ("area" %in% names(df_b))) {
+              hud_morph_r <- .compute_hud_telemetry_stats(df_b, if (!is.null(last_track_res)) last_track_res else list(),
+                                                          TRUE, roi_coords, src_w, src_h, isTRUE(track) || !is.null(count_line))
+              cov_lbl_r <- if (!is.null(roi_coords)) "ROI OCC" else "MASK COV"
+              hud_items <- c(
+                hud_items,
+                sprintf("AREA: %.0f px\u00b2 (CV: %.1f%%)", hud_morph_r$size_mean, hud_morph_r$size_cv),
+                sprintf("DIMS: %.1f x %.1f px", hud_morph_r$len_mean, hud_morph_r$wid_mean),
+                sprintf("CIRC: %.2f \u00b1 %.2f", hud_morph_r$circ_mean, hud_morph_r$circ_sd),
+                sprintf("%s: %.1f%%", cov_lbl_r, hud_morph_r$roi_occ)
+              )
+            }
             u <- graphics::par("usr")
             th <- abs(graphics::strheight("Ag", units = "user", cex = 0.65 * f_scale_hud))
             pad <- 6 * f_scale_hud
@@ -4124,6 +4371,15 @@ video_detect_dl <- function(video = 0,
   track_state_final <- if (isTRUE(track) || !is.null(count_line)) tracker_export_state_cpp(track_state) else NULL
   counts_by_cls <- if (!is.null(track_state_final)) track_state_final$counts_by_class else NULL
 
+  frame_w_out <- if (is_camera) orig_w else src_w
+  frame_h_out <- if (is_camera) orig_h else src_h
+  zone_area_px2 <- if (!is.null(roi_coords)) {
+    max(1.0, (roi_coords[3] - roi_coords[1]) * (roi_coords[4] - roi_coords[2]))
+  } else {
+    max(1.0, as.numeric(frame_w_out) * as.numeric(frame_h_out))
+  }
+  has_seg_out <- isTRUE(is_seg_model) || ("area" %in% names(all_dets))
+
   if (is.null(all_dets) || nrow(all_dets) == 0) {
     all_dets <- data.frame(
       frame = integer(0), timestamp = numeric(0), id = integer(0),
@@ -4131,6 +4387,7 @@ video_detect_dl <- function(video = 0,
       label = character(0), score = numeric(0), class_id = integer(0),
       stringsAsFactors = FALSE
     )
+    if (has_seg_out) all_dets <- .attach_seg_stats_mat(all_dets, NULL)
     all_classes <- character(0)
     summary_df <- data.frame(
       video_source = basename(v_source),
@@ -4154,6 +4411,19 @@ video_detect_dl <- function(video = 0,
     if (!is.null(total_count_val)) {
       summary_df$total_counted <- total_count_val
     }
+    if (has_seg_out) {
+      summary_df$mean_area <- NA_real_
+      summary_df$sd_area <- NA_real_
+      summary_df$cv_area <- NA_real_
+      summary_df$mean_perimeter <- NA_real_
+      summary_df$mean_length <- NA_real_
+      summary_df$mean_width <- NA_real_
+      summary_df$mean_circularity <- NA_real_
+      summary_df$mean_eccentricity <- NA_real_
+      summary_df$mean_asp_ratio <- NA_real_
+      summary_df$mean_mask_coverage <- 0.0
+      summary_df$max_mask_coverage <- 0.0
+    }
     by_class_df <- data.frame(
       class = character(0),
       total_detections = integer(0),
@@ -4169,6 +4439,19 @@ video_detect_dl <- function(video = 0,
       last_seen_sec = numeric(0),
       stringsAsFactors = FALSE
     )
+    if (has_seg_out) {
+      by_class_df$mean_area <- numeric(0)
+      by_class_df$sd_area <- numeric(0)
+      by_class_df$cv_area <- numeric(0)
+      by_class_df$mean_perimeter <- numeric(0)
+      by_class_df$mean_radius <- numeric(0)
+      by_class_df$mean_length <- numeric(0)
+      by_class_df$mean_width <- numeric(0)
+      by_class_df$mean_circularity <- numeric(0)
+      by_class_df$mean_eccentricity <- numeric(0)
+      by_class_df$mean_asp_ratio <- numeric(0)
+      by_class_df$mean_coverage_pct <- numeric(0)
+    }
     temporal_df <- data.frame(
       frame = seq_len(max(1, tot_frames)),
       timestamp = round((seq_len(max(1, tot_frames)) - 1) / src_fps, 3),
@@ -4177,6 +4460,19 @@ video_detect_dl <- function(video = 0,
       shannon = 0.0,
       stringsAsFactors = FALSE
     )
+    if (has_seg_out) {
+      n_tmp0 <- nrow(temporal_df)
+      temporal_df$total_area <- rep(0.0, n_tmp0)
+      temporal_df$mask_coverage <- rep(0.0, n_tmp0)
+      temporal_df$mean_area <- rep(NA_real_, n_tmp0)
+      temporal_df$sd_area <- rep(NA_real_, n_tmp0)
+      temporal_df$mean_perimeter <- rep(NA_real_, n_tmp0)
+      temporal_df$mean_length <- rep(NA_real_, n_tmp0)
+      temporal_df$mean_width <- rep(NA_real_, n_tmp0)
+      temporal_df$mean_circularity <- rep(NA_real_, n_tmp0)
+      temporal_df$mean_eccentricity <- rep(NA_real_, n_tmp0)
+      temporal_df$mean_asp_ratio <- rep(NA_real_, n_tmp0)
+    }
     cumulative_df <- data.frame(
       frame = seq_len(max(1, tot_frames)),
       timestamp = round((seq_len(max(1, tot_frames)) - 1) / src_fps, 3),
@@ -4226,6 +4522,82 @@ video_detect_dl <- function(video = 0,
     )
     temporal_df <- cbind(temporal_df, as.data.frame.matrix(mat_counts))
 
+    if (has_seg_out) {
+      tot_a_f <- numeric(tot_frames)
+      mean_a_f <- rep(NA_real_, tot_frames)
+      sd_a_f <- rep(NA_real_, tot_frames)
+      mean_p_f <- rep(NA_real_, tot_frames)
+      mean_l_f <- rep(NA_real_, tot_frames)
+      mean_w_f <- rep(NA_real_, tot_frames)
+      mean_c_f <- rep(NA_real_, tot_frames)
+      mean_e_f <- rep(NA_real_, tot_frames)
+      mean_r_f <- rep(NA_real_, tot_frames)
+
+      f_idx <- as.integer(all_dets$frame)
+      valid_f <- !is.na(f_idx) & f_idx >= 1L & f_idx <= tot_frames
+      if (any(valid_f)) {
+        sub_d <- all_dets[valid_f, , drop = FALSE]
+        grp <- f_idx[valid_f]
+        cols_m <- c("area", "perimeter", "length", "width", "circularity", "eccentricity", "asp_ratio")
+        val_mat <- sapply(cols_m, function(cn) {
+          v <- if (cn %in% names(sub_d)) as.numeric(sub_d[[cn]]) else rep(NA_real_, nrow(sub_d))
+          v[!is.finite(v)] <- NA_real_
+          v
+        })
+        if (!is.matrix(val_mat)) {
+          val_mat <- matrix(val_mat, nrow = nrow(sub_d), ncol = length(cols_m),
+                            dimnames = list(NULL, cols_m))
+        }
+        fin_mat <- is.finite(val_mat) * 1L
+        val_zero <- val_mat
+        val_zero[fin_mat == 0L] <- 0.0
+        a_fin <- val_mat[, "area"][fin_mat[, "area"] == 1L]
+        a0 <- if (length(a_fin) > 0L) mean(a_fin) else 0.0
+        a_dev <- ifelse(fin_mat[, "area"] == 1L, val_zero[, "area"] - a0, 0.0)
+
+        rs_sum <- rowsum(cbind(val_zero, a_dev = a_dev, a_dev2 = a_dev^2), grp, reorder = FALSE)
+        rs_cnt <- rowsum(fin_mat, grp, reorder = FALSE)
+        rn <- as.integer(rownames(rs_sum))
+
+        na_r <- rs_cnt[, "area"]
+        ok_a <- na_r > 0L
+        if (any(ok_a)) {
+          tot_a_f[rn[ok_a]] <- round(rs_sum[ok_a, "area"], 1)
+          mean_a_f[rn[ok_a]] <- round(rs_sum[ok_a, "area"] / na_r[ok_a], 1)
+          sd_a_f[rn[ok_a]] <- 0.0
+          gt1 <- na_r > 1L
+          if (any(gt1)) {
+            v_f <- pmax(0.0, (rs_sum[gt1, "a_dev2"] - (rs_sum[gt1, "a_dev"]^2) / na_r[gt1]) / (na_r[gt1] - 1.0))
+            sd_a_f[rn[gt1]] <- round(sqrt(v_f), 1)
+          }
+        }
+        calc_f_mean <- function(col_nm, digs) {
+          res_v <- rep(NA_real_, tot_frames)
+          cnt_c <- rs_cnt[, col_nm]
+          ok_c <- cnt_c > 0L
+          if (any(ok_c)) res_v[rn[ok_c]] <- round(rs_sum[ok_c, col_nm] / cnt_c[ok_c], digs)
+          res_v
+        }
+        mean_p_f <- calc_f_mean("perimeter", 1L)
+        mean_l_f <- calc_f_mean("length", 1L)
+        mean_w_f <- calc_f_mean("width", 1L)
+        mean_c_f <- calc_f_mean("circularity", 4L)
+        mean_e_f <- calc_f_mean("eccentricity", 4L)
+        mean_r_f <- calc_f_mean("asp_ratio", 3L)
+      }
+
+      temporal_df$total_area <- tot_a_f
+      temporal_df$mask_coverage <- round(pmin(100.0, (tot_a_f / zone_area_px2) * 100.0), 3)
+      temporal_df$mean_area <- mean_a_f
+      temporal_df$sd_area <- sd_a_f
+      temporal_df$mean_perimeter <- mean_p_f
+      temporal_df$mean_length <- mean_l_f
+      temporal_df$mean_width <- mean_w_f
+      temporal_df$mean_circularity <- mean_c_f
+      temporal_df$mean_eccentricity <- mean_e_f
+      temporal_df$mean_asp_ratio <- mean_r_f
+    }
+
     # Cumulative richness and detections (Collector's Curve)
     first_frames <- tapply(all_dets$frame, all_dets$label, min)
     first_frame_counts <- tabulate(first_frames, nbins = tot_frames)
@@ -4246,12 +4618,23 @@ video_detect_dl <- function(video = 0,
     }
 
     # Summary by class
+    safe_col_mean <- function(df_x, nm, digs) {
+      if (!(nm %in% names(df_x))) return(NA_real_)
+      v <- df_x[[nm]][is.finite(df_x[[nm]])]
+      if (length(v) > 0L) round(mean(v), digs) else NA_real_
+    }
+    safe_col_sd <- function(df_x, nm, digs) {
+      if (!(nm %in% names(df_x))) return(NA_real_)
+      v <- df_x[[nm]][is.finite(df_x[[nm]])]
+      if (length(v) > 1L) round(stats::sd(v), digs) else if (length(v) == 1L) 0.0 else NA_real_
+    }
+
     by_class_list <- lapply(all_classes, function(cls) {
       df_c <- all_dets[all_dets$label == cls, , drop = FALSE]
       n_c <- nrow(df_c)
       n_present <- sum(mat_counts[, cls] > 0)
       cnt_val <- if (!is.null(counts_by_cls) && cls %in% names(counts_by_cls)) as.integer(counts_by_cls[[cls]]) else NA_integer_
-      data.frame(
+      out_c <- data.frame(
         class = cls,
         total_detections = n_c,
         relative_abundance = round(n_c / total_det * 100, 2),
@@ -4267,6 +4650,23 @@ video_detect_dl <- function(video = 0,
         total_counted = cnt_val,
         stringsAsFactors = FALSE
       )
+      if (has_seg_out) {
+        a_m <- safe_col_mean(df_c, "area", 1L)
+        a_s <- safe_col_sd(df_c, "area", 1L)
+        a_sum <- if ("area" %in% names(df_c)) sum(df_c$area[is.finite(df_c$area)]) else 0.0
+        out_c$mean_area <- a_m
+        out_c$sd_area <- a_s
+        out_c$cv_area <- if (is.finite(a_m) && a_m > 0 && is.finite(a_s)) round(a_s / a_m * 100, 2) else 0.0
+        out_c$mean_perimeter <- safe_col_mean(df_c, "perimeter", 1L)
+        out_c$mean_radius <- safe_col_mean(df_c, "radius_mean", 2L)
+        out_c$mean_length <- safe_col_mean(df_c, "length", 1L)
+        out_c$mean_width <- safe_col_mean(df_c, "width", 1L)
+        out_c$mean_circularity <- safe_col_mean(df_c, "circularity", 4L)
+        out_c$mean_eccentricity <- safe_col_mean(df_c, "eccentricity", 4L)
+        out_c$mean_asp_ratio <- safe_col_mean(df_c, "asp_ratio", 3L)
+        out_c$mean_coverage_pct <- round(min(100.0, (a_sum / max(1L, tot_frames)) / zone_area_px2 * 100.0), 3)
+      }
+      out_c
     })
     by_class_df <- do.call(rbind, by_class_list)
     by_class_df <- by_class_df[order(-by_class_df$total_detections), ]
@@ -4306,6 +4706,21 @@ video_detect_dl <- function(video = 0,
     )
     if (!is.null(total_count_val)) {
       summary_df$total_counted <- total_count_val
+    }
+    if (has_seg_out) {
+      g_am <- safe_col_mean(all_dets, "area", 1L)
+      g_as <- safe_col_sd(all_dets, "area", 1L)
+      summary_df$mean_area <- g_am
+      summary_df$sd_area <- g_as
+      summary_df$cv_area <- if (is.finite(g_am) && g_am > 0 && is.finite(g_as)) round(g_as / g_am * 100, 2) else 0.0
+      summary_df$mean_perimeter <- safe_col_mean(all_dets, "perimeter", 1L)
+      summary_df$mean_length <- safe_col_mean(all_dets, "length", 1L)
+      summary_df$mean_width <- safe_col_mean(all_dets, "width", 1L)
+      summary_df$mean_circularity <- safe_col_mean(all_dets, "circularity", 4L)
+      summary_df$mean_eccentricity <- safe_col_mean(all_dets, "eccentricity", 4L)
+      summary_df$mean_asp_ratio <- safe_col_mean(all_dets, "asp_ratio", 3L)
+      summary_df$mean_mask_coverage <- round(mean(temporal_df$mask_coverage, na.rm = TRUE), 3)
+      summary_df$max_mask_coverage <- round(max(temporal_df$mask_coverage, na.rm = TRUE), 3)
     }
 
     diversity_metrics <- list(
@@ -4371,8 +4786,11 @@ video_detect_dl <- function(video = 0,
           stringsAsFactors = FALSE
         )
         if (has_seg_feat) {
-          row_df$area <- round(mean(sd$area, na.rm = TRUE), 1)
-          row_df$area_sd <- if (n_f > 1) round(stats::sd(sd$area, na.rm = TRUE), 1) else 0.0
+          m_area_u <- round(mean(sd$area, na.rm = TRUE), 1)
+          sd_area_u <- if (n_f > 1) round(stats::sd(sd$area, na.rm = TRUE), 1) else 0.0
+          row_df$area <- m_area_u
+          row_df$area_sd <- sd_area_u
+          row_df$area_cv <- if (is.finite(m_area_u) && m_area_u > 0 && is.finite(sd_area_u)) round(sd_area_u / m_area_u * 100, 2) else 0.0
           row_df$perimeter <- round(mean(sd$perimeter, na.rm = TRUE), 1)
           row_df$radius_mean <- round(mean(sd$radius_mean, na.rm = TRUE), 2)
           row_df$length <- round(mean(sd$length, na.rm = TRUE), 1)
@@ -4406,6 +4824,7 @@ video_detect_dl <- function(video = 0,
     detections = all_dets,
     unique_objects = unique_objects_df,
     frame_dims = c(width = as.integer(frame_w_out), height = as.integer(frame_h_out)),
+    task = if (has_seg_out) "segment" else if (!is.null(all_kpts) && nrow(all_kpts) > 0) "pose" else "detect",
     timings = if (exists("stage_timings", inherits = FALSE)) stage_timings else NULL
   )
 
@@ -4433,6 +4852,16 @@ video_detect_dl <- function(video = 0,
         if (count_direction != "both") {
           ev_df <- ev_df[ev_df$direction %in% c(count_direction, "enter_roi"), , drop = FALSE]
         }
+      }
+      if ("area" %in% names(ev_df)) {
+        ev_df$area <- round(as.numeric(ev_df$area), 1)
+        if ("perimeter" %in% names(ev_df)) ev_df$perimeter <- round(as.numeric(ev_df$perimeter), 1)
+        if ("radius_mean" %in% names(ev_df)) ev_df$radius_mean <- round(as.numeric(ev_df$radius_mean), 2)
+        if ("length" %in% names(ev_df)) ev_df$length <- round(as.numeric(ev_df$length), 1)
+        if ("width" %in% names(ev_df)) ev_df$width <- round(as.numeric(ev_df$width), 1)
+        if ("circularity" %in% names(ev_df)) ev_df$circularity <- round(as.numeric(ev_df$circularity), 4)
+        if ("eccentricity" %in% names(ev_df)) ev_df$eccentricity <- round(as.numeric(ev_df$eccentricity), 4)
+        if ("asp_ratio" %in% names(ev_df)) ev_df$asp_ratio <- round(as.numeric(ev_df$asp_ratio), 3)
       }
       res$crossings <- ev_df
       if (!is.null(total_count_val)) {
@@ -4498,6 +4927,15 @@ print.pliman_video_detect <- function(x, ...) {
       "*" = sprintf("Tripwire Counting (Line): %d objects crossed", s$total_counted)
     ))
   }
+  if ("mean_area" %in% names(s) && is.finite(s$mean_area)) {
+    cli::cli_bullets(c(
+      "*" = sprintf("Mask Coverage: Mean = %.2f%% | Peak = %.2f%%", s$mean_mask_coverage, s$max_mask_coverage),
+      "*" = sprintf("Mask Size: Area = %.1f \u00b1 %.1f px\u00b2 (CV: %.1f%%) | Perim = %.1f px",
+                    s$mean_area, s$sd_area, s$cv_area, s$mean_perimeter),
+      "*" = sprintf("Mask Shape: L x W = %.1f x %.1f px | AR = %.2f | Circ = %.3f | Ecc = %.3f",
+                    s$mean_length, s$mean_width, s$mean_asp_ratio, s$mean_circularity, s$mean_eccentricity)
+    ))
+  }
 
   bc <- x$by_class
   if (!is.null(bc) && nrow(bc) > 0) {
@@ -4508,6 +4946,10 @@ print.pliman_video_detect <- function(x, ...) {
     }
     if ("total_counted" %in% names(bc)) {
       show_cols <- c(show_cols, "total_counted")
+    }
+    seg_bc_cols <- intersect(c("mean_area", "mean_length", "mean_width", "mean_circularity", "mean_coverage_pct"), names(bc))
+    if (length(seg_bc_cols) > 0L) {
+      show_cols <- c(show_cols, seg_bc_cols)
     }
     print(bc[, show_cols, drop = FALSE], row.names = FALSE)
   }
@@ -4597,7 +5039,7 @@ ncol.pliman_video_detect <- function(x) {
 }
 
 #' @export
-plot.pliman_video_detect <- function(x, type = c("temporal", "richness", "abundance", "class", "cumulative", "trajectories", "heatmap", "all"), ...) {
+plot.pliman_video_detect <- function(x, type = c("temporal", "richness", "abundance", "class", "cumulative", "trajectories", "heatmap", "morphometry", "all"), ...) {
   type <- match.arg(type)
   old_par <- graphics::par(no.readonly = TRUE)
   on.exit(graphics::par(old_par))
@@ -4744,6 +5186,53 @@ plot.pliman_video_detect <- function(x, type = c("temporal", "richness", "abunda
     graphics::image(xs, ys, hm_mat[, rev(seq_len(ncol(hm_mat))), drop = FALSE],
                     col = pal_hm, xlab = "X Coordinate (px)", ylab = "Y Coordinate (px (inverted))",
                     main = "2D Spatial Presence Density Heatmap", asp = f_dims[2] / f_dims[1], las = 1, ...)
+
+  } else if (type == "morphometry") {
+    if (!("mean_area" %in% names(temp))) {
+      cli::cli_alert_info("Morphometric curves are only available for instance segmentation models.")
+      return(invisible(NULL))
+    }
+    graphics::par(mfrow = c(2, 2), mar = c(3.5, 4.2, 2.5, 1), mgp = c(2.1, 0.7, 0))
+    ok_a <- is.finite(temp$mean_area)
+    plot(temp$timestamp, temp$mean_area, type = "n",
+         xlab = "Time (s)", ylab = "Mean Mask Area (px\u00b2)", main = "Mask Size Over Time",
+         bty = "l", las = 1, ylim = c(0, max(1, max(temp$mean_area[ok_a], na.rm = TRUE) * 1.15)))
+    graphics::grid(col = "#E0E0E0", lty = 2)
+    if (any(ok_a)) graphics::lines(temp$timestamp[ok_a], temp$mean_area[ok_a], col = "#7B61FF", lwd = 2.2)
+
+    plot(temp$timestamp, temp$mask_coverage, type = "n",
+         xlab = "Time (s)", ylab = "Mask Coverage (%)", main = "Frame / ROI Coverage",
+         bty = "l", las = 1, ylim = c(0, min(100, max(1, max(temp$mask_coverage, na.rm = TRUE) * 1.15))))
+    graphics::grid(col = "#E0E0E0", lty = 2)
+    graphics::polygon(c(temp$timestamp[1], temp$timestamp, temp$timestamp[nrow(temp)]),
+                      c(0, temp$mask_coverage, 0),
+                      col = grDevices::adjustcolor("#FF7F50", alpha.f = 0.25), border = NA)
+    graphics::lines(temp$timestamp, temp$mask_coverage, col = "#E65100", lwd = 2.2)
+
+    ok_lw <- is.finite(temp$mean_length) & is.finite(temp$mean_width)
+    max_lw <- if (any(ok_lw)) max(c(temp$mean_length[ok_lw], temp$mean_width[ok_lw]), na.rm = TRUE) * 1.15 else 1
+    plot(temp$timestamp, temp$mean_length, type = "n",
+         xlab = "Time (s)", ylab = "Dimension (px)", main = "Mean Length & Width (px)",
+         bty = "l", las = 1, ylim = c(0, max(1, max_lw)))
+    graphics::grid(col = "#E0E0E0", lty = 2)
+    if (any(ok_lw)) {
+      graphics::lines(temp$timestamp[ok_lw], temp$mean_length[ok_lw], col = "#00994C", lwd = 2)
+      graphics::lines(temp$timestamp[ok_lw], temp$mean_width[ok_lw], col = "#0072B2", lwd = 2, lty = 2)
+      graphics::legend("topright", legend = c("Length", "Width"), col = c("#00994C", "#0072B2"),
+                       lwd = 2, lty = c(1, 2), bty = "n", cex = 0.8)
+    }
+
+    ok_ce <- is.finite(temp$mean_circularity) & is.finite(temp$mean_eccentricity)
+    plot(temp$timestamp, temp$mean_circularity, type = "n",
+         xlab = "Time (s)", ylab = "Index [0-1]", main = "Circularity & Eccentricity",
+         bty = "l", las = 1, ylim = c(0, 1.05))
+    graphics::grid(col = "#E0E0E0", lty = 2)
+    if (any(ok_ce)) {
+      graphics::lines(temp$timestamp[ok_ce], temp$mean_circularity[ok_ce], col = "#D81B60", lwd = 2)
+      graphics::lines(temp$timestamp[ok_ce], temp$mean_eccentricity[ok_ce], col = "#5E35B1", lwd = 2, lty = 2)
+      graphics::legend("topright", legend = c("Circularity", "Eccentricity"), col = c("#D81B60", "#5E35B1"),
+                       lwd = 2, lty = c(1, 2), bty = "n", cex = 0.8)
+    }
 
   } else if (type == "all") {
     graphics::par(mfrow = c(2, 2), mar = c(3.5, 4, 2.5, 1), mgp = c(2, 0.6, 0))

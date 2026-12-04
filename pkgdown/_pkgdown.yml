@@ -324,6 +324,7 @@ reference:
     contents:
       - image_detect_dl
       - image_segment_dl
+      - image_panoptic_dl
       - image_pose_dl
       - image_classify_dl
       - image_stardist_dl
@@ -344,6 +345,7 @@ reference:
       - utils_neural
       - plot.image_detect_dl
       - plot.image_segment_dl
+      - plot.image_panoptic_dl
       - plot.image_compare_dl
 
   - title: "Deep learning: tiling, batch and video"
@@ -519,6 +521,9 @@ reference:
       - yolo_dataset_zip
       - yolo_background_synth
       - yolo_background_synth_clean
+      - yolo_train_img
+      - yolo_val_img
+      - yolo_test_img
       - plot.yolo_dataset
 
   - title: "YOLO: training, evaluation and few-shot"

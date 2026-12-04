@@ -932,6 +932,10 @@ onnx_evict_session_cpp <- function(model_path) {
     .Call(`_pliman_onnx_evict_session_cpp`, model_path)
 }
 
+onnx_reserve_vram_cpp <- function(keep_model_path, need_mb, device_id = -1L) {
+    .Call(`_pliman_onnx_reserve_vram_cpp`, keep_model_path, need_mb, device_id)
+}
+
 onnx_clear_encoder_cache_cpp <- function() {
     invisible(.Call(`_pliman_onnx_clear_encoder_cache_cpp`))
 }
@@ -990,6 +994,14 @@ run_depth_anything_cpp <- function(tensor_vec, in_w, in_h, orig_w, orig_h, model
 
 run_yolo_sem_cpp <- function(tensor_vec, in_w, in_h, orig_w, orig_h, model_path, lib_path, num_threads = 0L, use_gpu = FALSE, device_id = -1L) {
     .Call(`_pliman_run_yolo_sem_cpp`, tensor_vec, in_w, in_h, orig_w, orig_h, model_path, lib_path, num_threads, use_gpu, device_id)
+}
+
+run_panoptic_cpp <- function(tensor_vec, in_size, valid_w, valid_h, orig_w, orig_h, model_path, lib_path, thing_ids, score_threshold = 0.8, overlap_threshold = 0.8, mask_threshold = 0.5, fuse_stuff = TRUE, num_threads = 0L, use_gpu = FALSE, device_id = -1L) {
+    .Call(`_pliman_run_panoptic_cpp`, tensor_vec, in_size, valid_w, valid_h, orig_w, orig_h, model_path, lib_path, thing_ids, score_threshold, overlap_threshold, mask_threshold, fuse_stuff, num_threads, use_gpu, device_id)
+}
+
+panoptic_overlay_cpp <- function(img, ids, cols, alpha = 0.6, border = numericVector(0), border_w = 1.0, scale = 1.0) {
+    .Call(`_pliman_panoptic_overlay_cpp`, img, ids, cols, alpha, border, border_w, scale)
 }
 
 run_dinov2_cpp <- function(tensor_vec, in_w, in_h, patch_size = 14L, return_pca = TRUE, model_path = "", lib_path = "", num_threads = 0L, use_gpu = FALSE, device_id = -1L) {
@@ -1112,8 +1124,8 @@ pliman_process_memory_cpp <- function() {
     .Call(`_pliman_pliman_process_memory_cpp`)
 }
 
-update_tracker_cpp <- function(xmin, ymin, xmax, ymax, labels, scores, state, count_line = NULL, roi = NULL, max_dist = 120.0, min_iou = 0.25, max_lost = 15L, max_history = 30L, current_time = -1.0, frame_w = 0L, frame_h = 0L, class_ids = NULL, mask_ids = NULL, interpolate_box = TRUE, interpolate_mask = TRUE, min_hits = 1L) {
-    .Call(`_pliman_update_tracker_cpp`, xmin, ymin, xmax, ymax, labels, scores, state, count_line, roi, max_dist, min_iou, max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids, interpolate_box, interpolate_mask, min_hits)
+update_tracker_cpp <- function(xmin, ymin, xmax, ymax, labels, scores, state, count_line = NULL, roi = NULL, max_dist = 120.0, min_iou = 0.25, max_lost = 15L, max_history = 30L, current_time = -1.0, frame_w = 0L, frame_h = 0L, class_ids = NULL, mask_ids = NULL, interpolate_box = TRUE, interpolate_mask = TRUE, min_hits = 1L, seg_stats = NULL) {
+    .Call(`_pliman_update_tracker_cpp`, xmin, ymin, xmax, ymax, labels, scores, state, count_line, roi, max_dist, min_iou, max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids, interpolate_box, interpolate_mask, min_hits, seg_stats)
 }
 
 tracker_create_cpp <- function() {
@@ -1124,8 +1136,8 @@ tracker_configure_cpp <- function(tracker, config) {
     invisible(.Call(`_pliman_tracker_configure_cpp`, tracker, config))
 }
 
-tracker_update_cpp <- function(tracker, xmin, ymin, xmax, ymax, labels, scores, count_line = NULL, roi = NULL, max_dist = 120.0, min_iou = 0.25, max_lost = 15L, max_history = 30L, current_time = -1.0, frame_w = 0L, frame_h = 0L, class_ids = NULL, mask_ids = NULL, interpolate_box = TRUE, interpolate_mask = TRUE, min_hits = 1L) {
-    .Call(`_pliman_tracker_update_cpp`, tracker, xmin, ymin, xmax, ymax, labels, scores, count_line, roi, max_dist, min_iou, max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids, interpolate_box, interpolate_mask, min_hits)
+tracker_update_cpp <- function(tracker, xmin, ymin, xmax, ymax, labels, scores, count_line = NULL, roi = NULL, max_dist = 120.0, min_iou = 0.25, max_lost = 15L, max_history = 30L, current_time = -1.0, frame_w = 0L, frame_h = 0L, class_ids = NULL, mask_ids = NULL, interpolate_box = TRUE, interpolate_mask = TRUE, min_hits = 1L, seg_stats = NULL) {
+    .Call(`_pliman_tracker_update_cpp`, tracker, xmin, ymin, xmax, ymax, labels, scores, count_line, roi, max_dist, min_iou, max_lost, max_history, current_time, frame_w, frame_h, class_ids, mask_ids, interpolate_box, interpolate_mask, min_hits, seg_stats)
 }
 
 tracker_velocities_cpp <- function(tracker) {
