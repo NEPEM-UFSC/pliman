@@ -5,5 +5,9 @@
 # -DPLIMAN_HAVE_FFTW below to enable it once fftw3.h is known to be available: the
 # dense path then runs ~1.6x faster for large exemplar radii, and is unchanged
 # otherwise.
-PKG_CXXFLAGS = $(SHLIB_OPENMP_CXXFLAGS)
-PKG_LIBS     = $(SHLIB_OPENMP_CXXFLAGS) $(LAPACK_LIBS) $(BLAS_LIBS) $(FLIBS) -lpng -lfftw3 -lm
+#
+# src/Makevars is generated from this file by ./configure, which fills in the SDL2 flags
+# of the native display window (src/sdl_window.cpp) when SDL2 is found; without SDL2
+# both are empty and frames are shown on the R graphics device.
+PKG_CXXFLAGS = $(SHLIB_OPENMP_CXXFLAGS) @SDL_CFLAGS@
+PKG_LIBS     = $(SHLIB_OPENMP_CXXFLAGS) $(LAPACK_LIBS) $(BLAS_LIBS) $(FLIBS) -lpng -lfftw3 -lm @SDL_LIBS@

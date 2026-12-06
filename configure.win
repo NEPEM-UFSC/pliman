@@ -1,0 +1,3 @@
+#!/bin/sh
+# Windows builds use src/Makevars.win; nothing to configure (see ./configure).
+exit 0

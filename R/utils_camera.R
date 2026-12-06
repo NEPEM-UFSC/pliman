@@ -214,3 +214,64 @@
   graphics::rasterImage(nr, 0, 0, width, height, interpolate = FALSE)
   invisible(NULL)
 }
+
+# ---------------------------------------------------------------------------- display
+# Native display window: Win32 on Windows, SDL2 on Linux and macOS (when pliman was built
+# with SDL2). `options(pliman.window_backend = "sdl")` forces SDL2 on Windows (if compiled
+# in) and `"none"` disables native windows (R graphics device). The window is an external
+# pointer tagged with its backend.
+.native_window_backend <- function() {
+  pref <- tolower(getOption("pliman.window_backend", "auto"))
+  if (identical(pref, "none")) return("none")
+  win32 <- .Platform$OS.type == "windows"
+  if (identical(pref, "sdl")) return(if (has_sdl_window_cpp()) "sdl" else if (win32) "win32" else "none")
+  if (win32) return("win32")
+  if (has_sdl_window_cpp()) "sdl" else "none"
+}
+
+# Creates the window or returns NULL (with a message) when none can be opened, e.g. SDL2
+# missing, no display on a remote session, or R not on the main thread on macOS.
+.vwin_create <- function(title, width, height, fullscreen = FALSE, verbose = TRUE) {
+  be <- .native_window_backend()
+  if (be == "none") {
+    if (isTRUE(verbose) && .Platform$OS.type != "windows" && !has_sdl_window_cpp()) {
+      cli::cli_alert_info("Frames are shown on the R graphics device (slow). Reinstall pliman with SDL2 available ({.code sudo apt install libsdl2-dev} or {.code brew install sdl2}) for a fast native window.")
+    }
+    return(NULL)
+  }
+  w <- tryCatch(
+    if (be == "win32") {
+      create_native_window_cpp(title = title, width = as.integer(width), height = as.integer(height),
+                               fullscreen = isTRUE(fullscreen))
+    } else {
+      sdl_window_create_cpp(title = title, width = as.integer(width), height = as.integer(height),
+                            fullscreen = isTRUE(fullscreen))
+    },
+    error = function(e) {
+      if (isTRUE(verbose)) {
+        cli::cli_alert_warning("Could not open a native window ({conditionMessage(e)}); using the R graphics device.")
+      }
+      NULL
+    }
+  )
+  if (!is.null(w)) attr(w, "pliman_window") <- be
+  w
+}
+
+.vwin_show <- function(win, bm) {
+  if (identical(attr(win, "pliman_window"), "sdl")) {
+    sdl_window_show_cpp(win, bm, preserve_aspect = TRUE)
+  } else {
+    show_native_frame_cpp(win, bm, preserve_aspect = TRUE)
+  }
+}
+
+.vwin_poll <- function(win) {
+  if (identical(attr(win, "pliman_window"), "sdl")) sdl_window_poll_cpp(win) else poll_native_window_cpp(win)
+}
+
+.vwin_close <- function(win) {
+  if (is.null(win)) return(invisible(NULL))
+  if (identical(attr(win, "pliman_window"), "sdl")) sdl_window_close_cpp(win) else close_native_window_cpp(win)
+  invisible(NULL)
+}

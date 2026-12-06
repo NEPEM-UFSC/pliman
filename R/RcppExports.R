@@ -1153,6 +1153,42 @@ analyze_root_system_cpp <- function(binary_mat, pixel_size = 1.0, prune_length_p
     .Call(`_pliman_analyze_root_system_cpp`, binary_mat, pixel_size, prune_length_px, cluster_radius_px, crown_x_in, crown_y_in, num_classes, diameter_bins, n_depth_slices, max_order, gravitropic_alpha, closing_rad, fill_size, rad_fac, dissolve_cycles)
 }
 
+#' Is the SDL2 display window compiled in? (internal)
+#' @noRd
+has_sdl_window_cpp <- function() {
+    .Call(`_pliman_has_sdl_window_cpp`)
+}
+
+#' Create an SDL2 display window (internal)
+#' @noRd
+sdl_window_create_cpp <- function(title = "pliman", width = 640L, height = 480L, fullscreen = FALSE) {
+    .Call(`_pliman_sdl_window_create_cpp`, title, width, height, fullscreen)
+}
+
+#' Show an RGB frame (raw vector with dim c(3, w, h)) in an SDL2 window (internal)
+#' @noRd
+sdl_window_show_cpp <- function(win_ptr, bm, preserve_aspect = TRUE) {
+    invisible(.Call(`_pliman_sdl_window_show_cpp`, win_ptr, bm, preserve_aspect))
+}
+
+#' Process SDL2 window events: 0 continue, 1 close requested, 2 paused (internal)
+#' @noRd
+sdl_window_poll_cpp <- function(win_ptr) {
+    .Call(`_pliman_sdl_window_poll_cpp`, win_ptr)
+}
+
+#' Set the title of an SDL2 window (internal)
+#' @noRd
+sdl_window_set_title_cpp <- function(win_ptr, title) {
+    invisible(.Call(`_pliman_sdl_window_set_title_cpp`, win_ptr, title))
+}
+
+#' Close an SDL2 window (internal)
+#' @noRd
+sdl_window_close_cpp <- function(win_ptr) {
+    invisible(.Call(`_pliman_sdl_window_close_cpp`, win_ptr))
+}
+
 pliman_clock_ms_cpp <- function() {
     .Call(`_pliman_pliman_clock_ms_cpp`)
 }

@@ -1,0 +1,72 @@
+#!/bin/sh
+# Configure script of pliman (Linux and macOS; Windows uses src/Makevars.win).
+#
+# Looks for SDL2, used by the native display window of video_detect_dl()
+# (src/sdl_window.cpp), and writes src/Makevars from src/Makevars.in. SDL2 is optional:
+# without it pliman builds normally and shows frames on the R graphics device.
+#
+#   PLIMAN_NO_SDL=1      build without SDL2 even when it is installed
+#   SDL2_CFLAGS, SDL2_LIBS   use these flags instead of pkg-config / sdl2-config
+
+: "${R_HOME:=$(R RHOME)}"
+if [ -z "${R_HOME}" ]; then
+  echo "configure: could not determine R_HOME" >&2
+  exit 1
+fi
+CXX=$("${R_HOME}/bin/R" CMD config CXX)
+CXXFLAGS=$("${R_HOME}/bin/R" CMD config CXXFLAGS)
+CPPFLAGS=$("${R_HOME}/bin/R" CMD config CPPFLAGS)
+LDFLAGS=$("${R_HOME}/bin/R" CMD config LDFLAGS)
+
+SDL_CFLAGS=""
+SDL_LIBS=""
+
+if [ "${PLIMAN_NO_SDL}" = "1" ]; then
+  echo "configure: SDL2 disabled by PLIMAN_NO_SDL=1"
+else
+  if [ -n "${SDL2_CFLAGS}${SDL2_LIBS}" ]; then
+    CAND_CFLAGS="${SDL2_CFLAGS}"
+    CAND_LIBS="${SDL2_LIBS}"
+  elif pkg-config --exists sdl2 2>/dev/null; then
+    CAND_CFLAGS=$(pkg-config --cflags sdl2)
+    CAND_LIBS=$(pkg-config --libs sdl2)
+  elif command -v sdl2-config >/dev/null 2>&1; then
+    CAND_CFLAGS=$(sdl2-config --cflags)
+    CAND_LIBS=$(sdl2-config --libs)
+  else
+    CAND_CFLAGS=""
+    CAND_LIBS=""
+  fi
+
+  # SDL2main and -Dmain=SDL_main only matter for programs that let SDL own main(); a
+  # shared library must not take them (some sdl2-config/pkg-config files add them)
+  CAND_CFLAGS=$(echo " ${CAND_CFLAGS} " | sed -e 's/ -Dmain=SDL_main / /g')
+  CAND_LIBS=$(echo " ${CAND_LIBS} " | sed -e 's/ -lSDL2main / /g' -e 's/ -lmingw32 / /g')
+
+  if [ -n "$(echo ${CAND_LIBS})" ]; then
+    # make sure the flags really compile and link
+    TMPD=$(mktemp -d 2>/dev/null || echo "${TMPDIR:-/tmp}/pliman_sdl_$$")
+    mkdir -p "${TMPD}"
+    cat > "${TMPD}/sdl_test.cpp" <<'EOT'
+#define SDL_MAIN_HANDLED
+#include <SDL.h>
+int main() { SDL_SetMainReady(); return SDL_WasInit(0) == 0 ? 0 : 1; }
+EOT
+    if ${CXX} ${CPPFLAGS} ${CXXFLAGS} ${CAND_CFLAGS} "${TMPD}/sdl_test.cpp" -o "${TMPD}/sdl_test" \
+         ${LDFLAGS} ${CAND_LIBS} >/dev/null 2>&1; then
+      SDL_CFLAGS="-DPLIMAN_HAVE_SDL2 ${CAND_CFLAGS}"
+      SDL_LIBS="${CAND_LIBS}"
+      echo "configure: SDL2 found; the native display window is enabled"
+    else
+      echo "configure: SDL2 flags found but a test program did not build; building without the native window"
+    fi
+    rm -rf "${TMPD}"
+  else
+    echo "configure: SDL2 not found; frames will be shown on the R graphics device"
+    echo "configure: (install libsdl2-dev / SDL2-devel / 'brew install sdl2' for a native window)"
+  fi
+fi
+
+sed -e "s|@SDL_CFLAGS@|${SDL_CFLAGS}|" -e "s|@SDL_LIBS@|${SDL_LIBS}|" \
+  src/Makevars.in > src/Makevars
+exit 0

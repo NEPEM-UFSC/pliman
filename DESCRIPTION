@@ -81,7 +81,7 @@ Suggests:
     webp,
     zip
 SystemRequirements: libpng, FFTW3 (libfftw3), ffmpeg (optional; live camera capture
-    on Linux and macOS)
+    on Linux and macOS), SDL2 (optional; native display window on Linux and macOS)
 LinkingTo: 
     Rcpp,
     RcppArmadillo

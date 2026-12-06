@@ -362,11 +362,17 @@ the display window are not affected.}
 \item{end_time}{Optional numeric end timestamp (in seconds) at which to stop processing a video file. Defaults to \code{NULL}.}
 
 \item{show}{Logical. Whether to display the video feed with bounding boxes in real time.
-\code{NULL} (default) means \code{interactive()} for cameras and \code{FALSE} for video files. On
-Windows frames are shown in a native window (ESC stops a camera session); on other
-systems the R graphics device is used, which is much slower (see "Performance"), and
-a camera session is stopped with Ctrl+C (Esc or the Stop button in RStudio) or by
-\code{max_frames}; the frames processed until then are still saved and returned.}
+\code{NULL} (default) means \code{interactive()} for cameras and \code{FALSE} for video files.
+Frames are shown in a native window: Win32 on Windows and SDL2 on Linux and macOS,
+when pliman was installed with SDL2 available (\verb{sudo apt install libsdl2-dev},
+\verb{sudo dnf install SDL2-devel} or \verb{brew install sdl2} before installing pliman). In
+the window, ESC or Q stops, Space pauses and F toggles fullscreen. Without SDL2, on a
+session without a display, or when the window cannot be opened (e.g. inside RStudio
+on macOS, where windows need the main thread), the R graphics device is used, which is
+much slower (see "Performance"). A camera session can also be stopped with Ctrl+C
+(Esc or the Stop button in RStudio) or by \code{max_frames}; the frames processed until
+then are still saved and returned. \code{options(pliman.window_backend = "none")} always
+uses the R graphics device.}
 
 \item{show_fps}{Logical. Whether to overlay a real-time FPS and detection counter badge (default \code{TRUE}).}
 
@@ -675,8 +681,9 @@ half-precision throughput (e.g. Tensor Cores).
 \item \code{infer_every}: run the model every \emph{k} frames and hold the last result in between.
 \item \code{fps}: subsample the video before inference.
 \item \code{show = FALSE}, \code{telemetry = "none"} and \code{save_video = FALSE} remove the drawing
-and display work; outside Windows \code{show = TRUE} renders through the R graphics
-device, which is very slow.
+and display work. The native window (Win32 or SDL2) costs a few milliseconds per
+frame; the R graphics device, used where no native window is available, is very
+slow.
 \item \code{sahi = TRUE} multiplies the inference cost by the number of tiles.
 \item \code{max_det} caps the number of detections handled per frame in dense scenes.
 }

@@ -1155,11 +1155,17 @@ video_tracker_control <- function(motion = NULL,
 #' @param start_time Optional numeric start timestamp (in seconds) from which to begin processing a video file. Defaults to `NULL`.
 #' @param end_time Optional numeric end timestamp (in seconds) at which to stop processing a video file. Defaults to `NULL`.
 #' @param show Logical. Whether to display the video feed with bounding boxes in real time.
-#'   `NULL` (default) means `interactive()` for cameras and `FALSE` for video files. On
-#'   Windows frames are shown in a native window (ESC stops a camera session); on other
-#'   systems the R graphics device is used, which is much slower (see "Performance"), and
-#'   a camera session is stopped with Ctrl+C (Esc or the Stop button in RStudio) or by
-#'   `max_frames`; the frames processed until then are still saved and returned.
+#'   `NULL` (default) means `interactive()` for cameras and `FALSE` for video files.
+#'   Frames are shown in a native window: Win32 on Windows and SDL2 on Linux and macOS,
+#'   when pliman was installed with SDL2 available (`sudo apt install libsdl2-dev`,
+#'   `sudo dnf install SDL2-devel` or `brew install sdl2` before installing pliman). In
+#'   the window, ESC or Q stops, Space pauses and F toggles fullscreen. Without SDL2, on a
+#'   session without a display, or when the window cannot be opened (e.g. inside RStudio
+#'   on macOS, where windows need the main thread), the R graphics device is used, which is
+#'   much slower (see "Performance"). A camera session can also be stopped with Ctrl+C
+#'   (Esc or the Stop button in RStudio) or by `max_frames`; the frames processed until
+#'   then are still saved and returned. `options(pliman.window_backend = "none")` always
+#'   uses the R graphics device.
 #' @param show_fps Logical. Whether to overlay a real-time FPS and detection counter badge (default `TRUE`).
 #' @param telemetry Telemetry HUD display mode: `"detailed"` (default, glassmorphic diagnostic HUD card with real-time FPS, latency breakdown (inference, tracking, GUI), object counts, confidence statistics, flow rate, motion velocity, ROI occupancy, and 20-frame sparkline trend), `"simple"` (compact FPS, in-zone, and count badges), or `"none"` (disables HUD overlay).
 #' @param smoot_stat Window size (in frames) for moving average of telemetry statistics (default `20`).
@@ -1262,8 +1268,9 @@ video_tracker_control <- function(motion = NULL,
 #'   \item `infer_every`: run the model every *k* frames and hold the last result in between.
 #'   \item `fps`: subsample the video before inference.
 #'   \item `show = FALSE`, `telemetry = "none"` and `save_video = FALSE` remove the drawing
-#'     and display work; outside Windows `show = TRUE` renders through the R graphics
-#'     device, which is very slow.
+#'     and display work. The native window (Win32 or SDL2) costs a few milliseconds per
+#'     frame; the R graphics device, used where no native window is available, is very
+#'     slow.
 #'   \item `sahi = TRUE` multiplies the inference cost by the number of tiles.
 #'   \item `max_det` caps the number of detections handled per frame in dense scenes.
 #' }
@@ -2476,7 +2483,7 @@ video_detect_dl <- function(video = 0,
   # MODE A: LIVE WEBCAM STREAMING (NATIVE C++ MEDIA FOUNDATION)
   # ============================================================================
   if (is_camera) {
-    use_native_win_cam <- isTRUE(show) && .Platform$OS.type == "windows"
+    use_native_win_cam <- isTRUE(show) && .native_window_backend() != "none"
 
     if (isTRUE(verbose)) {
       if (detect) {
@@ -2671,8 +2678,8 @@ video_detect_dl <- function(video = 0,
         } else {
           sprintf("pliman - Camera Stream [%s] (ESC to exit, Space to pause, F for fullscreen)", cam_name)
         }
-        win <- create_native_window_cpp(title = win_title, width = as.integer(w_w), height = as.integer(w_h), fullscreen = isTRUE(fullscreen))
-        on.exit(close_native_window_cpp(win), add = TRUE)
+        win <- .vwin_create(win_title, w_w, w_h, fullscreen = fullscreen, verbose = verbose)
+        if (!is.null(win)) on.exit(.vwin_close(win), add = TRUE)
       }
 
       last_df_b <- NULL
@@ -3225,14 +3232,14 @@ video_detect_dl <- function(video = 0,
         }
 
         if (isTRUE(show) && !is.null(win)) {
-          show_native_frame_cpp(win, bm, preserve_aspect = TRUE)
-          status <- poll_native_window_cpp(win)
+          .vwin_show(win, bm)
+          status <- .vwin_poll(win)
           if (status == 1L) {
             break
           }
           while (status == 2L) {
             Sys.sleep(0.05)
-            status <- poll_native_window_cpp(win)
+            status <- .vwin_poll(win)
             if (status == 1L) break
           }
           if (status == 1L) break
@@ -3444,18 +3451,15 @@ video_detect_dl <- function(video = 0,
     # one label buffer for the whole video (frames of a cropped ROI have another size and
     # fall back to a new matrix inside run_yolo_cpp())
     if (need_masks_vid && !sahi) vid_label_buf <- matrix(0L, nrow = src_w, ncol = src_h)
-    use_native_win_b <- isTRUE(show) && (.Platform$OS.type == "windows") && (backend == "native")
+    use_native_win_b <- isTRUE(show) && (.native_window_backend() != "none") && (backend == "native")
     win_b <- NULL
     if (use_native_win_b) {
       w_w <- if (!is.null(window_size)) window_size[1] else round(src_w * window_scale)
       w_h <- if (!is.null(window_size)) window_size[2] else round(src_h * window_scale)
       win_title <- sprintf("pliman - YOLO Video [%s | %s] (ESC to exit, Space to pause, F for fullscreen)", toupper(engine), basename(model_file))
-      win_b <- tryCatch(
-        create_native_window_cpp(title = win_title, width = as.integer(w_w), height = as.integer(w_h), fullscreen = isTRUE(fullscreen)),
-        error = function(e) NULL
-      )
+      win_b <- .vwin_create(win_title, w_w, w_h, fullscreen = fullscreen, verbose = verbose)
       if (!is.null(win_b)) {
-        on.exit(try(close_native_window_cpp(win_b), silent = TRUE), add = TRUE)
+        on.exit(try(.vwin_close(win_b), silent = TRUE), add = TRUE)
       } else {
         use_native_win_b <- FALSE
       }
@@ -4145,12 +4149,12 @@ video_detect_dl <- function(video = 0,
           }
           .t_disp <- .tic()
           if (use_native_win_b && !is.null(win_b)) {
-            show_native_frame_cpp(win_b, bm, preserve_aspect = TRUE)
-            status <- poll_native_window_cpp(win_b)
+            .vwin_show(win_b, bm)
+            status <- .vwin_poll(win_b)
             if (status == 1L) break
             while (status == 2L) {
               Sys.sleep(0.05)
-              status <- poll_native_window_cpp(win_b)
+              status <- .vwin_poll(win_b)
               if (status == 1L) break
             }
             if (status == 1L) break

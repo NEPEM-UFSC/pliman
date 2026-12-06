@@ -1,0 +1,5 @@
+# shell scripts and make files run on Unix: always LF, whatever core.autocrlf says
+configure      text eol=lf
+cleanup        text eol=lf
+configure.win  text eol=lf
+src/Makevars.in text eol=lf

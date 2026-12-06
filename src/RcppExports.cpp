@@ -3160,6 +3160,74 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// has_sdl_window_cpp
+bool has_sdl_window_cpp();
+RcppExport SEXP _pliman_has_sdl_window_cpp() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(has_sdl_window_cpp());
+    return rcpp_result_gen;
+END_RCPP
+}
+// sdl_window_create_cpp
+SEXP sdl_window_create_cpp(std::string title, int width, int height, bool fullscreen);
+RcppExport SEXP _pliman_sdl_window_create_cpp(SEXP titleSEXP, SEXP widthSEXP, SEXP heightSEXP, SEXP fullscreenSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type title(titleSEXP);
+    Rcpp::traits::input_parameter< int >::type width(widthSEXP);
+    Rcpp::traits::input_parameter< int >::type height(heightSEXP);
+    Rcpp::traits::input_parameter< bool >::type fullscreen(fullscreenSEXP);
+    rcpp_result_gen = Rcpp::wrap(sdl_window_create_cpp(title, width, height, fullscreen));
+    return rcpp_result_gen;
+END_RCPP
+}
+// sdl_window_show_cpp
+void sdl_window_show_cpp(SEXP win_ptr, Rcpp::RawVector bm, bool preserve_aspect);
+RcppExport SEXP _pliman_sdl_window_show_cpp(SEXP win_ptrSEXP, SEXP bmSEXP, SEXP preserve_aspectSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type win_ptr(win_ptrSEXP);
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type bm(bmSEXP);
+    Rcpp::traits::input_parameter< bool >::type preserve_aspect(preserve_aspectSEXP);
+    sdl_window_show_cpp(win_ptr, bm, preserve_aspect);
+    return R_NilValue;
+END_RCPP
+}
+// sdl_window_poll_cpp
+int sdl_window_poll_cpp(SEXP win_ptr);
+RcppExport SEXP _pliman_sdl_window_poll_cpp(SEXP win_ptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type win_ptr(win_ptrSEXP);
+    rcpp_result_gen = Rcpp::wrap(sdl_window_poll_cpp(win_ptr));
+    return rcpp_result_gen;
+END_RCPP
+}
+// sdl_window_set_title_cpp
+void sdl_window_set_title_cpp(SEXP win_ptr, std::string title);
+RcppExport SEXP _pliman_sdl_window_set_title_cpp(SEXP win_ptrSEXP, SEXP titleSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type win_ptr(win_ptrSEXP);
+    Rcpp::traits::input_parameter< std::string >::type title(titleSEXP);
+    sdl_window_set_title_cpp(win_ptr, title);
+    return R_NilValue;
+END_RCPP
+}
+// sdl_window_close_cpp
+void sdl_window_close_cpp(SEXP win_ptr);
+RcppExport SEXP _pliman_sdl_window_close_cpp(SEXP win_ptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type win_ptr(win_ptrSEXP);
+    sdl_window_close_cpp(win_ptr);
+    return R_NilValue;
+END_RCPP
+}
 // pliman_clock_ms_cpp
 double pliman_clock_ms_cpp();
 RcppExport SEXP _pliman_pliman_clock_ms_cpp() {
@@ -4074,6 +4142,12 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_canny_edge_detector", (DL_FUNC) &_pliman_canny_edge_detector, 7},
     {"_pliman_skeleton_mat_cpp", (DL_FUNC) &_pliman_skeleton_mat_cpp, 7},
     {"_pliman_analyze_root_system_cpp", (DL_FUNC) &_pliman_analyze_root_system_cpp, 15},
+    {"_pliman_has_sdl_window_cpp", (DL_FUNC) &_pliman_has_sdl_window_cpp, 0},
+    {"_pliman_sdl_window_create_cpp", (DL_FUNC) &_pliman_sdl_window_create_cpp, 4},
+    {"_pliman_sdl_window_show_cpp", (DL_FUNC) &_pliman_sdl_window_show_cpp, 3},
+    {"_pliman_sdl_window_poll_cpp", (DL_FUNC) &_pliman_sdl_window_poll_cpp, 1},
+    {"_pliman_sdl_window_set_title_cpp", (DL_FUNC) &_pliman_sdl_window_set_title_cpp, 2},
+    {"_pliman_sdl_window_close_cpp", (DL_FUNC) &_pliman_sdl_window_close_cpp, 1},
     {"_pliman_pliman_clock_ms_cpp", (DL_FUNC) &_pliman_pliman_clock_ms_cpp, 0},
     {"_pliman_pliman_clock_info_cpp", (DL_FUNC) &_pliman_pliman_clock_info_cpp, 0},
     {"_pliman_pliman_process_memory_cpp", (DL_FUNC) &_pliman_pliman_process_memory_cpp, 0},
