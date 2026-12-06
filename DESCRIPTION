@@ -80,7 +80,8 @@ Suggests:
     tiff,
     webp,
     zip
-SystemRequirements: libpng, FFTW3 (libfftw3)
+SystemRequirements: libpng, FFTW3 (libfftw3), ffmpeg (optional; live camera capture
+    on Linux and macOS)
 LinkingTo: 
     Rcpp,
     RcppArmadillo

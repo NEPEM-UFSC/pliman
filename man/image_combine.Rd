@@ -9,6 +9,7 @@ image_combine(
   labels = NULL,
   nrow = NULL,
   ncol = NULL,
+  by_row = TRUE,
   col = "white",
   col_bg = "forestgreen",
   badge = TRUE,
@@ -51,6 +52,15 @@ objects in \code{...} to indicate the plot labels.}
 
 \item{nrow, ncol}{The number of rows or columns in the plot grid. Defaults to
 \code{NULL}, i.e., a square grid is produced.}
+
+\item{by_row}{Logical. If \code{TRUE} (default), the panels fill the grid by rows
+(left to right, then top to bottom); if \code{FALSE}, they fill it by columns (top to
+bottom, then left to right), as \code{byrow} in \code{\link[=matrix]{matrix()}}. With \code{row_labels} and
+\code{col_labels}, \code{by_row = FALSE} puts the panels of each column under the same
+column label. With \code{design}, \code{by_row = FALSE} fills the areas by columns instead of in
+alphabetical order; rows taken by a single area spanning the whole width (e.g.
+\code{GG} in \code{"AB\nCD\nEF\nGG"}) split the design into blocks, so that design is filled
+as A, C, E, B, D, F and then G.}
 
 \item{col}{The color for the plot labels. Defaults to \code{"white"} when \code{badge = TRUE} and \code{"black"} otherwise.}
 

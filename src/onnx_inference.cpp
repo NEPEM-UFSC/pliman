@@ -5701,7 +5701,8 @@ Rcpp::List run_yolo_cpp(
     int target_size = 640,
     int max_nms = 30000,
     int max_det = 0,
-    bool filter_nested = false
+    bool filter_nested = false,
+    Rcpp::Nullable<Rcpp::IntegerMatrix> labels_buffer = R_NilValue
 ) {
   auto t_start_all = std::chrono::high_resolution_clock::now();
   const OrtApi* ort = get_ort_api(lib_path);
@@ -6432,7 +6433,19 @@ Rcpp::List run_yolo_cpp(
     seg_stats = Rcpp::NumericMatrix(num_kept, 8);
     std::fill(seg_stats.begin(), seg_stats.end(), NA_REAL);
     if (need_masks) {
-      labels = Rcpp::IntegerMatrix(ow, oh);
+      // Video loops pass the same (width x height) buffer on every frame: it is cleared and
+      // filled in place, so no new full-frame matrix is allocated per frame (which would
+      // trigger frequent R garbage collections). Any other size falls back to a new matrix.
+      bool reused = false;
+      if (labels_buffer.isNotNull()) {
+        Rcpp::IntegerMatrix buf(labels_buffer.get());
+        if (buf.nrow() == ow && buf.ncol() == oh) {
+          std::fill(buf.begin(), buf.end(), 0);
+          labels = buf;
+          reused = true;
+        }
+      }
+      if (!reused) labels = Rcpp::IntegerMatrix(ow, oh);
     }
 
     OrtTensorTypeAndShapeInfo* shape_info1 = NULL;

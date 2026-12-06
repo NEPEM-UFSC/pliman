@@ -48,7 +48,8 @@ Options include \code{"yolo26n-pose"}, \code{"yolo26s-pose"}, \code{"yolo26m-pos
 
 \item{lwd}{Line width for bounding boxes and skeleton limbs (default 2).}
 
-\item{cex}{Size factor for bounding box label text (default \code{1.0}).}
+\item{cex}{Size factor for bounding box label text (default \code{1.0}). It does not
+change the keypoint dots: use \code{kpt_radius} for those.}
 
 \item{pad}{Padding multiplier controlling the background badge size around label text (default \code{1.0}).}
 
@@ -63,7 +64,10 @@ Options include \code{"yolo26n-pose"}, \code{"yolo26s-pose"}, \code{"yolo26m-pos
 \item{badge}{Logical. Whether to draw a solid background badge behind label text (default \code{TRUE}).
 If \code{FALSE}, only the text is drawn directly.}
 
-\item{kpt_radius}{Radius/size for keypoint markers (default 4).}
+\item{kpt_radius}{Radius/size for keypoint markers (default 4, i.e. \code{cex = 4/3}).
+This, not \code{cex}, controls the size of the keypoint dots; e.g. \code{kpt_radius = 1.5}
+gives small dots. The aliases \code{point_size}, \code{point_cex}, \code{kpt_size} and \code{kpt_cex}
+(passed through \code{...}) set the dot \code{cex} directly (\code{kpt_radius = 3 * value}).}
 
 \item{bbox}{Logical. Whether to draw bounding boxes around detected persons (default \code{TRUE}).}
 

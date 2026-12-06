@@ -381,6 +381,47 @@ cpp_extract_raster <- function(values, n_row, n_col, n_lyr, bbox_raster, geoms_r
     .Call(`_pliman_cpp_extract_raster`, values, n_row, n_col, n_lyr, bbox_raster, geoms_r, fun, exact, return_coverage_area, subdiv, summarize_quantiles)
 }
 
+#' Open a camera through an ffmpeg child process (internal)
+#'
+#' @param args Full argument vector of ffmpeg; the first element is the executable.
+#'   The command must write `rgb24` raw frames of `width` x `height` to stdout.
+#' @param width,height Frame size written by ffmpeg.
+#' @param log_file File that receives the standard error of ffmpeg.
+#' @param timeout_ms Maximum time to wait for the first frame.
+#' @noRd
+ffmpeg_camera_open_cpp <- function(args, width, height, log_file, timeout_ms = 15000L) {
+    .Call(`_pliman_ffmpeg_camera_open_cpp`, args, width, height, log_file, timeout_ms)
+}
+
+#' Copy the latest ffmpeg camera frame into an RGB raw buffer (internal)
+#'
+#' Same contract as `grab_native_frame_cpp()`: `out_bm` holds `3 x w x h` bytes in RGB
+#' order (pixel-interleaved, rows top to bottom), optionally cropped.
+#' @noRd
+ffmpeg_camera_grab_cpp <- function(cam_ptr, out_bm, crop_x1 = 0L, crop_y1 = 0L, crop_w = 0L, crop_h = 0L, timeout_ms = 3000L) {
+    .Call(`_pliman_ffmpeg_camera_grab_cpp`, cam_ptr, out_bm, crop_x1, crop_y1, crop_w, crop_h, timeout_ms)
+}
+
+#' Stop an ffmpeg camera (internal)
+#' @noRd
+ffmpeg_camera_close_cpp <- function(cam_ptr) {
+    invisible(.Call(`_pliman_ffmpeg_camera_close_cpp`, cam_ptr))
+}
+
+#' Number of frames read from the ffmpeg pipe so far (internal)
+#' @noRd
+ffmpeg_camera_frames_read_cpp <- function(cam_ptr) {
+    .Call(`_pliman_ffmpeg_camera_frames_read_cpp`, cam_ptr)
+}
+
+#' Convert an RGB frame buffer (3 x w x h raw) to a nativeRaster (internal)
+#'
+#' Used to show camera frames on the R graphics device where no native window exists.
+#' @noRd
+rgb_buffer_to_native_raster_cpp <- function(bm, width, height) {
+    .Call(`_pliman_rgb_buffer_to_native_raster_cpp`, bm, width, height)
+}
+
 gaussian_blur_cpp <- function(img_sexp, sigma) {
     .Call(`_pliman_gaussian_blur_cpp`, img_sexp, sigma)
 }
@@ -1024,8 +1065,8 @@ yolo_prefetch_cancel_cpp <- function() {
     invisible(.Call(`_pliman_yolo_prefetch_cancel_cpp`))
 }
 
-run_yolo_cpp <- function(tensor_vec, orig_w, orig_h, conf_threshold = 0.25, iou_threshold = 0.45, model_path = "", lib_path = "", num_threads = 0L, use_gpu = FALSE, device_id = -1L, need_masks = TRUE, return_features = FALSE, txt_feats = NULL, target_size = 640L, max_nms = 30000L, max_det = 0L, filter_nested = FALSE) {
-    .Call(`_pliman_run_yolo_cpp`, tensor_vec, orig_w, orig_h, conf_threshold, iou_threshold, model_path, lib_path, num_threads, use_gpu, device_id, need_masks, return_features, txt_feats, target_size, max_nms, max_det, filter_nested)
+run_yolo_cpp <- function(tensor_vec, orig_w, orig_h, conf_threshold = 0.25, iou_threshold = 0.45, model_path = "", lib_path = "", num_threads = 0L, use_gpu = FALSE, device_id = -1L, need_masks = TRUE, return_features = FALSE, txt_feats = NULL, target_size = 640L, max_nms = 30000L, max_det = 0L, filter_nested = FALSE, labels_buffer = NULL) {
+    .Call(`_pliman_run_yolo_cpp`, tensor_vec, orig_w, orig_h, conf_threshold, iou_threshold, model_path, lib_path, num_threads, use_gpu, device_id, need_masks, return_features, txt_feats, target_size, max_nms, max_det, filter_nested, labels_buffer)
 }
 
 run_yolo_tiles_cpp <- function(img, tile_x, tile_y, tile_w, tile_h, conf_threshold = 0.25, iou_threshold = 0.45, model_path = "", lib_path = "", num_threads = 0L, use_gpu = FALSE, device_id = -1L, target_size = 640L, include_full = FALSE, full_target_size = 0L, max_nms = 30000L, max_det = 0L) {

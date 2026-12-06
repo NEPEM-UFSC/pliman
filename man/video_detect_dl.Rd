@@ -48,7 +48,7 @@ video_detect_dl(
   window_scale = 1,
   resolution = NULL,
   crop = NULL,
-  backend = c("native", "auto"),
+  backend = c("native", "auto", "ffmpeg"),
   skeleton = TRUE,
   kpt_threshold = 0.3,
   kpt_radius = 4,
@@ -142,7 +142,7 @@ video_detect(
   window_scale = 1,
   resolution = NULL,
   crop = NULL,
-  backend = c("native", "auto"),
+  backend = c("native", "auto", "ffmpeg"),
   skeleton = TRUE,
   kpt_threshold = 0.3,
   kpt_radius = 4,
@@ -306,7 +306,16 @@ e.g. \code{c(1920, 1080)} or \code{c(1280, 720)}. Default is \code{NULL} (uses n
 
 \item{crop}{Optional frame cropping. Set to \code{"1:1"}, \code{"square"}, or \code{TRUE} for an automatic 1:1 centered square crop (e.g. 1080x1080 or 720x720), or \code{c(width, height)} for a custom centered rectangular crop. Default is \code{NULL}.}
 
-\item{backend}{Camera and display backend: \code{"native"} (default, uses native Windows Media Foundation / Win32 GDI with zero external dependencies).}
+\item{backend}{Camera backend: \code{"native"} (default) or \code{"auto"} capture with Windows
+Media Foundation on Windows and through \code{ffmpeg} on Linux (V4L2) and macOS
+(AVFoundation); \code{"ffmpeg"} uses \code{ffmpeg} on every system, Windows included
+(DirectShow). The \code{ffmpeg} program must be installed (e.g. \verb{sudo apt install ffmpeg}
+or \verb{brew install ffmpeg}) or set with \code{options(pliman.ffmpeg = "/path/to/ffmpeg")}.
+On macOS, R or RStudio (or the terminal) needs camera permission in System Settings >
+Privacy & Security > Camera. Extra input options for the device can be given with
+\code{options(pliman.ffmpeg_camera_args = c("-input_format", "mjpeg"))}, which on Linux
+lets many USB cameras deliver high resolutions at full frame rate. Video files and
+the display window are not affected.}
 
 \item{skeleton}{Logical. Whether to render the 17-keypoint anatomical skeleton when running pose estimation models (e.g. \code{"yolo26n-pose"}). Defaults to \code{TRUE}.}
 
@@ -354,8 +363,10 @@ e.g. \code{c(1920, 1080)} or \code{c(1280, 720)}. Default is \code{NULL} (uses n
 
 \item{show}{Logical. Whether to display the video feed with bounding boxes in real time.
 \code{NULL} (default) means \code{interactive()} for cameras and \code{FALSE} for video files. On
-Windows frames are shown in a native window; on other systems the R graphics device is
-used, which is much slower (see "Performance").}
+Windows frames are shown in a native window (ESC stops a camera session); on other
+systems the R graphics device is used, which is much slower (see "Performance"), and
+a camera session is stopped with Ctrl+C (Esc or the Stop button in RStudio) or by
+\code{max_frames}; the frames processed until then are still saved and returned.}
 
 \item{show_fps}{Logical. Whether to overlay a real-time FPS and detection counter badge (default \code{TRUE}).}
 

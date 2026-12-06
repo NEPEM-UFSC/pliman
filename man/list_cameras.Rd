@@ -8,14 +8,20 @@ list_cameras(details = FALSE)
 }
 \arguments{
 \item{details}{Logical. If \code{TRUE}, also displays supported resolutions, framerates,
-and pixel formats for each device. Default is \code{FALSE}.}
+and pixel formats for each device (Windows only). Default is \code{FALSE}.}
 }
 \value{
-A data frame containing camera \code{id} and friendly \code{name}, invisibly.
+A data frame containing camera \code{id} and friendly \code{name} (and, on Linux and
+macOS, the \code{device} passed to ffmpeg), invisibly.
 }
 \description{
 Scans and lists all video capture devices (webcams, USB cameras, capture cards)
 available on the system, indicating device IDs and native camera names.
+}
+\details{
+On Windows the devices come from Media Foundation. On Linux they are the V4L2
+capture nodes (\verb{/dev/video*}, read from sysfs), and on macOS the AVFoundation devices
+reported by \code{ffmpeg}, which must be installed (\verb{brew install ffmpeg}).
 }
 \examples{
 \dontshow{if (interactive()) withAutoprint(\{ # examplesIf}

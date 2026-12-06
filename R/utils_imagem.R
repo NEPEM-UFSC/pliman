@@ -111,6 +111,27 @@
   out
 }
 
+# Renumbers the areas of a design so that panels fill it by columns. Rows taken by a
+# single area spanning the whole width (e.g. "GG" in "AB\nCD\nEF\nGG") split the design
+# into bands; within each band, areas are ordered by their leftmost column and then by
+# their top row, so "AB\nCD\nEF\nGG" is filled as A, C, E (left), B, D, F (right), G.
+.design_by_col <- function(l_mat) {
+  ids <- sort(unique(l_mat[l_mat > 0L]))
+  if (length(ids) < 2L) return(l_mat)
+  full <- apply(l_mat, 1L, function(r) r[1L] > 0L && all(r == r[1L]))
+  new_band <- full | c(TRUE, utils::head(full, -1L))
+  band <- cumsum(new_band)
+  key <- t(vapply(ids, function(k) {
+    rc <- which(l_mat == k, arr.ind = TRUE)
+    c(band[min(rc[, 1L])], min(rc[, 2L]), min(rc[, 1L]))
+  }, numeric(3)))
+  new_id <- integer(max(ids))
+  new_id[ids[order(key[, 1L], key[, 2L], key[, 3L])]] <- seq_along(ids)
+  out <- l_mat
+  out[l_mat > 0L] <- new_id[l_mat[l_mat > 0L]]
+  out
+}
+
 # Size (pixels) of the file written by image_combine(file = ). Given `width` and/or
 # `height` in `units`; a missing side follows the natural aspect of the grid, built
 # from the images (cell = widest image, rows at the median image aspect).
@@ -225,6 +246,14 @@
 #'   Defaults to `""`.
 #' @param nrow,ncol The number of rows or columns in the plot grid. Defaults to
 #'   `NULL`, i.e., a square grid is produced.
+#' @param by_row Logical. If `TRUE` (default), the panels fill the grid by rows
+#'   (left to right, then top to bottom); if `FALSE`, they fill it by columns (top to
+#'   bottom, then left to right), as `byrow` in [matrix()]. With `row_labels` and
+#'   `col_labels`, `by_row = FALSE` puts the panels of each column under the same
+#'   column label. With `design`, `by_row = FALSE` fills the areas by columns instead of in
+#'   alphabetical order; rows taken by a single area spanning the whole width (e.g.
+#'   `GG` in `"AB\nCD\nEF\nGG"`) split the design into blocks, so that design is
+#'   filled as A, C, E, B, D, F and then G.
 #' @param col The color for the plot labels. Defaults to `"white"` when `badge = TRUE` and `"black"` otherwise.
 #' @param col_bg The background color for the label badge. Defaults to `"forestgreen"`.
 #' @param badge Logical. Whether to draw a background badge for the labels. Defaults to `TRUE`.
@@ -319,6 +348,7 @@ image_combine <- function(...,
                           labels = NULL,
                           nrow = NULL,
                           ncol = NULL,
+                          by_row = TRUE,
                           col = "white",
                           col_bg = "forestgreen",
                           badge = TRUE,
@@ -481,6 +511,7 @@ image_combine <- function(...,
       row_labels <- col_labels <- NULL
     }
     l_mat <- .parse_design(design)
+    if (!isTRUE(by_row)) l_mat <- .design_by_col(l_mat)
     n_areas <- max(l_mat)
     if (n_areas < num_plots) {
       cli::cli_abort(c(
@@ -504,7 +535,7 @@ image_combine <- function(...,
       nrow <- ceiling(num_plots / ncol)
     }
     l_mat <- matrix(c(seq_len(num_plots), rep(0L, max(0L, nrow * ncol - num_plots))),
-                    nrow = nrow, ncol = ncol, byrow = TRUE)
+                    nrow = nrow, ncol = ncol, byrow = isTRUE(by_row))
   } else {
     l_mat <- NULL
   }
@@ -568,19 +599,22 @@ image_combine <- function(...,
         next_id <- next_id + 1L
       }
     }
+    # index of the panel in each cell: by rows (default) or by columns
+    cell_idx <- function(rr, cc) if (isTRUE(by_row)) (rr - 1L) * ncol + cc else (cc - 1L) * nrow + rr
+    # layout ids follow the panel order, so panels are drawn in their own cells
+    n_strips <- next_id - 1L
     for (rr in seq_len(nrow)) {
       for (cc in seq_len(ncol)) {
-        idx_p <- (rr - 1L) * ncol + cc
+        idx_p <- cell_idx(rr, cc)
         if (idx_p <= num_plots) {
-          l_mat[r_off + rr, c_off + cc] <- next_id
-          next_id <- next_id + 1L
+          l_mat[r_off + rr, c_off + cc] <- n_strips + idx_p
         }
       }
     }
 
     col_asps <- rep(1, ncol)
     for (cc in seq_len(ncol)) {
-      col_idx <- ((seq_len(nrow) - 1L) * ncol) + cc
+      col_idx <- cell_idx(seq_len(nrow), cc)
       col_idx <- col_idx[col_idx <= num_plots]
       if (length(col_idx) > 0L) {
         asps <- vapply(col_idx, function(k) {
@@ -661,7 +695,11 @@ image_combine <- function(...,
     graphics::layout(l_mat, widths = w_vec, heights = h_vec)
     par(mar = mar)
   } else {
-    op <- par(mfrow = c(nrow, ncol), mar = mar, oma = oma)
+    op <- if (isTRUE(by_row)) {
+      par(mfrow = c(nrow, ncol), mar = mar, oma = oma)
+    } else {
+      par(mfcol = c(nrow, ncol), mar = mar, oma = oma)
+    }
     on.exit(par(op), add = TRUE)
   }
   if (!is.null(file_dev)) {

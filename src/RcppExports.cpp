@@ -1078,6 +1078,72 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// ffmpeg_camera_open_cpp
+SEXP ffmpeg_camera_open_cpp(Rcpp::CharacterVector args, int width, int height, std::string log_file, int timeout_ms);
+RcppExport SEXP _pliman_ffmpeg_camera_open_cpp(SEXP argsSEXP, SEXP widthSEXP, SEXP heightSEXP, SEXP log_fileSEXP, SEXP timeout_msSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::CharacterVector >::type args(argsSEXP);
+    Rcpp::traits::input_parameter< int >::type width(widthSEXP);
+    Rcpp::traits::input_parameter< int >::type height(heightSEXP);
+    Rcpp::traits::input_parameter< std::string >::type log_file(log_fileSEXP);
+    Rcpp::traits::input_parameter< int >::type timeout_ms(timeout_msSEXP);
+    rcpp_result_gen = Rcpp::wrap(ffmpeg_camera_open_cpp(args, width, height, log_file, timeout_ms));
+    return rcpp_result_gen;
+END_RCPP
+}
+// ffmpeg_camera_grab_cpp
+bool ffmpeg_camera_grab_cpp(SEXP cam_ptr, Rcpp::RawVector out_bm, int crop_x1, int crop_y1, int crop_w, int crop_h, int timeout_ms);
+RcppExport SEXP _pliman_ffmpeg_camera_grab_cpp(SEXP cam_ptrSEXP, SEXP out_bmSEXP, SEXP crop_x1SEXP, SEXP crop_y1SEXP, SEXP crop_wSEXP, SEXP crop_hSEXP, SEXP timeout_msSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type cam_ptr(cam_ptrSEXP);
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type out_bm(out_bmSEXP);
+    Rcpp::traits::input_parameter< int >::type crop_x1(crop_x1SEXP);
+    Rcpp::traits::input_parameter< int >::type crop_y1(crop_y1SEXP);
+    Rcpp::traits::input_parameter< int >::type crop_w(crop_wSEXP);
+    Rcpp::traits::input_parameter< int >::type crop_h(crop_hSEXP);
+    Rcpp::traits::input_parameter< int >::type timeout_ms(timeout_msSEXP);
+    rcpp_result_gen = Rcpp::wrap(ffmpeg_camera_grab_cpp(cam_ptr, out_bm, crop_x1, crop_y1, crop_w, crop_h, timeout_ms));
+    return rcpp_result_gen;
+END_RCPP
+}
+// ffmpeg_camera_close_cpp
+void ffmpeg_camera_close_cpp(SEXP cam_ptr);
+RcppExport SEXP _pliman_ffmpeg_camera_close_cpp(SEXP cam_ptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type cam_ptr(cam_ptrSEXP);
+    ffmpeg_camera_close_cpp(cam_ptr);
+    return R_NilValue;
+END_RCPP
+}
+// ffmpeg_camera_frames_read_cpp
+double ffmpeg_camera_frames_read_cpp(SEXP cam_ptr);
+RcppExport SEXP _pliman_ffmpeg_camera_frames_read_cpp(SEXP cam_ptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type cam_ptr(cam_ptrSEXP);
+    rcpp_result_gen = Rcpp::wrap(ffmpeg_camera_frames_read_cpp(cam_ptr));
+    return rcpp_result_gen;
+END_RCPP
+}
+// rgb_buffer_to_native_raster_cpp
+Rcpp::IntegerMatrix rgb_buffer_to_native_raster_cpp(Rcpp::RawVector bm, int width, int height);
+RcppExport SEXP _pliman_rgb_buffer_to_native_raster_cpp(SEXP bmSEXP, SEXP widthSEXP, SEXP heightSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type bm(bmSEXP);
+    Rcpp::traits::input_parameter< int >::type width(widthSEXP);
+    Rcpp::traits::input_parameter< int >::type height(heightSEXP);
+    rcpp_result_gen = Rcpp::wrap(rgb_buffer_to_native_raster_cpp(bm, width, height));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gaussian_blur_cpp
 SEXP gaussian_blur_cpp(SEXP img_sexp, double sigma);
 RcppExport SEXP _pliman_gaussian_blur_cpp(SEXP img_sexpSEXP, SEXP sigmaSEXP) {
@@ -2669,8 +2735,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // run_yolo_cpp
-Rcpp::List run_yolo_cpp(SEXP tensor_vec, double orig_w, double orig_h, double conf_threshold, double iou_threshold, std::string model_path, std::string lib_path, int num_threads, bool use_gpu, int device_id, bool need_masks, bool return_features, Rcpp::Nullable<Rcpp::NumericVector> txt_feats, int target_size, int max_nms, int max_det, bool filter_nested);
-RcppExport SEXP _pliman_run_yolo_cpp(SEXP tensor_vecSEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP conf_thresholdSEXP, SEXP iou_thresholdSEXP, SEXP model_pathSEXP, SEXP lib_pathSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP, SEXP need_masksSEXP, SEXP return_featuresSEXP, SEXP txt_featsSEXP, SEXP target_sizeSEXP, SEXP max_nmsSEXP, SEXP max_detSEXP, SEXP filter_nestedSEXP) {
+Rcpp::List run_yolo_cpp(SEXP tensor_vec, double orig_w, double orig_h, double conf_threshold, double iou_threshold, std::string model_path, std::string lib_path, int num_threads, bool use_gpu, int device_id, bool need_masks, bool return_features, Rcpp::Nullable<Rcpp::NumericVector> txt_feats, int target_size, int max_nms, int max_det, bool filter_nested, Rcpp::Nullable<Rcpp::IntegerMatrix> labels_buffer);
+RcppExport SEXP _pliman_run_yolo_cpp(SEXP tensor_vecSEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP conf_thresholdSEXP, SEXP iou_thresholdSEXP, SEXP model_pathSEXP, SEXP lib_pathSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP, SEXP need_masksSEXP, SEXP return_featuresSEXP, SEXP txt_featsSEXP, SEXP target_sizeSEXP, SEXP max_nmsSEXP, SEXP max_detSEXP, SEXP filter_nestedSEXP, SEXP labels_bufferSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -2691,7 +2757,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type max_nms(max_nmsSEXP);
     Rcpp::traits::input_parameter< int >::type max_det(max_detSEXP);
     Rcpp::traits::input_parameter< bool >::type filter_nested(filter_nestedSEXP);
-    rcpp_result_gen = Rcpp::wrap(run_yolo_cpp(tensor_vec, orig_w, orig_h, conf_threshold, iou_threshold, model_path, lib_path, num_threads, use_gpu, device_id, need_masks, return_features, txt_feats, target_size, max_nms, max_det, filter_nested));
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::IntegerMatrix> >::type labels_buffer(labels_bufferSEXP);
+    rcpp_result_gen = Rcpp::wrap(run_yolo_cpp(tensor_vec, orig_w, orig_h, conf_threshold, iou_threshold, model_path, lib_path, num_threads, use_gpu, device_id, need_masks, return_features, txt_feats, target_size, max_nms, max_det, filter_nested, labels_buffer));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -3868,6 +3935,11 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_detect_veins_cpp", (DL_FUNC) &_pliman_detect_veins_cpp, 12},
     {"_pliman_get_free_ram_cpp", (DL_FUNC) &_pliman_get_free_ram_cpp, 0},
     {"_pliman_cpp_extract_raster", (DL_FUNC) &_pliman_cpp_extract_raster, 11},
+    {"_pliman_ffmpeg_camera_open_cpp", (DL_FUNC) &_pliman_ffmpeg_camera_open_cpp, 5},
+    {"_pliman_ffmpeg_camera_grab_cpp", (DL_FUNC) &_pliman_ffmpeg_camera_grab_cpp, 7},
+    {"_pliman_ffmpeg_camera_close_cpp", (DL_FUNC) &_pliman_ffmpeg_camera_close_cpp, 1},
+    {"_pliman_ffmpeg_camera_frames_read_cpp", (DL_FUNC) &_pliman_ffmpeg_camera_frames_read_cpp, 1},
+    {"_pliman_rgb_buffer_to_native_raster_cpp", (DL_FUNC) &_pliman_rgb_buffer_to_native_raster_cpp, 3},
     {"_pliman_gaussian_blur_cpp", (DL_FUNC) &_pliman_gaussian_blur_cpp, 2},
     {"_pliman_image_brightness_cpp", (DL_FUNC) &_pliman_image_brightness_cpp, 3},
     {"_pliman_image_noise_cpp", (DL_FUNC) &_pliman_image_noise_cpp, 6},
@@ -3980,7 +4052,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_yolo_prefetch_cpp", (DL_FUNC) &_pliman_yolo_prefetch_cpp, 7},
     {"_pliman_yolo_prefetch_stats_cpp", (DL_FUNC) &_pliman_yolo_prefetch_stats_cpp, 0},
     {"_pliman_yolo_prefetch_cancel_cpp", (DL_FUNC) &_pliman_yolo_prefetch_cancel_cpp, 0},
-    {"_pliman_run_yolo_cpp", (DL_FUNC) &_pliman_run_yolo_cpp, 17},
+    {"_pliman_run_yolo_cpp", (DL_FUNC) &_pliman_run_yolo_cpp, 18},
     {"_pliman_run_yolo_tiles_cpp", (DL_FUNC) &_pliman_run_yolo_tiles_cpp, 17},
     {"_pliman_run_yolo_cls_cpp", (DL_FUNC) &_pliman_run_yolo_cls_cpp, 6},
     {"_pliman_run_clip_vision_cpp", (DL_FUNC) &_pliman_run_clip_vision_cpp, 8},

@@ -9635,9 +9635,14 @@ print.image_compare_dl <- function(x, ...) {
 #' Scans and lists all video capture devices (webcams, USB cameras, capture cards)
 #' available on the system, indicating device IDs and native camera names.
 #'
+#' On Windows the devices come from Media Foundation. On Linux they are the V4L2
+#' capture nodes (`/dev/video*`, read from sysfs), and on macOS the AVFoundation devices
+#' reported by `ffmpeg`, which must be installed (`brew install ffmpeg`).
+#'
 #' @param details Logical. If `TRUE`, also displays supported resolutions, framerates,
-#'   and pixel formats for each device. Default is `FALSE`.
-#' @return A data frame containing camera `id` and friendly `name`, invisibly.
+#'   and pixel formats for each device (Windows only). Default is `FALSE`.
+#' @return A data frame containing camera `id` and friendly `name` (and, on Linux and
+#'   macOS, the `device` passed to ffmpeg), invisibly.
 #' @export
 #' @examplesIf interactive()
 #'   # List available cameras
@@ -9692,8 +9697,35 @@ list_cameras <- function(details = FALSE) {
     }
     invisible(df)
   } else {
-    cli::cli_alert_info("Camera listing is currently supported on Windows native drivers.")
-    invisible(data.frame(id = integer(0), name = character(0)))
+    # Linux (V4L2 devices in sysfs) and macOS (AVFoundation devices reported by ffmpeg)
+    df <- if (.camera_os() == "linux") .ffmpeg_list_cameras() else {
+      bin <- .ffmpeg_bin(required = FALSE)
+      if (!nzchar(bin)) {
+        cli::cli_alert_warning("Listing cameras on macOS requires {.code ffmpeg} ({.code brew install ffmpeg}).")
+        return(invisible(data.frame(id = integer(0), name = character(0))))
+      }
+      .ffmpeg_list_cameras(bin)
+    }
+    if (nrow(df) == 0) {
+      cli::cli_alert_warning("No video cameras detected on this system.")
+      return(invisible(df[, c("id", "name"), drop = FALSE]))
+    }
+    cli::cli_h1("Connected Video Cameras")
+    for (i in seq_len(nrow(df))) {
+      cli::cli_alert_info("Camera [{df$id[i]}]: {.strong {df$name[i]}} ({.path {df$device[i]}})")
+    }
+    if (isTRUE(details)) {
+      cli::cli_alert_info("Supported modes are not listed on this system; see {.code v4l2-ctl --list-formats-ext} (Linux) or the ffmpeg error message for an unsupported {.arg resolution} (macOS).")
+    }
+    if (!nzchar(.ffmpeg_bin(required = FALSE))) {
+      cli::cli_alert_warning("Capturing from these cameras requires {.code ffmpeg} (e.g. {.code sudo apt install ffmpeg}).")
+    }
+    cli::cli_rule()
+    cli::cli_text("To use a camera in {.fun video_detect_dl}, pass:")
+    for (i in seq_len(nrow(df))) {
+      cli::cli_text("  {.code video_detect_dl(video = {df$id[i]})} or {.code video_detect_dl(video = '{df$name[i]}')}")
+    }
+    invisible(df)
   }
 }
 

@@ -1122,7 +1122,16 @@ video_tracker_control <- function(motion = NULL,
 #' @param resolution Optional camera capture resolution as a numeric vector `c(width, height)`,
 #'   e.g. `c(1920, 1080)` or `c(1280, 720)`. Default is `NULL` (uses native sensor resolution).
 #' @param crop Optional frame cropping. Set to `"1:1"`, `"square"`, or `TRUE` for an automatic 1:1 centered square crop (e.g. 1080x1080 or 720x720), or `c(width, height)` for a custom centered rectangular crop. Default is `NULL`.
-#' @param backend Camera and display backend: `"native"` (default, uses native Windows Media Foundation / Win32 GDI with zero external dependencies).
+#' @param backend Camera backend: `"native"` (default) or `"auto"` capture with Windows
+#'   Media Foundation on Windows and through `ffmpeg` on Linux (V4L2) and macOS
+#'   (AVFoundation); `"ffmpeg"` uses `ffmpeg` on every system, Windows included
+#'   (DirectShow). The `ffmpeg` program must be installed (e.g. `sudo apt install ffmpeg`
+#'   or `brew install ffmpeg`) or set with `options(pliman.ffmpeg = "/path/to/ffmpeg")`.
+#'   On macOS, R or RStudio (or the terminal) needs camera permission in System Settings >
+#'   Privacy & Security > Camera. Extra input options for the device can be given with
+#'   `options(pliman.ffmpeg_camera_args = c("-input_format", "mjpeg"))`, which on Linux
+#'   lets many USB cameras deliver high resolutions at full frame rate. Video files and
+#'   the display window are not affected.
 #' @param skeleton Logical. Whether to render the 17-keypoint anatomical skeleton when running pose estimation models (e.g. `"yolo26n-pose"`). Defaults to `TRUE`.
 #' @param kpt_threshold Minimum confidence threshold for rendering individual keypoints and skeleton limbs (default 0.3).
 #' @param kpt_radius Integer radius of keypoint joint markers in pixels (default 4).
@@ -1147,8 +1156,10 @@ video_tracker_control <- function(motion = NULL,
 #' @param end_time Optional numeric end timestamp (in seconds) at which to stop processing a video file. Defaults to `NULL`.
 #' @param show Logical. Whether to display the video feed with bounding boxes in real time.
 #'   `NULL` (default) means `interactive()` for cameras and `FALSE` for video files. On
-#'   Windows frames are shown in a native window; on other systems the R graphics device is
-#'   used, which is much slower (see "Performance").
+#'   Windows frames are shown in a native window (ESC stops a camera session); on other
+#'   systems the R graphics device is used, which is much slower (see "Performance"), and
+#'   a camera session is stopped with Ctrl+C (Esc or the Stop button in RStudio) or by
+#'   `max_frames`; the frames processed until then are still saved and returned.
 #' @param show_fps Logical. Whether to overlay a real-time FPS and detection counter badge (default `TRUE`).
 #' @param telemetry Telemetry HUD display mode: `"detailed"` (default, glassmorphic diagnostic HUD card with real-time FPS, latency breakdown (inference, tracking, GUI), object counts, confidence statistics, flow rate, motion velocity, ROI occupancy, and 20-frame sparkline trend), `"simple"` (compact FPS, in-zone, and count badges), or `"none"` (disables HUD overlay).
 #' @param smoot_stat Window size (in frames) for moving average of telemetry statistics (default `20`).
@@ -1339,7 +1350,7 @@ video_detect_dl <- function(video = 0,
                             window_scale = 1.0,
                             resolution = NULL,
                             crop = NULL,
-                            backend = c("native", "auto"),
+                            backend = c("native", "auto", "ffmpeg"),
                             skeleton = TRUE,
                             kpt_threshold = 0.3,
                             kpt_radius = 4,
@@ -1719,6 +1730,11 @@ video_detect_dl <- function(video = 0,
   roi_mode <- match.arg(roi_mode)
   backend <- match.arg(backend)
   if (backend == "auto") backend <- "native"
+  # cameras: Media Foundation on Windows; an ffmpeg child process elsewhere (or on
+  # Windows with backend = "ffmpeg"). Video files and display are not affected.
+  cam_backend <- if (backend == "ffmpeg" || .Platform$OS.type != "windows" ||
+                     !has_native_camera_cpp()) "ffmpeg" else "native"
+  if (backend == "ffmpeg") backend <- "native"
   if ("sat" %in% names(dots) && missing(saturation)) saturation <- dots$sat
   if ("cont" %in% names(dots) && missing(contrast)) contrast <- dots$cont
   saturation_val <- max(0.0, as.numeric(saturation[1]))
@@ -2250,9 +2266,13 @@ video_detect_dl <- function(video = 0,
     )
   }
 
+  # full-frame label buffer reused by every frame of a video (set before the frame loop when
+  # masks are needed); run_yolo_cpp() fills it in place instead of allocating a new matrix
+  vid_label_buf <- NULL
   .run_video_yolo <- function(bm_feed, feed_w, feed_h, need_masks_flag) {
     if (!sahi) {
       res_single <- run_yolo_cpp(
+        labels_buffer = if (isTRUE(need_masks_flag)) vid_label_buf else NULL,
         tensor_vec = bm_feed,
         orig_w = feed_w,
         orig_h = feed_h,
@@ -2456,18 +2476,13 @@ video_detect_dl <- function(video = 0,
   # MODE A: LIVE WEBCAM STREAMING (NATIVE C++ MEDIA FOUNDATION)
   # ============================================================================
   if (is_camera) {
-    if (.Platform$OS.type != "windows" || !has_native_camera_cpp()) {
-      cli::cli_abort(c(
-        "x" = "Live camera streaming is currently supported natively on Windows (via Windows Media Foundation).",
-        "i" = "To analyze video on Linux/macOS, please pass a video file path (e.g., {.path 'sample.mp4'})."
-      ))
-    }
+    use_native_win_cam <- isTRUE(show) && .Platform$OS.type == "windows"
 
     if (isTRUE(verbose)) {
       if (detect) {
-        cli::cli_alert_info("Starting real-time camera inference with model {.val {basename(model_file)}} [{toupper(engine)} | native C++ engine]")
+        cli::cli_alert_info("Starting real-time camera inference with model {.val {basename(model_file)}} [{toupper(engine)} | native C++ engine | camera: {cam_backend}]")
       } else {
-        cli::cli_alert_info("Starting real-time camera stream [pass-through mode, inference disabled | native C++ engine]")
+        cli::cli_alert_info("Starting real-time camera stream [pass-through mode, inference disabled | native C++ engine | camera: {cam_backend}]")
       }
       if (isTRUE(fullscreen)) {
         cli::cli_alert_info("Display mode: Fullscreen enabled.")
@@ -2478,7 +2493,11 @@ video_detect_dl <- function(video = 0,
       if (isTRUE(track) || !is.null(count_line)) {
         cli::cli_alert_info("Real-time object tracking and counting tripwire enabled.")
       }
-      cli::cli_alert_info("Press {.kbd ESC} or close the video window to stop.")
+      if (use_native_win_cam) {
+        cli::cli_alert_info("Press {.kbd ESC} or close the video window to stop.")
+      } else {
+        cli::cli_alert_info("Press {.kbd Ctrl+C} ({.kbd Esc} in RStudio) to stop{if (!is.null(max_frames)) paste0(', or wait for ', max_frames, ' frames') else ''}.")
+      }
     }
 
     if (save_video) {
@@ -2498,7 +2517,17 @@ video_detect_dl <- function(video = 0,
 
     cam_id <- 0L
     cam_name <- "Default Camera"
-      avail_cams <- tryCatch(list_native_cameras_cpp(), error = function(e) list(id = integer(0), name = character(0)))
+      avail_cams <- if (cam_backend == "native") {
+        tryCatch(list_native_cameras_cpp(), error = function(e) list(id = integer(0), name = character(0)))
+      } else {
+        .ffmpeg_list_cameras()
+      }
+      if (cam_backend == "ffmpeg" && length(avail_cams$id) == 0L) {
+        cli::cli_abort(c(
+          "x" = "No video camera was found.",
+          "i" = "Check that the camera is connected; {.fun list_cameras} lists the devices pliman can see."
+        ))
+      }
       if (length(avail_cams$id) > 0) {
         if (is.numeric(video)) {
           idx_req <- as.integer(video[1])
@@ -2537,19 +2566,35 @@ video_detect_dl <- function(video = 0,
         target_h <- as.integer(resolution[2])
       }
 
-      cam <- tryCatch({
-        open_native_camera_cpp(cam_id, target_w, target_h)
-      }, error = function(e) {
-        cli::cli_abort(c(
-          "x" = "Failed to open native camera {cam_id} ({cam_name}): {e$message}",
-          "i" = "Please check if your webcam is connected and not in use by another application."
-        ))
-      })
-      on.exit(close_native_camera_cpp(cam), add = TRUE)
-
-      cam_dims <- get_camera_dims_cpp(cam)
-      cam_w <- cam_dims$width
-      cam_h <- cam_dims$height
+      if (cam_backend == "native") {
+        cam <- tryCatch({
+          open_native_camera_cpp(cam_id, target_w, target_h)
+        }, error = function(e) {
+          cli::cli_abort(c(
+            "x" = "Failed to open native camera {cam_id} ({cam_name}): {e$message}",
+            "i" = "Please check if your webcam is connected and not in use by another application."
+          ))
+        })
+        on.exit(close_native_camera_cpp(cam), add = TRUE)
+        cam_dims <- get_camera_dims_cpp(cam)
+        cam_w <- cam_dims$width
+        cam_h <- cam_dims$height
+        .grab_cam <- function(buf, x, y, w, h) {
+          grab_native_frame_cpp(cam, buf, crop_x1 = x, crop_y1 = y, crop_w = w, crop_h = h)
+        }
+      } else {
+        cam_row <- as.list(avail_cams[which(avail_cams$id == cam_id)[1], , drop = FALSE])
+        if (isTRUE(verbose)) cli::cli_alert_info("Opening camera [{cam_id}] {.strong {cam_name}} through ffmpeg...")
+        cam_ff <- .ffmpeg_open_camera(cam_row, target_w, target_h, fps = getOption("pliman.camera_fps", NULL))
+        cam <- cam_ff$ptr
+        on.exit(ffmpeg_camera_close_cpp(cam), add = TRUE)
+        on.exit(unlink(cam_ff$log_file), add = TRUE)
+        cam_w <- cam_ff$width
+        cam_h <- cam_ff$height
+        .grab_cam <- function(buf, x, y, w, h) {
+          ffmpeg_camera_grab_cpp(cam, buf, crop_x1 = x, crop_y1 = y, crop_w = w, crop_h = h)
+        }
+      }
 
       # Detect if square aspect ratio or custom crop requested
       is_square <- isTRUE(crop) ||
@@ -2618,7 +2663,7 @@ video_detect_dl <- function(video = 0,
       }
 
       win <- NULL
-      if (isTRUE(show)) {
+      if (use_native_win_cam) {
         w_w <- if (!is.null(window_size)) window_size[1] else round(orig_w * window_scale)
         w_h <- if (!is.null(window_size)) window_size[2] else round(orig_h * window_scale)
         win_title <- if (detect) {
@@ -2648,13 +2693,21 @@ video_detect_dl <- function(video = 0,
       last_gui_ms <- 14.0
       stats_smoother <- .make_stats_smoother(smoot_stat)
 
+      # An interrupt (Ctrl+C, or Esc/Stop in RStudio) ends the session gracefully, so that
+      # the frames processed so far are still saved and returned. It is the way to stop
+      # where there is no native window to press ESC in.
+      cam_interrupted <- FALSE
+      tryCatch({
       while (TRUE) {
         if (!is.null(max_frames) && frame_count >= max_frames) {
           break
         }
 
-        has_frame <- grab_native_frame_cpp(cam, bm, crop_x1 = crop_x, crop_y1 = crop_y, crop_w = crop_w, crop_h = crop_h)
+        has_frame <- .grab_cam(bm, crop_x, crop_y, crop_w, crop_h)
         if (!has_frame) {
+          if (cam_backend == "ffmpeg" && isTRUE(verbose)) {
+            cli::cli_alert_warning("The camera stopped delivering frames; ending the session.")
+          }
           break
         }
 
@@ -3171,7 +3224,7 @@ video_detect_dl <- function(video = 0,
           }
         }
 
-        if (isTRUE(show)) {
+        if (isTRUE(show) && !is.null(win)) {
           show_native_frame_cpp(win, bm, preserve_aspect = TRUE)
           status <- poll_native_window_cpp(win)
           if (status == 1L) {
@@ -3183,7 +3236,15 @@ video_detect_dl <- function(video = 0,
             if (status == 1L) break
           }
           if (status == 1L) break
+        } else if (isTRUE(show)) {
+          .show_frame_rdev(bm, orig_w, orig_h)
         }
+      }
+      }, interrupt = function(e) {
+        cam_interrupted <<- TRUE
+      })
+      if (cam_interrupted && isTRUE(verbose)) {
+        cli::cli_alert_info("Camera session stopped by the user after {frame_count} frame(s).")
       }
 
     valid_records <- frame_records[!sapply(frame_records, is.null)]
@@ -3375,7 +3436,14 @@ video_detect_dl <- function(video = 0,
     out_w <- src_w - (src_w %% 2)
     out_h <- src_h - (src_h %% 2)
     heatmap_accum <- if (heatmap) matrix(0.0, nrow = src_w, ncol = src_h) else NULL
-    need_masks_vid <- isTRUE(mask) && (isTRUE(save_video) || isTRUE(show))
+    # masks are only needed for drawing; options(pliman.video_compute_masks = TRUE) builds
+    # them on every inferred frame anyway (used by benchmarks, so that a segmentation model
+    # does the same work as in other frameworks even when nothing is drawn)
+    need_masks_vid <- isTRUE(mask) && (isTRUE(save_video) || isTRUE(show) ||
+                                         isTRUE(getOption("pliman.video_compute_masks", FALSE)))
+    # one label buffer for the whole video (frames of a cropped ROI have another size and
+    # fall back to a new matrix inside run_yolo_cpp())
+    if (need_masks_vid && !sahi) vid_label_buf <- matrix(0L, nrow = src_w, ncol = src_h)
     use_native_win_b <- isTRUE(show) && (.Platform$OS.type == "windows") && (backend == "native")
     win_b <- NULL
     if (use_native_win_b) {
