@@ -59,8 +59,8 @@ bottom, then left to right), as \code{byrow} in \code{\link[=matrix]{matrix()}}.
 \code{col_labels}, \code{by_row = FALSE} puts the panels of each column under the same
 column label. With \code{design}, \code{by_row = FALSE} fills the areas by columns instead of in
 alphabetical order; rows taken by a single area spanning the whole width (e.g.
-\code{GG} in \code{"AB\nCD\nEF\nGG"}) split the design into blocks, so that design is filled
-as A, C, E, B, D, F and then G.}
+\code{GG} in \code{"AB\\nCD\\nEF\\nGG"}) split the design into blocks, so that design is
+filled as A, C, E, B, D, F and then G.}
 
 \item{col}{The color for the plot labels. Defaults to \code{"white"} when \code{badge = TRUE} and \code{"black"} otherwise.}
 

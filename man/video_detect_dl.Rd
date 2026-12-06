@@ -76,6 +76,7 @@ video_detect_dl(
   show_fps = TRUE,
   telemetry = c("detailed", "simple", "none"),
   smoot_stat = 20,
+  stabilize = TRUE,
   hud_pos = c("top-right", "top-left", "bottom-left", "bottom-right", "top", "bottom"),
   hud_layout = c("vertical", "horizontal"),
   infer_every = 1L,
@@ -170,6 +171,7 @@ video_detect(
   show_fps = TRUE,
   telemetry = c("detailed", "simple", "none"),
   smoot_stat = 20,
+  stabilize = TRUE,
   hud_pos = c("top-right", "top-left", "bottom-left", "bottom-right", "top", "bottom"),
   hud_layout = c("vertical", "horizontal"),
   infer_every = 1L,
@@ -383,6 +385,23 @@ Internally, the moving average of metrics (SPEED, LATENCY, INF, TRK, GUI, CONF, 
 is updated on every single frame, but displayed values on the telemetry HUD are refreshed every \code{smoot_stat} frames.
 Frame number, in-zone count, counted total, and active tracks are displayed instantaneously on every frame.
 Supported aliases: \code{smooth_stat}, \code{smooth_stats}, \code{smoot_stats}.}
+
+\item{stabilize}{Steadier drawing of boxes and labels in the window and the saved video
+(default \code{TRUE}). Detections are matched to the objects drawn on the previous frame
+(by track ID when tracking, otherwise by IoU within the same class); the confidence
+shown is an exponential moving average per object, boxes are lightly smoothed, an
+object missed for a few frames is still drawn at its last box, and each object keeps
+its colour when the order of the detections changes. Only the drawing is affected:
+the detections, tracks and counts returned are the raw per-frame values. Use \code{FALSE}
+to draw the raw detections, or a list to tune it: \code{hold} (frames an undetected
+object stays drawn, default \code{5}), \code{alpha_score} (weight of the new confidence,
+default \code{0.25}), \code{alpha_box} (weight of the new box, default \code{0.6}; \code{1} disables
+box smoothing), \code{min_iou} (overlap to match an object without tracking, default
+\code{0.3}), \code{confirm} (consecutive frames before a new object is drawn without
+tracking, default \code{2}; with tracking \code{min_frames} plays this role) and \code{score_step}
+(change of the averaged confidence needed to update the number shown, default
+\code{0.02}). Boxes are not smoothed, held or delayed when masks or keypoints are drawn,
+so that they stay aligned with them.}
 
 \item{hud_pos}{Screen position of the telemetry HUD card: either a preset string
 (\code{"top-right"} (default, avoids top-left ROI zone), \code{"top-left"}, \code{"bottom-left"},

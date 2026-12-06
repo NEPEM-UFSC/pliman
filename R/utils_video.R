@@ -650,6 +650,152 @@ frame_to_img <- function(video,
   c(rx1, ry1, rx2, ry2)
 }
 
+# Display stabilizer: makes the drawn boxes steadier without touching the returned data.
+# Detections are matched to the objects drawn on the previous frame (by track ID when
+# tracking, otherwise by IoU within the same label) and then
+#   - the confidence shown is an exponential moving average per object (alpha_score),
+#     and the number on screen only moves when the average moves by `score_step`, so it
+#     does not change on every frame;
+#   - the box is lightly smoothed (alpha_box; 1 = no smoothing), which steadies the label;
+#   - an object missed by the detector is still drawn at its last box for up to `hold`
+#     frames, so objects near the confidence threshold do not blink;
+#   - each object gets a persistent key, so that rainbow colours do not jump between
+#     objects when the order of the detections changes;
+#   - without tracking, a new object is drawn only after `confirm` consecutive frames,
+#     which removes one-frame false positives (with tracking, min_frames does this).
+# `cfg` is TRUE/FALSE or a list with any of hold, alpha_score, alpha_box, min_iou, confirm,
+# score_step.
+.resolve_display_stabilizer <- function(cfg) {
+  if (is.null(cfg) || isFALSE(cfg)) return(NULL)
+  out <- list(hold = 5L, alpha_score = 0.25, alpha_box = 0.6, min_iou = 0.3, confirm = 2L,
+              score_step = 0.02)
+  if (is.list(cfg)) {
+    for (nm in intersect(names(cfg), names(out))) out[[nm]] <- cfg[[nm]]
+  } else if (!isTRUE(cfg)) {
+    cli::cli_abort("{.arg stabilize} must be {.code TRUE}, {.code FALSE} or a list (hold, alpha_score, alpha_box, min_iou, confirm, score_step).")
+  }
+  out$hold <- max(0L, as.integer(out$hold))
+  out$alpha_score <- min(1, max(0.01, as.numeric(out$alpha_score)))
+  out$alpha_box <- min(1, max(0.01, as.numeric(out$alpha_box)))
+  out$min_iou <- min(1, max(0, as.numeric(out$min_iou)))
+  out$confirm <- max(1L, as.integer(out$confirm))
+  out$score_step <- max(0, as.numeric(out$score_step))
+  out
+}
+
+.make_display_stabilizer <- function(cfg) {
+  cfg <- .resolve_display_stabilizer(cfg)
+  if (is.null(cfg)) return(NULL)
+  st <- NULL        # objects drawn on the previous frame
+  next_key <- 0L
+
+  iou_mat <- function(a, b) {
+    ix1 <- outer(a$xmin, b$xmin, pmax); iy1 <- outer(a$ymin, b$ymin, pmax)
+    ix2 <- outer(a$xmax, b$xmax, pmin); iy2 <- outer(a$ymax, b$ymax, pmin)
+    inter <- pmax(0, ix2 - ix1) * pmax(0, iy2 - iy1)
+    aa <- (a$xmax - a$xmin) * (a$ymax - a$ymin)
+    ab <- (b$xmax - b$xmin) * (b$ymax - b$ymin)
+    inter / pmax(outer(aa, ab, "+") - inter, 1e-9)
+  }
+
+  # df: detections of this frame. ghosts: may missed objects be held? smooth_box: may
+  # boxes be smoothed (not when masks or keypoints are drawn, which must stay aligned)?
+  # Returns list(df = rows to draw, key = persistent key per row, n_real = nrow(df)).
+  # tracked: are df$id track IDs? (without tracking they are only the rank of the
+  # detection in the frame, so objects are matched by overlap instead)
+  function(df, ghosts = TRUE, smooth_box = TRUE, tracked = FALSE) {
+    n <- nrow(df)
+    has_id <- isTRUE(tracked) && "id" %in% names(df) && n > 0L && all(!is.na(df$id) & df$id > 0L)
+    match_prev <- rep(NA_integer_, n)
+    if (!is.null(st) && nrow(st) > 0L && n > 0L) {
+      if (has_id) {
+        match_prev <- match(df$id, st$id, incomparables = NA)
+      } else {
+        iou <- iou_mat(df, st)
+        iou[outer(df$label, st$label, "!=")] <- 0
+        iou[iou < cfg$min_iou] <- 0
+        while (any(iou > 0)) {
+          k <- which.max(iou)
+          i <- (k - 1L) %% n + 1L
+          j <- (k - 1L) %/% n + 1L
+          match_prev[i] <- j
+          iou[i, ] <- 0
+          iou[, j] <- 0
+        }
+      }
+    }
+    key <- integer(n)
+    seen <- rep(1L, n)
+    ema <- if (n) df$score else numeric(0)
+    if (n > 0L) {
+      m <- !is.na(match_prev)
+      if (any(m)) {
+        j <- match_prev[m]
+        a <- cfg$alpha_score
+        ema[m] <- a * df$score[m] + (1 - a) * st$ema[j]
+        # the number on screen moves only when the average has moved by score_step
+        moved <- abs(ema[m] - st$score[j]) >= cfg$score_step
+        df$score[m] <- ifelse(moved, ema[m], st$score[j])
+        if (isTRUE(smooth_box) && cfg$alpha_box < 1) {
+          b <- cfg$alpha_box
+          for (cc in c("xmin", "ymin", "xmax", "ymax")) {
+            df[[cc]][m] <- b * df[[cc]][m] + (1 - b) * st[[cc]][j]
+          }
+        }
+        key[m] <- st$key[j]
+        seen[m] <- pmin(st$seen[j] + 1L, 1000000L)
+      }
+      if (any(!m)) {
+        key[!m] <- next_key + seq_len(sum(!m))
+        next_key <<- next_key + sum(!m)
+      }
+    }
+    n_real <- n
+    cur <- data.frame(key = key, label = if (n) as.character(df$label) else character(0),
+                      xmin = if (n) df$xmin else numeric(0), ymin = if (n) df$ymin else numeric(0),
+                      xmax = if (n) df$xmax else numeric(0), ymax = if (n) df$ymax else numeric(0),
+                      score = if (n) df$score else numeric(0), miss = integer(n), seen = seen, ema = ema,
+                      id = if (has_id) as.integer(df$id) else rep(NA_integer_, n),
+                      counted = if ("counted" %in% names(df) && n) as.logical(df$counted) else rep(NA, n),
+                      in_zone = if ("in_zone" %in% names(df) && n) as.logical(df$in_zone) else rep(NA, n),
+                      stringsAsFactors = FALSE)
+    held <- NULL
+    if (isTRUE(ghosts) && cfg$hold > 0L && !is.null(st) && nrow(st) > 0L) {
+      gone <- setdiff(seq_len(nrow(st)), match_prev[!is.na(match_prev)])
+      if (has_id) gone <- gone[!(st$id[gone] %in% df$id)]
+      gone <- gone[st$miss[gone] < cfg$hold & (isTRUE(tracked) | st$seen[gone] >= cfg$confirm)]
+      if (length(gone)) {
+        held <- st[gone, , drop = FALSE]
+        held$miss <- held$miss + 1L
+      }
+    }
+    st <<- if (is.null(held)) cur else rbind(cur, held)
+    # hide objects not yet confirmed; only where no per-row data (track IDs, keypoints,
+    # masks) has to stay aligned with the rows, i.e. untracked box drawing
+    if (!isTRUE(tracked) && isTRUE(ghosts) && cfg$confirm > 1L && n > 0L) {
+      ok <- seen >= cfg$confirm
+      if (!all(ok)) {
+        df <- df[ok, , drop = FALSE]
+        key <- key[ok]
+        n_real <- nrow(df)
+      }
+    }
+    if (!is.null(held)) {
+      g <- df[rep(NA_integer_, nrow(held)), , drop = FALSE]
+      rownames(g) <- NULL
+      for (cc in c("xmin", "ymin", "xmax", "ymax", "score")) g[[cc]] <- held[[cc]]
+      g$label <- held$label
+      if ("id" %in% names(g)) g$id <- held$id
+      if ("counted" %in% names(g)) g$counted <- held$counted
+      if ("in_zone" %in% names(g)) g$in_zone <- held$in_zone
+      if ("orig_idx" %in% names(g)) g$orig_idx <- NA_integer_
+      df <- rbind(df, g)
+      key <- c(key, held$key)
+    }
+    list(df = df, key = key, n_real = n_real)
+  }
+}
+
 # Factory to create a moving average smoother for telemetry metrics
 # - Internally updated on EVERY frame using a rolling window of length `smoot_stat`
 # - Displayed values are latched and only updated every `smoot_stat` frames (and on frame 1)
@@ -1173,6 +1319,22 @@ video_tracker_control <- function(motion = NULL,
 #'   is updated on every single frame, but displayed values on the telemetry HUD are refreshed every `smoot_stat` frames.
 #'   Frame number, in-zone count, counted total, and active tracks are displayed instantaneously on every frame.
 #'   Supported aliases: `smooth_stat`, `smooth_stats`, `smoot_stats`.
+#' @param stabilize Steadier drawing of boxes and labels in the window and the saved video
+#'   (default `TRUE`). Detections are matched to the objects drawn on the previous frame
+#'   (by track ID when tracking, otherwise by IoU within the same class); the confidence
+#'   shown is an exponential moving average per object, boxes are lightly smoothed, an
+#'   object missed for a few frames is still drawn at its last box, and each object keeps
+#'   its colour when the order of the detections changes. Only the drawing is affected:
+#'   the detections, tracks and counts returned are the raw per-frame values. Use `FALSE`
+#'   to draw the raw detections, or a list to tune it: `hold` (frames an undetected
+#'   object stays drawn, default `5`), `alpha_score` (weight of the new confidence,
+#'   default `0.25`), `alpha_box` (weight of the new box, default `0.6`; `1` disables
+#'   box smoothing), `min_iou` (overlap to match an object without tracking, default
+#'   `0.3`), `confirm` (consecutive frames before a new object is drawn without
+#'   tracking, default `2`; with tracking `min_frames` plays this role) and `score_step`
+#'   (change of the averaged confidence needed to update the number shown, default
+#'   `0.02`). Boxes are not smoothed, held or delayed when masks or keypoints are drawn,
+#'   so that they stay aligned with them.
 #' @param as_job Logical. If `TRUE` and running inside RStudio, dispatches the video processing task to an asynchronous RStudio Background Job, keeping the R console free. Default is `FALSE`.
 #' @param hud_pos Screen position of the telemetry HUD card: either a preset string
 #'   (`"top-right"` (default, avoids top-left ROI zone), `"top-left"`, `"bottom-left"`,
@@ -1385,6 +1547,7 @@ video_detect_dl <- function(video = 0,
                             show_fps = TRUE,
                             telemetry = c("detailed", "simple", "none"),
                             smoot_stat = 20,
+                            stabilize = TRUE,
                             hud_pos = c("top-right", "top-left", "bottom-left", "bottom-right", "top", "bottom"),
                             hud_layout = c("vertical", "horizontal"),
                             infer_every = 1L,
@@ -2699,6 +2862,7 @@ video_detect_dl <- function(video = 0,
       t_trk_ms <- 0.0
       last_gui_ms <- 14.0
       stats_smoother <- .make_stats_smoother(smoot_stat)
+      disp_stab <- if (detect && (isTRUE(show) || isTRUE(save_video))) .make_display_stabilizer(stabilize) else NULL
 
       # An interrupt (Ctrl+C, or Esc/Stop in RStudio) ends the session gracefully, so that
       # the frames processed so far are still saved and returned. It is the way to stop
@@ -3164,17 +3328,40 @@ video_detect_dl <- function(video = 0,
           sparkline_pass <- NULL
         }
 
-        if ((detect && nrow(df_b) > 0) || nzchar(hud_msg) || !is.null(roi_coords) || !is.null(line_coords)) {
+        # steadier drawing (see `stabilize`): the recorded detections above stay untouched
+        df_d <- df_b
+        pal_d <- palette_colors
+        tid_d <- track_ids_pass
+        fl_d <- flash_pass
+        if (!is.null(disp_stab)) {
+          kp_or_mask <- !is.null(kpt_mat_pass) || (isTRUE(mask) && has_masks)
+          sb <- disp_stab(df_b, ghosts = !kp_or_mask && is.null(history_x_pass), smooth_box = !kp_or_mask,
+                        tracked = !is.null(track_ids_pass))
+          df_d <- sb$df
+          n_g <- nrow(df_d) - sb$n_real
+          pal_d <- if (nrow(df_d) > 0) {
+            .get_class_palette(
+              labels = df_d$label, n = nrow(df_d), user_col = col,
+              default_col = if (!is.null(col)) col else "#00CC66", rainbow = rainbow,
+              ids = if (!is.null(track_ids_pass) && "id" %in% names(df_d)) df_d$id else sb$key
+            )
+          } else character(0)
+          if (n_g > 0L) {
+            if (!is.null(tid_d)) tid_d <- c(as.integer(tid_d), as.integer(df_d$id[sb$n_real + seq_len(n_g)]))
+            if (!is.null(fl_d) && length(fl_d) == sb$n_real) fl_d <- c(as.integer(fl_d), rep(0L, n_g))
+          }
+        }
+        if ((detect && nrow(df_d) > 0) || nzchar(hud_msg) || !is.null(roi_coords) || !is.null(line_coords)) {
           t_gui_start <- Sys.time()
           draw_yolo_detections_bgr_cpp(
             bm = bm,
-            xmin = if (detect && nrow(df_b) > 0) df_b$xmin else numeric(0),
-            ymin = if (detect && nrow(df_b) > 0) df_b$ymin else numeric(0),
-            xmax = if (detect && nrow(df_b) > 0) df_b$xmax else numeric(0),
-            ymax = if (detect && nrow(df_b) > 0) df_b$ymax else numeric(0),
-            labels = if (detect && nrow(df_b) > 0) df_b$label else character(0),
-            scores = if (detect && nrow(df_b) > 0) df_b$score else numeric(0),
-            colors = palette_colors,
+            xmin = if (detect && nrow(df_d) > 0) df_d$xmin else numeric(0),
+            ymin = if (detect && nrow(df_d) > 0) df_d$ymin else numeric(0),
+            xmax = if (detect && nrow(df_d) > 0) df_d$xmax else numeric(0),
+            ymax = if (detect && nrow(df_d) > 0) df_d$ymax else numeric(0),
+            labels = if (detect && nrow(df_d) > 0) df_d$label else character(0),
+            scores = if (detect && nrow(df_d) > 0) df_d$score else numeric(0),
+            colors = pal_d,
             lwd = as.integer(lwd),
             hud_text = hud_msg,
             font_scale = as.numeric(f_scale_obj),
@@ -3183,15 +3370,15 @@ video_detect_dl <- function(video = 0,
             kpt_radius = as.integer(kpt_radius),
             draw_skeleton = isTRUE(skeleton),
             draw_boxes = isTRUE(show_box),
-            track_ids = track_ids_pass,
-            flash = flash_pass,
+            track_ids = tid_d,
+            flash = fl_d,
             history_x = history_x_pass,
             history_y = history_y_pass,
             roi = roi_coords,
             roi_label = roi_label,
             count_line = line_coords,
             count_line_label = if (!is.null(count_line_label)) as.character(count_line_label) else "",
-            counted = if ("counted" %in% names(df_b)) df_b$counted else NULL,
+            counted = if ("counted" %in% names(df_d)) df_d$counted else NULL,
             hide_outside_roi = isTRUE(hide_outside_roi),
             hide_counted = isTRUE(hide_counted),
             flash_counted = isTRUE(flash_counted),
@@ -3206,7 +3393,7 @@ video_detect_dl <- function(video = 0,
             mask_offset_x = if (use_crop) as.integer(crop_coords[1]) else 0L,
             mask_offset_y = if (use_crop) as.integer(crop_coords[2]) else 0L,
             draw_masks = isTRUE(mask),
-            mask_ids = if (has_masks && nrow(df_b) > 0) as.integer(df_b$orig_idx) else NULL,
+            mask_ids = if (has_masks && nrow(df_d) > 0) as.integer(df_d$orig_idx) else NULL,
             hud_pos = as.character(hud_pos),
             hud_layout = as.character(hud_layout),
             font_scale_hud = as.numeric(f_scale_hud),
@@ -3503,6 +3690,7 @@ video_detect_dl <- function(video = 0,
     last_gui_ms <- 14.0
     last_frame_t <- Sys.time()
     stats_smoother <- .make_stats_smoother(smoot_stat)
+    disp_stab <- if (detect && (isTRUE(show) || isTRUE(save_video))) .make_display_stabilizer(stabilize) else NULL
 
     # Per-stage wall-clock accumulators, in seconds. Reported in `$timings` so that a
     # slow run can be attributed to a stage instead of guessed at: the frame rate alone
@@ -4081,16 +4269,39 @@ video_detect_dl <- function(video = 0,
             sparkline_pass <- NULL
           }
 
+          # steadier drawing (see `stabilize`): the recorded detections above stay untouched
+          df_d <- df_b
+          pal_d <- palette_colors
+          tid_d <- track_ids_pass
+          fl_d <- flash_pass
+          if (!is.null(disp_stab)) {
+            kp_or_mask <- !is.null(kpt_mat_pass) || (isTRUE(mask) && has_masks)
+            sb <- disp_stab(df_b, ghosts = !kp_or_mask && is.null(history_x_pass), smooth_box = !kp_or_mask,
+                        tracked = !is.null(track_ids_pass))
+            df_d <- sb$df
+            n_g <- nrow(df_d) - sb$n_real
+            pal_d <- if (nrow(df_d) > 0) {
+              .get_class_palette(
+                labels = df_d$label, n = nrow(df_d), user_col = col,
+                default_col = if (!is.null(col)) col else "#00CC66", rainbow = rainbow,
+                ids = if (!is.null(track_ids_pass) && "id" %in% names(df_d)) df_d$id else sb$key
+              )
+            } else character(0)
+            if (n_g > 0L) {
+              if (!is.null(tid_d)) tid_d <- c(as.integer(tid_d), as.integer(df_d$id[sb$n_real + seq_len(n_g)]))
+              if (!is.null(fl_d) && length(fl_d) == sb$n_real) fl_d <- c(as.integer(fl_d), rep(0L, n_g))
+            }
+          }
           t_gui_start <- Sys.time()
           draw_yolo_detections_bgr_cpp(
             bm = bm,
-            xmin = if (detect && nrow(df_b) > 0) df_b$xmin else numeric(0),
-            ymin = if (detect && nrow(df_b) > 0) df_b$ymin else numeric(0),
-            xmax = if (detect && nrow(df_b) > 0) df_b$xmax else numeric(0),
-            ymax = if (detect && nrow(df_b) > 0) df_b$ymax else numeric(0),
-            labels = if (detect && nrow(df_b) > 0) df_b$label else character(0),
-            scores = if (detect && nrow(df_b) > 0) df_b$score else numeric(0),
-            colors = palette_colors,
+            xmin = if (detect && nrow(df_d) > 0) df_d$xmin else numeric(0),
+            ymin = if (detect && nrow(df_d) > 0) df_d$ymin else numeric(0),
+            xmax = if (detect && nrow(df_d) > 0) df_d$xmax else numeric(0),
+            ymax = if (detect && nrow(df_d) > 0) df_d$ymax else numeric(0),
+            labels = if (detect && nrow(df_d) > 0) df_d$label else character(0),
+            scores = if (detect && nrow(df_d) > 0) df_d$score else numeric(0),
+            colors = pal_d,
             lwd = as.integer(lwd),
             hud_text = hud_txt,
             font_scale = as.numeric(f_scale_obj),
@@ -4099,15 +4310,15 @@ video_detect_dl <- function(video = 0,
             kpt_radius = as.integer(kpt_radius),
             draw_skeleton = isTRUE(skeleton),
             draw_boxes = isTRUE(show_box),
-            track_ids = track_ids_pass,
-            flash = flash_pass,
+            track_ids = tid_d,
+            flash = fl_d,
             history_x = history_x_pass,
             history_y = history_y_pass,
             roi = roi_coords,
             roi_label = roi_label,
             count_line = line_coords,
             count_line_label = if (!is.null(count_line_label)) as.character(count_line_label) else "",
-            counted = if ("counted" %in% names(df_b)) df_b$counted else NULL,
+            counted = if ("counted" %in% names(df_d)) df_d$counted else NULL,
             hide_outside_roi = isTRUE(hide_outside_roi),
             hide_counted = isTRUE(hide_counted),
             flash_counted = isTRUE(flash_counted),
@@ -4122,7 +4333,7 @@ video_detect_dl <- function(video = 0,
             mask_offset_x = if (use_crop) as.integer(crop_coords[1]) else 0L,
             mask_offset_y = if (use_crop) as.integer(crop_coords[2]) else 0L,
             draw_masks = isTRUE(mask),
-            mask_ids = if (has_masks && nrow(df_b) > 0) as.integer(df_b$orig_idx) else NULL,
+            mask_ids = if (has_masks && nrow(df_d) > 0) as.integer(df_d$orig_idx) else NULL,
             hud_pos = as.character(hud_pos),
             hud_layout = as.character(hud_layout),
             font_scale_hud = as.numeric(f_scale_hud),
