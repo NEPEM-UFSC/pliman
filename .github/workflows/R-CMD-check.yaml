@@ -44,6 +44,9 @@ jobs:
       # let pak install the system libraries needed by R packages (Linux)
       PKG_SYSREQS: true
       NOT_CRAN: true
+      # Linux/macOS: ./configure must enable SDL2, so the native window is compiled on
+      # every push instead of being silently left out (configure.win ignores it)
+      PLIMAN_REQUIRE_SDL: true
 
     steps:
       - uses: actions/checkout@v4
@@ -59,7 +62,8 @@ jobs:
               curl -Ls https://github.com/r-lib/rig/releases/download/latest/rig-linux-$(arch)-latest.tar.gz | sudo tar xz -C /usr/local
               sudo rig add ${{ matrix.config.r }}
               sudo apt-get update
-              sudo apt-get install -y --no-install-recommends pandoc libpng-dev libfftw3-dev
+              # libsdl2-dev: native display window of video_detect_dl() (src/sdl_window.cpp)
+              sudo apt-get install -y --no-install-recommends pandoc libpng-dev libfftw3-dev libsdl2-dev
               ;;
             macOS)
               # Homebrew refuses casks from third-party taps unless they are trusted
@@ -72,7 +76,8 @@ jobs:
               curl -fsSL -o /tmp/gfortran.pkg https://mac.r-project.org/tools/gfortran-14.2-universal.pkg
               sudo installer -pkg /tmp/gfortran.pkg -target /
               ls /opt/gfortran/lib | head
-              brew install fftw libpng pandoc
+              # sdl2: native display window of video_detect_dl() (src/sdl_window.cpp)
+              brew install fftw libpng pandoc sdl2
               BREW=$(brew --prefix)
               mkdir -p ~/.R
               {
@@ -150,6 +155,11 @@ jobs:
             hits <- grep("error|Error|ERROR", log)
             show <- if (length(hits)) log[unique(pmax(1, pmin(length(log), as.vector(outer(hits, -3:3, "+")))))] else tail(log, 60)
             cat("::error title=00install.out::", esc(tail(show, 80)), "\n", sep = "")
+          }
+          # report what ./configure decided about the SDL2 native window (Linux/macOS)
+          if (length(inst)) {
+            cfg <- grep("^configure: ", readLines(inst[1], warn = FALSE), value = TRUE)
+            if (length(cfg)) cat("::notice title=configure::", esc(cfg), "\n", sep = "")
           }
           if (length(res$errors)) quit(status = 1)
 

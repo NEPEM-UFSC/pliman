@@ -6,6 +6,9 @@
 # without it pliman builds normally and shows frames on the R graphics device.
 #
 #   PLIMAN_NO_SDL=1      build without SDL2 even when it is installed
+#   PLIMAN_REQUIRE_SDL=1 fail when SDL2 cannot be enabled (used by CI, so that the
+#                        native window is always compiled and a broken detection
+#                        does not pass silently)
 #   SDL2_CFLAGS, SDL2_LIBS   use these flags instead of pkg-config / sdl2-config
 
 : "${R_HOME:=$(R RHOME)}"
@@ -66,6 +69,15 @@ EOT
     echo "configure: (install libsdl2-dev / SDL2-devel / 'brew install sdl2' for a native window)"
   fi
 fi
+
+case "${PLIMAN_REQUIRE_SDL}" in
+  1|true|TRUE|yes)
+    if [ -z "${SDL_LIBS}" ]; then
+      echo "configure: error: PLIMAN_REQUIRE_SDL is set but SDL2 could not be enabled" >&2
+      exit 1
+    fi
+    ;;
+esac
 
 sed -e "s|@SDL_CFLAGS@|${SDL_CFLAGS}|" -e "s|@SDL_LIBS@|${SDL_LIBS}|" \
   src/Makevars.in > src/Makevars
