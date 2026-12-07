@@ -3415,6 +3415,19 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// frame_gray_downscale_cpp
+Rcpp::NumericMatrix frame_gray_downscale_cpp(Rcpp::RawVector bm, int factor, bool transpose);
+RcppExport SEXP _pliman_frame_gray_downscale_cpp(SEXP bmSEXP, SEXP factorSEXP, SEXP transposeSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type bm(bmSEXP);
+    Rcpp::traits::input_parameter< int >::type factor(factorSEXP);
+    Rcpp::traits::input_parameter< bool >::type transpose(transposeSEXP);
+    rcpp_result_gen = Rcpp::wrap(frame_gray_downscale_cpp(bm, factor, transpose));
+    return rcpp_result_gen;
+END_RCPP
+}
 // watershed_cpp
 IntegerMatrix watershed_cpp(SEXP img_r, double tolerance, int ext);
 RcppExport SEXP _pliman_watershed_cpp(SEXP img_rSEXP, SEXP toleranceSEXP, SEXP extSEXP) {
@@ -4161,6 +4174,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_tracker_import_state_cpp", (DL_FUNC) &_pliman_tracker_import_state_cpp, 3},
     {"_pliman_tracker_reset_cpp", (DL_FUNC) &_pliman_tracker_reset_cpp, 1},
     {"_pliman_filter_nested_boxes_cpp", (DL_FUNC) &_pliman_filter_nested_boxes_cpp, 7},
+    {"_pliman_frame_gray_downscale_cpp", (DL_FUNC) &_pliman_frame_gray_downscale_cpp, 3},
     {"_pliman_watershed_cpp", (DL_FUNC) &_pliman_watershed_cpp, 3},
     {"_pliman_help_dist_transform", (DL_FUNC) &_pliman_help_dist_transform, 1},
     {"_pliman_bgr_swap_cpp", (DL_FUNC) &_pliman_bgr_swap_cpp, 1},

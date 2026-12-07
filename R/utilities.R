@@ -652,6 +652,22 @@ ggplot_color <- function(n = 1){
 }
 
 
+# Directory of the script open in the RStudio editor, or NULL (with a warning) when there
+# is none. rstudioapi::documentPath() fails with an Encoding() error when the active
+# document is unsaved or is not a file (e.g. the console or a data viewer is focused), so
+# the source editor context is tried next.
+.current_script_dir <- function() {
+  doc <- tryCatch(rstudioapi::documentPath(), error = function(e) NULL)
+  if (!is.character(doc) || length(doc) != 1L || !nzchar(doc)) {
+    doc <- tryCatch(rstudioapi::getSourceEditorContext()$path, error = function(e) NULL)
+  }
+  if (!is.character(doc) || length(doc) != 1L || !nzchar(doc)) {
+    cli::cli_alert_warning("The active script has no file path; save it first (or open a saved script) and try again.")
+    return(NULL)
+  }
+  dirname(normalizePath(doc, winslash = "/", mustWork = FALSE))
+}
+
 #' Set and get the Working Directory quicky
 #'
 #' * [get_wd_here()] gets the working directory to the path of the current script.
@@ -694,7 +710,8 @@ set_wd_here <- function(path = NULL) {
     }
   }
 
-  dir_path <- dirname(rstudioapi::documentPath())
+  dir_path <- .current_script_dir()
+  if (is.null(dir_path)) return(invisible(NULL))
 
   if (!is.null(path)) {
     dir_path <- file.path(dir_path, path)
@@ -743,7 +760,8 @@ get_wd_here <- function(path = NULL) {
     }
   }
 
-  dir_path <- dirname(rstudioapi::documentPath())
+  dir_path <- .current_script_dir()
+  if (is.null(dir_path)) return(invisible(NULL))
   if (!is.null(path)) {
     dir_path <- file.path(dir_path, path)
   }
@@ -772,6 +790,7 @@ open_wd_here <- function(path = get_wd_here()) {
     }
   }
 
+  if (is.null(path)) return(invisible(NULL))
   cli::cli_alert_info("Opening directory: {.path {path}}")
   utils::browseURL(url = path)
 }

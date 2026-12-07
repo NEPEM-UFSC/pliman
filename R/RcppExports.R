@@ -1241,6 +1241,16 @@ filter_nested_boxes_cpp <- function(boxes, scores, class_ids = NULL, containment
     .Call(`_pliman_filter_nested_boxes_cpp`, boxes, scores, class_ids, containment_thresh, max_area_ratio, conf_floor, group)
 }
 
+#' Downscaled grayscale copy of an RGB frame buffer (internal)
+#'
+#' Averages `factor x factor` blocks of the luminance of a raw RGB buffer with
+#' dim c(3, w, h). Returns a numeric matrix with h / factor rows (y) and
+#' w / factor columns (x). With `transpose = TRUE` rows are x and columns are y.
+#' @noRd
+frame_gray_downscale_cpp <- function(bm, factor = 4L, transpose = FALSE) {
+    .Call(`_pliman_frame_gray_downscale_cpp`, bm, factor, transpose)
+}
+
 watershed_cpp <- function(img_r, tolerance = 1.0, ext = 1L) {
     .Call(`_pliman_watershed_cpp`, img_r, tolerance, ext)
 }
