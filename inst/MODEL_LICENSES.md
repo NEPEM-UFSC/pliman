@@ -30,6 +30,7 @@ always read the license distributed with the weights you download.
 | Model name(s) in pliman | License | Commercial use |
 |:---|:---|:---|
 | `depth-anything-v2` (Depth Anything V2 **Small**) | Apache-2.0 | Yes. The Base, Large and Giant sizes are CC BY-NC 4.0 |
+| `depth-anything-v3-small`, `depth-anything-v3-base` (Depth Anything 3 Small & Base) | Apache-2.0 | Yes. The Large and Giant variants are CC BY-NC 4.0 |
 | `ben2` (BEN2 Base) | MIT | Yes. The full BEN2 model of PramaLLC is a separate commercial product |
 | `grounded-sam` (Grounding DINO Tiny) | Apache-2.0 | Yes |
 | `ppocr_*`, `ppocrv5_*` (PaddleOCR PP-OCRv4 / v5) | Apache-2.0 | Yes |

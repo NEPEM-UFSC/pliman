@@ -4552,6 +4552,318 @@ Rcpp::NumericMatrix run_depth_anything_cpp(
   return depth_mat;
 }
 
+// Helper: bilinearly resample a 2D row-major float plane [in_w x in_h] -> Rcpp::NumericMatrix(orig_w, orig_h)
+static Rcpp::NumericMatrix da3_bilinear_resize(const float* src, int in_w, int in_h, int orig_w, int orig_h) {
+  Rcpp::NumericMatrix out(orig_w, orig_h);
+  double* out_ptr = REAL(out);
+  #pragma omp parallel for schedule(static) if((long long)orig_w * orig_h > 40000)
+  for (int oy = 0; oy < orig_h; ++oy) {
+    float src_y = ((float)oy + 0.5f) / (float)orig_h * (float)in_h - 0.5f;
+    int y0 = std::max(0, std::min(in_h - 1, (int)std::floor(src_y)));
+    int y1 = std::max(0, std::min(in_h - 1, y0 + 1));
+    float dy = src_y - (float)y0;
+    const float* r0 = src + (size_t)y0 * in_w;
+    const float* r1 = src + (size_t)y1 * in_w;
+    for (int ox = 0; ox < orig_w; ++ox) {
+      float src_x = ((float)ox + 0.5f) / (float)orig_w * (float)in_w - 0.5f;
+      int x0 = std::max(0, std::min(in_w - 1, (int)std::floor(src_x)));
+      int x1 = std::max(0, std::min(in_w - 1, x0 + 1));
+      float dx = src_x - (float)x0;
+      float v00 = r0[x0], v01 = r0[x1];
+      float v10 = r1[x0], v11 = r1[x1];
+      out_ptr[(size_t)oy * orig_w + ox] =
+        (double)((1.0f - dy) * ((1.0f - dx) * v00 + dx * v01) +
+                 dy * ((1.0f - dx) * v10 + dx * v11));
+    }
+  }
+  return out;
+}
+
+// [[Rcpp::export]]
+Rcpp::List run_depth_anything_v3_cpp(
+    Rcpp::NumericVector tensor_vec,
+    int n_views,
+    int in_w,
+    int in_h,
+    Rcpp::IntegerVector orig_w,
+    Rcpp::IntegerVector orig_h,
+    std::string model_path,
+    std::string lib_path,
+    int num_threads = 0,
+    bool use_gpu = false,
+    int device_id = -1
+) {
+  if (n_views < 1) Rcpp::stop("n_views must be >= 1.");
+  if (orig_w.size() != n_views || orig_h.size() != n_views) {
+    Rcpp::stop("orig_w and orig_h lengths must match n_views.");
+  }
+
+  const OrtApi* ort = get_ort_api(lib_path);
+  CachedSession cs = get_or_create_cached_session(ort, model_path, num_threads, use_gpu, device_id);
+  OrtSession* session = cs.session;
+  OrtMemoryInfo* memory_info = cs.mem_info;
+
+  std::vector<std::string> in_names_str, out_names_str;
+  std::vector<const char*> in_names, out_names;
+  get_session_io_names(ort, session, in_names_str, in_names, out_names_str, out_names);
+
+  size_t in_dim_count = 5;
+  OrtTypeInfo* type_info = NULL;
+  if (ort->SessionGetInputTypeInfo(session, 0, &type_info) == NULL && type_info != NULL) {
+    const OrtTensorTypeAndShapeInfo* tensor_info = NULL;
+    if (ort->CastTypeInfoToTensorInfo(type_info, &tensor_info) == NULL && tensor_info != NULL) {
+      ort->GetDimensionsCount(tensor_info, &in_dim_count);
+    }
+    ort->ReleaseTypeInfo(type_info);
+  }
+
+  int64_t in_shape[5];
+  size_t shape_len = (in_dim_count == 5) ? 5 : 4;
+  int eff_views = (in_dim_count == 5) ? n_views : 1;
+  if (in_dim_count == 5) {
+    in_shape[0] = 1;
+    in_shape[1] = n_views;
+    in_shape[2] = 3;
+    in_shape[3] = in_h;
+    in_shape[4] = in_w;
+  } else {
+    if (n_views > 1) {
+      Rcpp::stop("Multi-view inference requires a 5D Depth Anything 3 ONNX model.");
+    }
+    in_shape[0] = 1;
+    in_shape[1] = 3;
+    in_shape[2] = in_h;
+    in_shape[3] = in_w;
+  }
+
+  size_t total_floats = (size_t)eff_views * 3 * (size_t)in_h * (size_t)in_w;
+  std::vector<float> input_vals;
+  sexp_to_float(tensor_vec, input_vals, total_floats);
+
+  OrtValue* in_tensor = NULL;
+  (void)ort->CreateTensorWithDataAsOrtValue(
+    memory_info, input_vals.data(), total_floats * sizeof(float),
+    in_shape, shape_len, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_tensor
+  );
+
+  OrtRunOptions* run_options = NULL;
+  (void)ort->CreateRunOptions(&run_options);
+  (void)ort->RunOptionsSetRunLogSeverityLevel(run_options, ORT_LOGGING_LEVEL_ERROR);
+
+  size_t n_out = out_names.size();
+  std::vector<OrtValue*> out_tensors(n_out, NULL);
+  OrtStatus* status = ort->Run(
+    session, run_options, in_names.data(), (const OrtValue* const*)&in_tensor,
+    1, out_names.data(), n_out, out_tensors.data()
+  );
+
+  if (status != NULL) {
+    std::string msg = ort->GetErrorMessage(status);
+    ort->ReleaseStatus(status);
+    for (size_t k = 0; k < n_out; ++k) {
+      if (out_tensors[k] != NULL) ort->ReleaseValue(out_tensors[k]);
+    }
+    ort->ReleaseRunOptions(run_options);
+    ort->ReleaseValue(in_tensor);
+    Rcpp::stop("Depth Anything 3 run failed: " + msg);
+  }
+
+  // Locate output indices by name (with positional fallback)
+  int idx_depth = 0;
+  int idx_conf = -1;
+  int idx_ext = -1;
+  int idx_int = -1;
+  for (size_t k = 0; k < n_out; ++k) {
+    if (out_names_str[k] == "predicted_depth" || out_names_str[k] == "depth") idx_depth = (int)k;
+    else if (out_names_str[k] == "confidence") idx_conf = (int)k;
+    else if (out_names_str[k] == "extrinsics") idx_ext = (int)k;
+    else if (out_names_str[k] == "intrinsics") idx_int = (int)k;
+  }
+
+  const size_t plane = (size_t)in_w * (size_t)in_h;
+
+  float* depth_data = NULL;
+  (void)ort->GetTensorMutableData(out_tensors[idx_depth], (void**)&depth_data);
+
+  Rcpp::List depth_list(n_views);
+  for (int v = 0; v < n_views; ++v) {
+    depth_list[v] = da3_bilinear_resize(depth_data + (size_t)v * plane, in_w, in_h, orig_w[v], orig_h[v]);
+  }
+
+  Rcpp::RObject conf_out = R_NilValue;
+  if (idx_conf >= 0 && out_tensors[idx_conf] != NULL) {
+    float* conf_data = NULL;
+    (void)ort->GetTensorMutableData(out_tensors[idx_conf], (void**)&conf_data);
+    Rcpp::List conf_list(n_views);
+    for (int v = 0; v < n_views; ++v) {
+      conf_list[v] = da3_bilinear_resize(conf_data + (size_t)v * plane, in_w, in_h, orig_w[v], orig_h[v]);
+    }
+    conf_out = conf_list;
+  }
+
+  Rcpp::RObject ext_out = R_NilValue;
+  if (idx_ext >= 0 && out_tensors[idx_ext] != NULL) {
+    float* ext_data = NULL;
+    (void)ort->GetTensorMutableData(out_tensors[idx_ext], (void**)&ext_data);
+    Rcpp::List ext_list(n_views);
+    for (int v = 0; v < n_views; ++v) {
+      Rcpp::NumericMatrix E(3, 4);
+      const float* ep = ext_data + (size_t)v * 12;
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) {
+          E(r, c) = (double)ep[r * 4 + c];
+        }
+      }
+      ext_list[v] = E;
+    }
+    ext_out = ext_list;
+  }
+
+  Rcpp::RObject int_out = R_NilValue;
+  if (idx_int >= 0 && out_tensors[idx_int] != NULL) {
+    float* int_data = NULL;
+    (void)ort->GetTensorMutableData(out_tensors[idx_int], (void**)&int_data);
+    Rcpp::List int_list(n_views);
+    for (int v = 0; v < n_views; ++v) {
+      Rcpp::NumericMatrix K(3, 3);
+      const float* kp = int_data + (size_t)v * 9;
+      double sx = (double)orig_w[v] / (double)in_w;
+      double sy = (double)orig_h[v] / (double)in_h;
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+          K(r, c) = (double)kp[r * 3 + c];
+        }
+      }
+      K(0, 0) *= sx; K(0, 1) *= sx; K(0, 2) *= sx;
+      K(1, 0) *= sy; K(1, 1) *= sy; K(1, 2) *= sy;
+      int_list[v] = K;
+    }
+    int_out = int_list;
+  }
+
+  for (size_t k = 0; k < n_out; ++k) {
+    if (out_tensors[k] != NULL) ort->ReleaseValue(out_tensors[k]);
+  }
+  ort->ReleaseValue(in_tensor);
+  ort->ReleaseRunOptions(run_options);
+
+  return Rcpp::List::create(
+    Rcpp::Named("depth") = depth_list,
+    Rcpp::Named("confidence") = conf_out,
+    Rcpp::Named("extrinsics") = ext_out,
+    Rcpp::Named("intrinsics") = int_out
+  );
+}
+
+// [[Rcpp::export]]
+Rcpp::List da3_unproject_points_cpp(
+    Rcpp::List imgs,
+    Rcpp::List depths,
+    Rcpp::List confs,
+    Rcpp::List extrinsics,
+    Rcpp::List intrinsics,
+    double conf_threshold = 0.0,
+    int stride = 2,
+    double max_depth = 0.0
+) {
+  int n_views = depths.size();
+  if (n_views < 1) Rcpp::stop("depths must contain at least 1 view.");
+  if (stride < 1) stride = 1;
+
+  bool has_confs = (confs.size() == n_views);
+  std::vector<double> pts_x, pts_y, pts_z;
+  std::vector<double> col_r, col_g, col_b;
+
+  for (int v = 0; v < n_views; ++v) {
+    Rcpp::NumericMatrix d_mat = Rcpp::as<Rcpp::NumericMatrix>(depths[v]);
+    int w = d_mat.nrow();
+    int h = d_mat.ncol();
+    const double* d_ptr = REAL(d_mat);
+
+    const double* c_ptr = NULL;
+    Rcpp::NumericMatrix c_mat;
+    if (has_confs && !Rf_isNull(confs[v])) {
+      c_mat = Rcpp::as<Rcpp::NumericMatrix>(confs[v]);
+      if (c_mat.nrow() == w && c_mat.ncol() == h) c_ptr = REAL(c_mat);
+    }
+
+    Rcpp::NumericMatrix E = Rcpp::as<Rcpp::NumericMatrix>(extrinsics[v]);
+    Rcpp::NumericMatrix K = Rcpp::as<Rcpp::NumericMatrix>(intrinsics[v]);
+    double fx = K(0, 0), fy = K(1, 1), cx = K(0, 2), cy = K(1, 2);
+    if (std::abs(fx) < 1e-6) fx = (double)w;
+    if (std::abs(fy) < 1e-6) fy = (double)h;
+
+    double r00 = E(0, 0), r01 = E(0, 1), r02 = E(0, 2), t0 = E(0, 3);
+    double r10 = E(1, 0), r11 = E(1, 1), r12 = E(1, 2), t1 = E(1, 3);
+    double r20 = E(2, 0), r21 = E(2, 1), r22 = E(2, 2), t2 = E(2, 3);
+
+    SEXP img_sexp = imgs[v];
+    bool is_raw = (TYPEOF(img_sexp) == RAWSXP);
+    const unsigned char* raw_p = is_raw ? RAW(img_sexp) : NULL;
+    const double* dbl_p = is_raw ? NULL : REAL(img_sexp);
+    Rcpp::IntegerVector idims = Rf_getAttrib(img_sexp, R_DimSymbol);
+    int nch = (idims.size() >= 3) ? idims[2] : 1;
+    size_t img_plane = (size_t)w * (size_t)h;
+
+    for (int oy = 0; oy < h; oy += stride) {
+      for (int ox = 0; ox < w; ox += stride) {
+        size_t pidx = (size_t)oy * (size_t)w + (size_t)ox;
+        double d = d_ptr[pidx];
+        if (!std::isfinite(d) || d <= 1e-6) continue;
+        if (max_depth > 0.0 && d > max_depth) continue;
+        if (c_ptr != NULL && c_ptr[pidx] < conf_threshold) continue;
+
+        double xc = ((double)ox - cx) * d / fx;
+        double yc = ((double)oy - cy) * d / fy;
+        double zc = d;
+
+        // p_world = R^T * (p_cam - t)
+        double dx = xc - t0;
+        double dy = yc - t1;
+        double dz = zc - t2;
+        double xw = r00 * dx + r10 * dy + r20 * dz;
+        double yw = r01 * dx + r11 * dy + r21 * dz;
+        double zw = r02 * dx + r12 * dy + r22 * dz;
+
+        pts_x.push_back(xw);
+        pts_y.push_back(yw);
+        pts_z.push_back(zw);
+
+        double rr = 0.5, gg = 0.5, bb = 0.5;
+        if (is_raw) {
+          rr = (double)raw_p[pidx] / 255.0;
+          gg = (nch >= 2) ? ((double)raw_p[pidx + img_plane] / 255.0) : rr;
+          bb = (nch >= 3) ? ((double)raw_p[pidx + 2 * img_plane] / 255.0) : rr;
+        } else {
+          rr = dbl_p[pidx];
+          gg = (nch >= 2) ? dbl_p[pidx + img_plane] : rr;
+          bb = (nch >= 3) ? dbl_p[pidx + 2 * img_plane] : rr;
+        }
+        col_r.push_back(rr);
+        col_g.push_back(gg);
+        col_b.push_back(bb);
+      }
+    }
+  }
+
+  size_t m = pts_x.size();
+  Rcpp::NumericMatrix points(m, 3);
+  Rcpp::NumericMatrix colors(m, 3);
+  for (size_t i = 0; i < m; ++i) {
+    points(i, 0) = pts_x[i];
+    points(i, 1) = pts_y[i];
+    points(i, 2) = pts_z[i];
+    colors(i, 0) = col_r[i];
+    colors(i, 1) = col_g[i];
+    colors(i, 2) = col_b[i];
+  }
+
+  return Rcpp::List::create(
+    Rcpp::Named("points") = points,
+    Rcpp::Named("colors") = colors
+  );
+}
+
 // [[Rcpp::export]]
 Rcpp::IntegerMatrix run_yolo_sem_cpp(
     Rcpp::NumericVector tensor_vec,

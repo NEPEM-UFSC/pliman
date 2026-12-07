@@ -2,13 +2,15 @@
 % Please edit documentation in R/utils_neural.R
 \name{image_depth_dl}
 \alias{image_depth_dl}
-\title{Estimate Relative 3D Depth with Depth Anything V2}
+\title{Estimate Relative 3D Depth with Depth Anything (V2 & V3)}
 \usage{
 image_depth_dl(
   img,
   model = "depth-anything-v2",
   col_palette = "magma",
   invert = FALSE,
+  disparity = FALSE,
+  multiview = TRUE,
   threads = 0,
   engine = c("gpu", "cpu"),
   device_id = -1,
@@ -21,12 +23,32 @@ image_depth_dl(
 \arguments{
 \item{img}{An \code{Image} object, a 2D/3D numeric array, a path to an image file, or a list of images.}
 
-\item{model}{Model name or path to a custom ONNX file. Defaults to \code{"depth-anything-v2"}.}
+\item{model}{Model name or path to a custom ONNX file. Defaults to \code{"depth-anything-v2"}.
+Supported aliases include \code{"depth-anything-v3"} (\code{"da3"}, \code{"da3-small"}),
+\code{"depth-anything-v3-base"} (\code{"da3-base"}), and \code{"depth-anything-v2"}.
+Use \code{"depth-anything-v2"} for sharpest 2D disparity maps, or DA3 models
+for metric/direct depth, multi-view consistency, and 3D reconstruction.}
 
 \item{col_palette}{Color palette used to visualize the depth map when \code{plot = TRUE}.
 Options include \code{"viridis"}, \code{"magma"}, \code{"inferno"}, \code{"plasma"}, \code{"spectral"}, or a custom vector of colors.}
 
-\item{invert}{Logical. If \code{TRUE}, inverts the depth map so near objects are darker. Defaults to \code{FALSE}.}
+\item{invert}{Logical. If \code{TRUE}, inverts the colorized depth visualization
+(without altering \code{attr(res, "depth")}). Defaults to \code{FALSE}. Note that
+V2 outputs disparity (near = bright) while V3 outputs direct depth
+(near = dark), so setting \code{invert = TRUE} (or \code{disparity = TRUE}) with V3
+flips the visual brightness direction to match near = bright.}
+
+\item{disparity}{Logical. Applies only to Depth Anything 3 (\code{"da3*"} / \code{"*v3*"})
+models: if \code{TRUE}, converts direct depth (\code{z}) to disparity (\code{1 / z})
+for the colorized visualization only, substantially improving foreground
+visual contrast in wide scenes to match Depth Anything V2's visual scale,
+while keeping the raw direct depth intact in \code{attr(res, "depth")}.
+Defaults to \code{FALSE}.}
+
+\item{multiview}{Logical. When \code{img} is a list of images and a Depth Anything 3
+model is used, \code{TRUE} (default) runs joint multi-view inference across all images
+simultaneously for 3D-consistent depth and relative camera poses; \code{FALSE} processes
+each image independently.}
 
 \item{threads}{Number of CPU threads (default 0 for auto-tuning).}
 
@@ -43,17 +65,50 @@ Options include \code{"viridis"}, \code{"magma"}, \code{"inferno"}, \code{"plasm
 \item{...}{Additional arguments passed to \code{\link[graphics:plot]{graphics::plot()}}.}
 }
 \value{
-An \code{Image} object representing the colorized depth map, with the raw normalized
-depth matrix stored in the \code{"depth"} attribute (\code{attr(res, "depth")}).
+An \code{Image} object (or a list of \code{Image} objects when \code{img} is a list)
+representing the colorized depth map, with the raw depth matrix in
+\code{attr(res, "depth")}. For Depth Anything 3 models, \code{attr(res, "confidence")},
+\code{attr(res, "extrinsics")} (3x4 \verb{[R|t]} matrix), and \code{attr(res, "intrinsics")}
+(3x3 camera matrix scaled to original pixel coordinates) are also attached.
 }
 \description{
-Estimates a metric-aligned relative 3D depth map from any 2D RGB image using
-the state-of-the-art Depth Anything V2 foundation model running purely via ONNX Runtime.
+Estimates a dense 3D depth map from one or more 2D RGB images using
+Depth Anything V2 (\code{"depth-anything-v2"}) or Depth Anything 3
+(\code{"depth-anything-v3-small"} / \code{"depth-anything-v3-base"}, aliases \code{"da3"},
+\code{"da3-base"}) running purely via ONNX Runtime. When using Depth Anything 3,
+per-pixel \code{confidence} maps, camera \code{extrinsics}, and \code{intrinsics} are also
+predicted and attached as attributes — and when passing a list of images with
+\code{multiview = TRUE}, all views are inferred jointly in a single 3D-consistent pass.
+}
+\details{
+\subsection{Choosing between Depth Anything V2 and V3}{
+\itemize{
+\item \strong{Depth Anything V2 (\code{"depth-anything-v2"}, default)}: Outputs \strong{relative
+inverse depth (disparity)}, where near objects have larger values
+(brighter when \code{invert = FALSE}) and distant backgrounds/sky approach zero
+(dark). Because disparity allocates most of the dynamic range to
+foreground and midground objects and V2 was distilled on high-precision
+synthetic data, \strong{V2 generally delivers sharper 2D edges and finer
+silhouettes} for single-image depth maps, background blur, or visual
+inspection.
+\item \strong{Depth Anything 3 (\code{"da3-small"}, \code{"da3-base"})}: Outputs \strong{direct depth},
+where near objects have smaller values (darker when \code{invert = FALSE}) and
+distant surfaces have larger values (brighter). In wide outdoor scenes,
+linear depth visualization naturally compresses foreground contrast relative
+to V2's disparity scale (and sky regions may receive finite/uncertain depth
+with lower \code{confidence}). However, DA3 is built for \strong{3D geometry and
+multi-view consistency}, jointly predicting pixel \code{confidence}, camera
+\code{intrinsics}, and \code{extrinsics} required by \code{\link[=gs_from_depth]{gs_from_depth()}} and
+\code{\link[=gs_from_video]{gs_from_video()}}. Between the two variants, \code{"da3-base"} provides cleaner
+object boundaries and smoother surfaces than \code{"da3-small"} at higher memory
+and runtime cost.
+}
+}
 }
 \examples{
 \dontshow{if (interactive()) withAutoprint(\{ # examplesIf}
   library(pliman)
   img <- image_import("leaf.png")
-  depth <- image_depth_dl(img)
+  depth <- image_depth_dl(img, model = "da3")
 \dontshow{\}) # examplesIf}
 }

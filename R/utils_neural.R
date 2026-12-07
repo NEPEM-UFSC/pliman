@@ -960,6 +960,22 @@ pliman_available_models <- function(dir = pliman_model_dir(), refresh = FALSE) {
       url = paste0(base_url, "depth-anything-v2-small.onnx")
     ),
     list(
+      name = "depth-anything-v3-small",
+      description = "Depth Anything 3 (Small, Apache-2.0): Single & multi-view depth, confidence & camera poses (518x518)",
+      size_mb = 100.5,
+      input_size = 518,
+      filename = "depth-anything-v3-small.onnx",
+      url = paste0(base_url, "depth-anything-v3-small.onnx")
+    ),
+    list(
+      name = "depth-anything-v3-base",
+      description = "Depth Anything 3 (Base, Apache-2.0): High-detail single & multi-view depth, confidence & camera poses (518x518)",
+      size_mb = 393.6,
+      input_size = 518,
+      filename = "depth-anything-v3-base.onnx",
+      url = paste0(base_url, "depth-anything-v3-base.onnx")
+    ),
+    list(
       name = "dinov2",
       description = "DINOv2 (ViT-S/14, Meta AI): Self-supervised dense foundation vision transformer (518x518)",
       size_mb = 85.2,
@@ -6900,7 +6916,7 @@ image_segment_dl <- function(img,
     "u2netp", "u2net", "birefnet-lite", "birefnet", "isnet-general-use", "isnet",
     "rmbg-1.4", "rmbg-2.0", "rmbg", "silueta", "withoutbg", "ben2", "ben",
     "sam2.1", "sam", "grounded-sam", "persam", "stardist", "star-dist",
-    "depth-anything-v2", "dinov2", "realesrgan-compact",
+    "depth-anything-v2", "depth-anything-v3-small", "depth-anything-v3-base", "dinov2", "realesrgan-compact",
     "yolov8s-world", "yolo-world", "yoloworld", "yolov8s-worldv2"
   )
 
@@ -7947,16 +7963,61 @@ image_remove_bg <- function(img,
                      ...)
 }
 
-#' Estimate Relative 3D Depth with Depth Anything V2
+#' Estimate Relative 3D Depth with Depth Anything (V2 & V3)
 #'
-#' Estimates a metric-aligned relative 3D depth map from any 2D RGB image using
-#' the state-of-the-art Depth Anything V2 foundation model running purely via ONNX Runtime.
+#' Estimates a dense 3D depth map from one or more 2D RGB images using
+#' Depth Anything V2 (`"depth-anything-v2"`) or Depth Anything 3
+#' (`"depth-anything-v3-small"` / `"depth-anything-v3-base"`, aliases `"da3"`,
+#' `"da3-base"`) running purely via ONNX Runtime. When using Depth Anything 3,
+#' per-pixel `confidence` maps, camera `extrinsics`, and `intrinsics` are also
+#' predicted and attached as attributes — and when passing a list of images with
+#' `multiview = TRUE`, all views are inferred jointly in a single 3D-consistent pass.
+#'
+#' @details
+#' ## Choosing between Depth Anything V2 and V3
+#' * **Depth Anything V2 (`"depth-anything-v2"`, default)**: Outputs **relative
+#'   inverse depth (disparity)**, where near objects have larger values
+#'   (brighter when `invert = FALSE`) and distant backgrounds/sky approach zero
+#'   (dark). Because disparity allocates most of the dynamic range to
+#'   foreground and midground objects and V2 was distilled on high-precision
+#'   synthetic data, **V2 generally delivers sharper 2D edges and finer
+#'   silhouettes** for single-image depth maps, background blur, or visual
+#'   inspection.
+#' * **Depth Anything 3 (`"da3-small"`, `"da3-base"`)**: Outputs **direct depth**,
+#'   where near objects have smaller values (darker when `invert = FALSE`) and
+#'   distant surfaces have larger values (brighter). In wide outdoor scenes,
+#'   linear depth visualization naturally compresses foreground contrast relative
+#'   to V2's disparity scale (and sky regions may receive finite/uncertain depth
+#'   with lower `confidence`). However, DA3 is built for **3D geometry and
+#'   multi-view consistency**, jointly predicting pixel `confidence`, camera
+#'   `intrinsics`, and `extrinsics` required by [gs_from_depth()] and
+#'   [gs_from_video()]. Between the two variants, `"da3-base"` provides cleaner
+#'   object boundaries and smoother surfaces than `"da3-small"` at higher memory
+#'   and runtime cost.
 #'
 #' @param img An `Image` object, a 2D/3D numeric array, a path to an image file, or a list of images.
 #' @param model Model name or path to a custom ONNX file. Defaults to `"depth-anything-v2"`.
+#'   Supported aliases include `"depth-anything-v3"` (`"da3"`, `"da3-small"`),
+#'   `"depth-anything-v3-base"` (`"da3-base"`), and `"depth-anything-v2"`.
+#'   Use `"depth-anything-v2"` for sharpest 2D disparity maps, or DA3 models
+#'   for metric/direct depth, multi-view consistency, and 3D reconstruction.
 #' @param col_palette Color palette used to visualize the depth map when `plot = TRUE`.
 #'   Options include `"viridis"`, `"magma"`, `"inferno"`, `"plasma"`, `"spectral"`, or a custom vector of colors.
-#' @param invert Logical. If `TRUE`, inverts the depth map so near objects are darker. Defaults to `FALSE`.
+#' @param invert Logical. If `TRUE`, inverts the colorized depth visualization
+#'   (without altering `attr(res, "depth")`). Defaults to `FALSE`. Note that
+#'   V2 outputs disparity (near = bright) while V3 outputs direct depth
+#'   (near = dark), so setting `invert = TRUE` (or `disparity = TRUE`) with V3
+#'   flips the visual brightness direction to match near = bright.
+#' @param disparity Logical. Applies only to Depth Anything 3 (`"da3*"` / `"*v3*"`)
+#'   models: if `TRUE`, converts direct depth (`z`) to disparity (`1 / z`)
+#'   for the colorized visualization only, substantially improving foreground
+#'   visual contrast in wide scenes to match Depth Anything V2's visual scale,
+#'   while keeping the raw direct depth intact in `attr(res, "depth")`.
+#'   Defaults to `FALSE`.
+#' @param multiview Logical. When `img` is a list of images and a Depth Anything 3
+#'   model is used, `TRUE` (default) runs joint multi-view inference across all images
+#'   simultaneously for 3D-consistent depth and relative camera poses; `FALSE` processes
+#'   each image independently.
 #' @param threads Number of CPU threads (default 0 for auto-tuning).
 #' @param engine Execution engine: `"cpu"` or `"gpu"` (DirectML).
 #' @param device_id GPU device ID (default -1 for auto).
@@ -7964,17 +8025,22 @@ image_remove_bg <- function(img,
 #' @param plot Logical. Whether to plot the resulting depth heatmap.
 #' @param dir Model directory (default `pliman_model_dir()`).
 #' @param ... Additional arguments passed to [graphics::plot()].
-#' @return An `Image` object representing the colorized depth map, with the raw normalized
-#'   depth matrix stored in the `"depth"` attribute (`attr(res, "depth")`).
+#' @return An `Image` object (or a list of `Image` objects when `img` is a list)
+#'   representing the colorized depth map, with the raw depth matrix in
+#'   `attr(res, "depth")`. For Depth Anything 3 models, `attr(res, "confidence")`,
+#'   `attr(res, "extrinsics")` (3x4 `[R|t]` matrix), and `attr(res, "intrinsics")`
+#'   (3x3 camera matrix scaled to original pixel coordinates) are also attached.
 #' @export
 #' @examplesIf interactive()
 #'   library(pliman)
 #'   img <- image_import("leaf.png")
-#'   depth <- image_depth_dl(img)
+#'   depth <- image_depth_dl(img, model = "da3")
 image_depth_dl <- function(img,
                            model = "depth-anything-v2",
                            col_palette = "magma",
                            invert = FALSE,
+                           disparity = FALSE,
+                           multiview = TRUE,
                            threads = 0,
                            engine = c("gpu", "cpu"),
                            device_id = -1,
@@ -7983,36 +8049,153 @@ image_depth_dl <- function(img,
                            dir = pliman_model_dir(),
                            ...) {
   engine <- match.arg(engine)
-  if (is.list(img) && !inherits(img, c("Image", "image"))) {
-    res <- lapply(img, function(x) {
+  model_str <- if (is.character(model)) .resolve_model_name(model[1]) else "depth-anything-v2"
+  is_da3 <- is.character(model) && (
+    grepl("v3|da3", tolower(model_str)) || grepl("v3|da3", tolower(basename(model[1])))
+  )
+
+  .colorize_depth <- function(depth_mat, orig_w, orig_h) {
+    vis_mat <- depth_mat
+    if (isTRUE(disparity) && is_da3) {
+      pos_vals <- vis_mat[is.finite(vis_mat) & vis_mat > 0]
+      eps <- if (length(pos_vals) > 0L) {
+        max(1e-4, as.numeric(stats::quantile(pos_vals, probs = 0.002, names = FALSE)))
+      } else {
+        1e-4
+      }
+      vis_mat <- 1.0 / pmax(vis_mat, eps)
+    }
+    min_d <- min(vis_mat, na.rm = TRUE)
+    max_d <- max(vis_mat, na.rm = TRUE)
+    rng <- if (max_d > min_d) (max_d - min_d) else 1.0
+    norm_d <- (vis_mat - min_d) / rng
+    if (isTRUE(invert)) norm_d <- 1.0 - norm_d
+
+    pal_colors <- switch(col_palette,
+      "viridis"  = grDevices::hcl.colors(256, "Viridis"),
+      "magma"    = grDevices::hcl.colors(256, "Inferno"),
+      "inferno"  = grDevices::hcl.colors(256, "Inferno"),
+      "plasma"   = grDevices::hcl.colors(256, "Plasma"),
+      "spectral" = grDevices::hcl.colors(256, "Spectral"),
+      if (is.character(col_palette) && length(col_palette) > 1) {
+        grDevices::colorRampPalette(col_palette)(256)
+      } else {
+        grDevices::hcl.colors(256, "Viridis")
+      }
+    )
+
+    rgb_mat <- grDevices::col2rgb(pal_colors) / 255.0
+    idx <- pmax(1L, pmin(256L, round(norm_d * 255.0) + 1L))
+
+    out_arr <- array(0.0, dim = c(orig_w, orig_h, 3L))
+    out_arr[, , 1] <- matrix(rgb_mat[1, idx], nrow = orig_w, ncol = orig_h)
+    out_arr[, , 2] <- matrix(rgb_mat[2, idx], nrow = orig_w, ncol = orig_h)
+    out_arr[, , 3] <- matrix(rgb_mat[3, idx], nrow = orig_w, ncol = orig_h)
+    as_image(out_arr)
+  }
+
+  .extract_mat <- function(x) {
+    m <- if (inherits(x, c("Image", "image"))) image_data(x) else x
+    if (is.character(x) && file.exists(x[1])) {
+      m <- image_data(image_import(x[1]))
+    }
+    d <- dim(m)
+    if (is.null(d) || length(d) < 2) {
+      stop("img must be a 2D matrix, 3D array, path, or an 'Image' object.")
+    }
+    m
+  }
+
+  is_img_list <- (is.list(img) && !inherits(img, c("Image", "image"))) ||
+    (is.character(img) && length(img) > 1L)
+
+  if (is_img_list && (!is_da3 || !isTRUE(multiview))) {
+    img_seq <- if (is.character(img)) as.list(img) else img
+    res <- lapply(img_seq, function(x) {
       image_depth_dl(x, model = model, col_palette = col_palette, invert = invert,
-                     threads = threads, engine = engine, device_id = device_id,
+                     disparity = disparity, multiview = FALSE, threads = threads,
+                     engine = engine, device_id = device_id,
                      verbose = verbose, plot = FALSE, dir = dir, ...)
     })
+    if (is.list(img) && !is.null(names(img))) names(res) <- names(img)
     return(res)
   }
 
-  mat <- if (inherits(img, c("Image", "image"))) image_data(img) else img
-  if (is.character(img) && file.exists(img[1])) {
-    img_obj <- image_import(img[1])
-    mat <- image_data(img_obj)
-  }
-  dims <- dim(mat)
-  if (is.null(dims) || length(dims) < 2) {
-    stop("img must be a 2D matrix, 3D array, or an 'image' object.")
-  }
-  orig_w <- dims[1]
-  orig_h <- dims[2]
-
-  model_str <- if (is.character(model)) .resolve_model_name(model[1]) else "depth-anything-v2"
   if (file.exists(model[1])) {
     model_file <- normalizePath(model[1], winslash = "/")
   } else {
     model_file <- pliman_download_model(model = model_str, dir = dir)
   }
-
   lib_path <- pliman_onnx_library_path()
   use_gpu <- (engine == "gpu")
+  in_size <- 518L
+
+  if (is_da3) {
+    img_items <- if (is_img_list) (if (is.character(img)) as.list(img) else img) else list(img)
+    mats <- lapply(img_items, .extract_mat)
+    n_views <- length(mats)
+    orig_ws <- vapply(mats, function(m) as.integer(dim(m)[1]), integer(1))
+    orig_hs <- vapply(mats, function(m) as.integer(dim(m)[2]), integer(1))
+
+    if (isTRUE(verbose)) {
+      lbl_v <- if (n_views > 1L) sprintf(" (%d views)", n_views) else ""
+      cli::cli_progress_step(
+        msg = "Running Depth Anything 3 [{basename(model_file)} | {toupper(engine)}]{lbl_v}...",
+        msg_done = "Depth Anything 3 complete"
+      )
+    }
+
+    tensors <- unlist(lapply(mats, function(m) {
+      .preprocess_nchw(
+        m,
+        target_size = in_size,
+        mean = c(0.485, 0.456, 0.406),
+        std = c(0.229, 0.224, 0.225),
+        letterbox = FALSE
+      )
+    }), use.names = FALSE)
+
+    v3_res <- .with_gpu_fallback(function(gpu) {
+      run_depth_anything_v3_cpp(
+        tensor_vec = tensors,
+        n_views = n_views,
+        in_w = in_size,
+        in_h = in_size,
+        orig_w = orig_ws,
+        orig_h = orig_hs,
+        model_path = model_file,
+        lib_path = lib_path,
+        num_threads = as.integer(threads),
+        use_gpu = gpu,
+        device_id = as.integer(device_id)
+      )
+    }, use_gpu = use_gpu, what = "Depth Anything 3 estimation")
+
+    out_list <- vector("list", n_views)
+    for (v in seq_len(n_views)) {
+      d_mat <- v3_res$depth[[v]]
+      res_v <- .colorize_depth(d_mat, orig_ws[v], orig_hs[v])
+      attr(res_v, "depth") <- d_mat
+      if (!is.null(v3_res$confidence)) attr(res_v, "confidence") <- v3_res$confidence[[v]]
+      if (!is.null(v3_res$extrinsics)) attr(res_v, "extrinsics") <- v3_res$extrinsics[[v]]
+      if (!is.null(v3_res$intrinsics)) attr(res_v, "intrinsics") <- v3_res$intrinsics[[v]]
+      out_list[[v]] <- res_v
+    }
+
+    if (!is_img_list) {
+      res_img <- out_list[[1L]]
+      if (isTRUE(plot)) plot(res_img, ...)
+      return(invisible(res_img))
+    }
+    if (is.list(img) && !is.null(names(img))) names(out_list) <- names(img)
+    if (isTRUE(plot)) image_combine(out_list, ...)
+    return(invisible(out_list))
+  }
+
+  mat <- .extract_mat(img)
+  dims <- dim(mat)
+  orig_w <- dims[1]
+  orig_h <- dims[2]
 
   if (isTRUE(verbose)) {
     cli::cli_progress_step(
@@ -8021,7 +8204,6 @@ image_depth_dl <- function(img,
     )
   }
 
-  in_size <- 518L
   tensor <- .preprocess_nchw(
     mat,
     target_size = in_size,
@@ -8045,34 +8227,7 @@ image_depth_dl <- function(img,
     )
   }, use_gpu = use_gpu, what = "Depth estimation")
 
-  min_d <- min(depth_mat, na.rm = TRUE)
-  max_d <- max(depth_mat, na.rm = TRUE)
-  rng <- if (max_d > min_d) (max_d - min_d) else 1.0
-  norm_d <- (depth_mat - min_d) / rng
-  if (isTRUE(invert)) norm_d <- 1.0 - norm_d
-
-  pal_colors <- switch(col_palette,
-    "viridis"  = grDevices::hcl.colors(256, "Viridis"),
-    "magma"    = grDevices::hcl.colors(256, "Inferno"),
-    "inferno"  = grDevices::hcl.colors(256, "Inferno"),
-    "plasma"   = grDevices::hcl.colors(256, "Plasma"),
-    "spectral" = grDevices::hcl.colors(256, "Spectral"),
-    if (is.character(col_palette) && length(col_palette) > 1) {
-      grDevices::colorRampPalette(col_palette)(256)
-    } else {
-      grDevices::hcl.colors(256, "Viridis")
-    }
-  )
-
-  rgb_mat <- grDevices::col2rgb(pal_colors) / 255.0
-  idx <- pmax(1L, pmin(256L, round(norm_d * 255.0) + 1L))
-
-  out_arr <- array(0.0, dim = c(orig_w, orig_h, 3L))
-  out_arr[, , 1] <- matrix(rgb_mat[1, idx], nrow = orig_w, ncol = orig_h)
-  out_arr[, , 2] <- matrix(rgb_mat[2, idx], nrow = orig_w, ncol = orig_h)
-  out_arr[, , 3] <- matrix(rgb_mat[3, idx], nrow = orig_w, ncol = orig_h)
-
-  res_img <- as_image(out_arr)
+  res_img <- .colorize_depth(depth_mat, orig_w, orig_h)
   attr(res_img, "depth") <- depth_mat
 
   if (isTRUE(plot)) {

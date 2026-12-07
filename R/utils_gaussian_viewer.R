@@ -397,11 +397,13 @@ gs_viewer <- function(splat = NULL,
         getwd()
       )
       first_label <- parsed_cameras[[1]]$label
-      for (cd in cand_dirs) {
-        if (dir.exists(cd)) {
-          if (file.exists(file.path(cd, first_label)) || file.exists(file.path(cd, basename(first_label)))) {
-            resolved_images_dir <- normalizePath(cd, winslash = "/")
-            break
+      if (is.character(first_label) && length(first_label) > 0 && nzchar(first_label[1])) {
+        for (cd in cand_dirs) {
+          if (dir.exists(cd)) {
+            if (file.exists(file.path(cd, first_label[1])) || file.exists(file.path(cd, basename(first_label[1])))) {
+              resolved_images_dir <- normalizePath(cd, winslash = "/")
+              break
+            }
           }
         }
       }

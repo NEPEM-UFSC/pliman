@@ -2600,6 +2600,45 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// run_depth_anything_v3_cpp
+Rcpp::List run_depth_anything_v3_cpp(Rcpp::NumericVector tensor_vec, int n_views, int in_w, int in_h, Rcpp::IntegerVector orig_w, Rcpp::IntegerVector orig_h, std::string model_path, std::string lib_path, int num_threads, bool use_gpu, int device_id);
+RcppExport SEXP _pliman_run_depth_anything_v3_cpp(SEXP tensor_vecSEXP, SEXP n_viewsSEXP, SEXP in_wSEXP, SEXP in_hSEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP model_pathSEXP, SEXP lib_pathSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type tensor_vec(tensor_vecSEXP);
+    Rcpp::traits::input_parameter< int >::type n_views(n_viewsSEXP);
+    Rcpp::traits::input_parameter< int >::type in_w(in_wSEXP);
+    Rcpp::traits::input_parameter< int >::type in_h(in_hSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type orig_w(orig_wSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type orig_h(orig_hSEXP);
+    Rcpp::traits::input_parameter< std::string >::type model_path(model_pathSEXP);
+    Rcpp::traits::input_parameter< std::string >::type lib_path(lib_pathSEXP);
+    Rcpp::traits::input_parameter< int >::type num_threads(num_threadsSEXP);
+    Rcpp::traits::input_parameter< bool >::type use_gpu(use_gpuSEXP);
+    Rcpp::traits::input_parameter< int >::type device_id(device_idSEXP);
+    rcpp_result_gen = Rcpp::wrap(run_depth_anything_v3_cpp(tensor_vec, n_views, in_w, in_h, orig_w, orig_h, model_path, lib_path, num_threads, use_gpu, device_id));
+    return rcpp_result_gen;
+END_RCPP
+}
+// da3_unproject_points_cpp
+Rcpp::List da3_unproject_points_cpp(Rcpp::List imgs, Rcpp::List depths, Rcpp::List confs, Rcpp::List extrinsics, Rcpp::List intrinsics, double conf_threshold, int stride, double max_depth);
+RcppExport SEXP _pliman_da3_unproject_points_cpp(SEXP imgsSEXP, SEXP depthsSEXP, SEXP confsSEXP, SEXP extrinsicsSEXP, SEXP intrinsicsSEXP, SEXP conf_thresholdSEXP, SEXP strideSEXP, SEXP max_depthSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::List >::type imgs(imgsSEXP);
+    Rcpp::traits::input_parameter< Rcpp::List >::type depths(depthsSEXP);
+    Rcpp::traits::input_parameter< Rcpp::List >::type confs(confsSEXP);
+    Rcpp::traits::input_parameter< Rcpp::List >::type extrinsics(extrinsicsSEXP);
+    Rcpp::traits::input_parameter< Rcpp::List >::type intrinsics(intrinsicsSEXP);
+    Rcpp::traits::input_parameter< double >::type conf_threshold(conf_thresholdSEXP);
+    Rcpp::traits::input_parameter< int >::type stride(strideSEXP);
+    Rcpp::traits::input_parameter< double >::type max_depth(max_depthSEXP);
+    rcpp_result_gen = Rcpp::wrap(da3_unproject_points_cpp(imgs, depths, confs, extrinsics, intrinsics, conf_threshold, stride, max_depth));
+    return rcpp_result_gen;
+END_RCPP
+}
 // run_yolo_sem_cpp
 Rcpp::IntegerMatrix run_yolo_sem_cpp(Rcpp::NumericVector tensor_vec, int in_w, int in_h, int orig_w, int orig_h, std::string model_path, std::string lib_path, int num_threads, bool use_gpu, int device_id);
 RcppExport SEXP _pliman_run_yolo_sem_cpp(SEXP tensor_vecSEXP, SEXP in_wSEXP, SEXP in_hSEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP model_pathSEXP, SEXP lib_pathSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP) {
@@ -4125,6 +4164,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_run_sam2_persam_cpp", (DL_FUNC) &_pliman_run_sam2_persam_cpp, 17},
     {"_pliman_inspect_onnx_model_cpp", (DL_FUNC) &_pliman_inspect_onnx_model_cpp, 2},
     {"_pliman_run_depth_anything_cpp", (DL_FUNC) &_pliman_run_depth_anything_cpp, 10},
+    {"_pliman_run_depth_anything_v3_cpp", (DL_FUNC) &_pliman_run_depth_anything_v3_cpp, 11},
+    {"_pliman_da3_unproject_points_cpp", (DL_FUNC) &_pliman_da3_unproject_points_cpp, 8},
     {"_pliman_run_yolo_sem_cpp", (DL_FUNC) &_pliman_run_yolo_sem_cpp, 10},
     {"_pliman_run_panoptic_cpp", (DL_FUNC) &_pliman_run_panoptic_cpp, 16},
     {"_pliman_panoptic_overlay_cpp", (DL_FUNC) &_pliman_panoptic_overlay_cpp, 7},

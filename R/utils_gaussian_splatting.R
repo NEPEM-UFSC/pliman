@@ -1370,6 +1370,17 @@ gs_fit <- function(images,
     }
 
     if (!is.null(matched_img)) {
+      if (!is.character(matched_img)) {
+        if (!exists("tmp_gs_img_dir", inherits = FALSE)) {
+          tmp_gs_img_dir <- tempfile("gs_fit_imgs_")
+          dir.create(tmp_gs_img_dir, recursive = TRUE, showWarnings = FALSE)
+          on.exit(unlink(tmp_gs_img_dir, recursive = TRUE), add = TRUE)
+        }
+        tmp_f <- file.path(tmp_gs_img_dir, sprintf("view_%04d.png", i))
+        im_tmp <- if (inherits(matched_img, c("Image", "image"))) matched_img else as_image(matched_img)
+        write_image_cpp(im_tmp, tmp_f)
+        matched_img <- tmp_f
+      }
       dataset[[length(dataset) + 1]] <- list(cam = c_spec, img_source = matched_img, label = c_label)
     }
   }
@@ -2019,5 +2030,768 @@ gs_crop <- function(splat,
     return(pts[keep, , drop = FALSE])
   }
 }
+
+#' Pose-Free 3D Reconstruction from Photos Using Depth Anything 3
+#'
+#' Reconstructs a colored 3D `gaussian_splat` point cloud directly from one or
+#' multiple RGB images without requiring COLMAP or pre-calibrated camera poses.
+#' Uses Depth Anything 3 (`"depth-anything-v3-small"` or `"depth-anything-v3-base"`)
+#' to jointly predict dense depth maps, pixel confidence scores, camera
+#' `intrinsics`, and camera `extrinsics`, then unprojects pixels in C++ into a
+#' unified 3D coordinate frame ready for [gs_viewer()], [gs_measure()], or
+#' [gs_export_ply()].
+#'
+#' @details
+#' Unlike Depth Anything V2 (which outputs relative inverse disparity suited
+#' for 2D visualization), Depth Anything 3 outputs direct depth together with
+#' pixel confidence and calibrated camera poses (`intrinsics`/`extrinsics`),
+#' enabling distortion-free 3D unprojection across multiple views. Use
+#' `"da3-small"` for faster reconstruction or `"da3-base"` for cleaner edges
+#' and smoother 3D geometry.
+#'
+#' @param images An `Image` object, a list of `Image` objects, or a character
+#'   vector of image file paths.
+#' @param model Depth Anything 3 model name or `.onnx` path. Defaults to
+#'   `"depth-anything-v3-small"` (also accepts `"da3"`, `"depth-anything-v3-base"`,
+#'   `"da3-base"`).
+#' @param conf_threshold Minimum per-pixel DA3 confidence required to keep a 3D
+#'   point (default `1.0`; set `0` to keep all pixels).
+#' @param stride Pixel sampling step along X and Y (default `2L`; `1L` keeps every
+#'   pixel for maximum density).
+#' @param max_depth Optional upper depth cutoff; points farther than `max_depth`
+#'   are discarded (default `0`, meaning no upper cutoff).
+#' @param initial_scale Optional initial Gaussian scale passed to [gs_create()].
+#'   Defaults to `NULL` (automatic k-NN scale estimation).
+#' @param initial_opacity Initial Gaussian opacity in `(0, 1)`. Defaults to `0.5`.
+#' @param threads Number of CPU threads (default `0`).
+#' @param engine Execution engine: `"gpu"` (DirectML) or `"cpu"`.
+#' @param device_id GPU device ID (default `-1` for auto).
+#' @param dir Model directory (default [pliman_model_dir()]).
+#' @param verbose Logical. Print progress messages (default `TRUE`).
+#' @return A `gaussian_splat` object with `cameras` (`extrinsics`, `intrinsics`)
+#'   attached.
+#' @export
+#' @examplesIf interactive()
+#'   library(pliman)
+#'   imgs <- list(image_import("view1.jpg"), image_import("view2.jpg"))
+#'   splat <- gs_from_depth(imgs, model = "da3-base")
+#'   gs_viewer(splat)
+gs_from_depth <- function(images,
+                          model = "depth-anything-v3-small",
+                          conf_threshold = 1.0,
+                          stride = 2L,
+                          max_depth = 0.0,
+                          initial_scale = NULL,
+                          initial_opacity = 0.5,
+                          threads = 0,
+                          engine = c("gpu", "cpu"),
+                          device_id = -1,
+                          dir = pliman_model_dir(),
+                          verbose = TRUE) {
+  engine <- match.arg(engine)
+  img_items <- if (is.list(images) && !inherits(images, c("Image", "image"))) {
+    images
+  } else if (is.character(images) && length(images) > 1L) {
+    as.list(images)
+  } else {
+    list(images)
+  }
+  img_mats <- lapply(img_items, function(x) {
+    if (is.character(x) && file.exists(x[1])) {
+      image_data(image_import(x[1]))
+    } else if (inherits(x, c("Image", "image"))) {
+      image_data(x)
+    } else {
+      x
+    }
+  })
+
+  depth_res <- image_depth_dl(
+    img = img_mats,
+    model = model,
+    multiview = TRUE,
+    threads = threads,
+    engine = engine,
+    device_id = device_id,
+    verbose = verbose,
+    plot = FALSE,
+    dir = dir
+  )
+  if (inherits(depth_res, c("Image", "image"))) {
+    depth_res <- list(depth_res)
+  }
+
+  depths <- lapply(depth_res, function(x) attr(x, "depth"))
+  confs <- lapply(depth_res, function(x) attr(x, "confidence"))
+  exts <- lapply(depth_res, function(x) attr(x, "extrinsics"))
+  ints <- lapply(depth_res, function(x) attr(x, "intrinsics"))
+
+  if (any(vapply(exts, is.null, logical(1))) || any(vapply(ints, is.null, logical(1)))) {
+    cli::cli_abort("Model {.val {model}} did not return camera extrinsics/intrinsics (Depth Anything 3 is required).")
+  }
+
+  unproj <- da3_unproject_points_cpp(
+    imgs = img_mats,
+    depths = depths,
+    confs = confs,
+    extrinsics = exts,
+    intrinsics = ints,
+    conf_threshold = as.numeric(conf_threshold),
+    stride = as.integer(stride),
+    max_depth = as.numeric(max_depth)
+  )
+
+  if (nrow(unproj$points) == 0L) {
+    cli::cli_abort("No 3D points survived {.arg conf_threshold} = {conf_threshold}. Try lowering {.arg conf_threshold}.")
+  }
+
+  splat <- gs_create(
+    points = unproj$points,
+    colors = unproj$colors,
+    initial_scale = initial_scale,
+    initial_opacity = initial_opacity
+  )
+
+  cam_names <- if (is.list(images) && !inherits(images, c("Image", "image")) && !is.null(names(images))) {
+    names(images)
+  } else if (is.character(images)) {
+    basename(images)
+  } else {
+    paste0("View_", seq_along(img_mats))
+  }
+
+  cam_objs <- lapply(seq_along(img_mats), function(v) {
+    E <- exts[[v]]
+    K <- ints[[v]]
+    R_mat <- E[1:3, 1:3, drop = FALSE]
+    t_vec <- as.numeric(E[1:3, 4])
+    pos_vec <- as.numeric(-t(R_mat) %*% t_vec)
+    d_m <- dim(img_mats[[v]])
+    list(
+      label = cam_names[v],
+      model = "PINHOLE",
+      position = pos_vec,
+      R = R_mat,
+      t = t_vec,
+      fx = K[1, 1],
+      fy = K[2, 2],
+      cx = K[1, 3],
+      cy = K[2, 3],
+      width = as.integer(d_m[1]),
+      height = as.integer(d_m[2])
+    )
+  })
+  names(cam_objs) <- cam_names
+  splat$cameras <- cam_objs
+  attr(splat, "cameras") <- cam_objs
+  splat$images <- if (is.character(images)) {
+    normalizePath(images, winslash = "/", mustWork = FALSE)
+  } else {
+    stats::setNames(img_items, cam_names)
+  }
+  attr(splat, "images") <- splat$images
+  splat$extrinsics <- exts
+  splat$intrinsics <- ints
+  if (isTRUE(verbose)) {
+    cli::cli_alert_success(
+      "Reconstructed {format(nrow(unproj$points), big.mark = ',')} 3D Gaussians from {length(img_mats)} view(s) via Depth Anything 3."
+    )
+  }
+  splat
+}
+
+#' @rdname gs_from_depth
+#' @export
+gs_from_da3 <- gs_from_depth
+
+#' End-to-End 3D Gaussian Splatting from Video (Depth Anything 3 + 3DGS)
+#'
+#' @description
+#' Reconstructs and optimizes a 3D Gaussian Splatting scene directly from a
+#' video file in a single call, without requiring COLMAP:
+#' 1. Probes video metadata and extracts candidate frames at a configurable
+#'    interval (`every_sec`, `every_n`, or `n_frames`) within `[start_time, end_time]`.
+#' 2. When `smart_select = TRUE`, evaluates frame sharpness via Laplacian variance
+#'    inside each temporal window and automatically selects the crispest frames,
+#'    skipping motion blur.
+#' 3. Runs multi-view Depth Anything 3 reconstruction ([gs_from_depth()]) to
+#'    recover dense 3D points, camera intrinsics, and camera extrinsics.
+#' 4. Optionally removes floating outlier noise ([gs_filter_outliers()]).
+#' 5. Optionally optimizes anisotropic 3D Gaussians ([gs_fit()]) from the
+#'    recovered camera poses and selected keyframes.
+#' 6. Optionally exports a binary `.ply`, saves a `.rds` object, saves a
+#'    standalone HTML viewer, and launches [gs_viewer()].
+#'
+#' @param video Character. Path to the input video file (e.g., `"scene.mp4"`).
+#' @param output_dir Optional character path to save extracted keyframes
+#'   (`output_dir/frames`), `.ply`, `.rds`, and interactive HTML viewer. Defaults to
+#'   `NULL` (extracts keyframes into a temporary folder).
+#' @param every_sec Optional numeric. Sample approximately one frame every
+#'   `every_sec` seconds (mutually exclusive with `every_n`).
+#' @param every_n Optional integer. Sample approximately one frame every
+#'   `every_n` video frames (mutually exclusive with `every_sec`).
+#' @param n_frames Integer. Target number of keyframes to reconstruct when neither
+#'   `every_sec` nor `every_n` is specified. Defaults to `12L`.
+#' @param start_time Numeric. Clip start time in seconds. Defaults to `0`.
+#' @param end_time Optional numeric. Clip end time in seconds (`NULL` = end of
+#'   video).
+#' @param smart_select Logical. If `TRUE` (default), oversamples candidate
+#'   frames and selects the sharpest frame in each temporal bin using Laplacian
+#'   variance to avoid motion-blurred frames.
+#' @param oversample Numeric (> 1). Candidate multiplier used per temporal bin
+#'   when `smart_select = TRUE`. Defaults to `3L`.
+#' @param max_views Numeric/Integer. Safety cap on the maximum number of views
+#'   passed jointly to Depth Anything 3 (whose multi-view attention scales
+#'   quadratically in memory). Defaults to `24L`. Set `Inf` to disable.
+#' @param model Depth Anything 3 model name or `.onnx` path passed to
+#'   [gs_from_depth()]. Defaults to `"depth-anything-v3-small"`.
+#' @param conf_threshold Minimum per-pixel DA3 confidence required to keep a 3D
+#'   point (default `1.0`).
+#' @param stride Pixel sampling step passed to [gs_from_depth()] (default `2L`).
+#' @param max_depth Optional upper depth cutoff passed to [gs_from_depth()]
+#'   (default `0.0`, no cutoff).
+#' @param filter_outliers Logical. If `TRUE` (default), filters floating outlier
+#'   points with [gs_filter_outliers()] (`method = "sor"`, `k = 12`, `std_ratio = 2.0`).
+#' @param fit Logical. If `TRUE` (default), optimizes anisotropic 3D Gaussians
+#'   with [gs_fit()]. Set `FALSE` to return the fast pose-free DA3 point cloud.
+#' @param iterations Integer. Number of 3DGS optimization iterations when
+#'   `fit = TRUE`. Defaults to `3000L`.
+#' @param downsample Numeric. Image downsample factor during [gs_fit()]
+#'   optimization. Defaults to `2L`.
+#' @param sh_degree Integer. Spherical harmonics degree (`0` to `3`) when
+#'   `fit = TRUE`. Defaults to `3L`.
+#' @param save_ply Logical or character path. If `TRUE` (default when
+#'   `output_dir` is provided), exports the 3DGS `.ply` file; if a character
+#'   path is provided, writes directly to that path.
+#' @param save_rds Logical or character path. If `TRUE` (default when
+#'   `output_dir` is provided), saves the `gaussian_splat` object as `.rds`;
+#'   if a character path is provided, writes directly to that path.
+#' @param save_viewer Logical or character path. If `TRUE` (default when
+#'   `output_dir` is provided), writes the standalone HTML viewer file; if a
+#'   character path is provided, writes directly to that path.
+#' @param keep_frames Logical. Keeps the extracted keyframes directory on disk
+#'   even if `output_dir` is `NULL` (default `!is.null(output_dir)`). Note that
+#'   frames are also kept when `viewer = TRUE` or `save_viewer` is active so
+#'   camera frustum thumbnails remain inspectable.
+#' @param viewer Logical. If `TRUE` (default), launches [gs_viewer()] upon
+#'   completion (opening in `"splats"` mode when `fit = TRUE`, or `"points"` when
+#'   `fit = FALSE`).
+#' @param backend Video decoding backend passed to [video_split()]: `"auto"`
+#'   (default), `"native"`, or `"av"`.
+#' @param engine Execution engine for Depth Anything 3: `"gpu"` (default) or
+#'   `"cpu"`.
+#' @param device Execution device for [gs_fit()]: `"auto"` (default), `"cuda"`,
+#'   or `"cpu"`.
+#' @param device_id GPU device ID for ONNX Runtime (default `-1`).
+#' @param threads CPU threads for ONNX Runtime (default `0`).
+#' @param dir Model directory (default [pliman_model_dir()]).
+#' @param as_job Logical. If `TRUE` and running inside RStudio, runs the full
+#'   pipeline in the background via `rstudioapi::jobRunScript()`. Defaults to
+#'   `FALSE`.
+#' @param verbose Logical. Print step-by-step progress messages (default `TRUE`).
+#' @param ... Additional arguments forwarded to [gs_fit()] or [gs_viewer()].
+#'
+#' @return Invisibly returns a `gaussian_splat` object (trained when `fit = TRUE`)
+#'   with `cameras`, `images`, and `video_info` attached (including selected frame
+#'   timestamps, sharpness scores, and saved output file paths).
+#' @seealso [gs_from_depth()], [gs_from_photos()], [gs_fit()], [gs_viewer()],
+#'   [video_split()]
+#' @export
+#' @examplesIf interactive()
+#' library(pliman)
+#'
+#' # Full end-to-end 3D Gaussian Splatting from a video (1 frame every 0.5s)
+#' splat <- gs_from_video(
+#'   video = "my_scene.mp4",
+#'   output_dir = "scene_3dgs",
+#'   every_sec = 0.5,
+#'   iterations = 3000
+#' )
+#'
+#' # Fast preview using 10 crispest keyframes without 3DGS optimization
+#' pts <- gs_from_video("my_scene.mp4", n_frames = 10, fit = FALSE)
+#' gs_viewer(pts)
+gs_from_video <- function(video,
+                          output_dir = NULL,
+                          every_sec = NULL,
+                          every_n = NULL,
+                          n_frames = 12L,
+                          start_time = 0,
+                          end_time = NULL,
+                          smart_select = TRUE,
+                          oversample = 3L,
+                          max_views = 24L,
+                          model = "depth-anything-v3-small",
+                          conf_threshold = 1.0,
+                          stride = 2L,
+                          max_depth = 0.0,
+                          filter_outliers = TRUE,
+                          fit = TRUE,
+                          iterations = 3000L,
+                          downsample = 2L,
+                          sh_degree = 3L,
+                          save_ply = !is.null(output_dir),
+                          save_rds = !is.null(output_dir),
+                          save_viewer = !is.null(output_dir),
+                          keep_frames = !is.null(output_dir),
+                          viewer = TRUE,
+                          backend = c("auto", "native", "av"),
+                          engine = c("gpu", "cpu"),
+                          device = "auto",
+                          device_id = -1,
+                          threads = 0,
+                          dir = pliman_model_dir(),
+                          as_job = FALSE,
+                          verbose = TRUE,
+                          ...) {
+  backend <- match.arg(backend)
+  engine <- match.arg(engine)
+  t_start <- proc.time()
+
+  if (!is.character(video) || length(video) != 1L || !file.exists(video)) {
+    cli::cli_abort("Video file {.path {video}} does not exist.")
+  }
+  video_full <- normalizePath(video, winslash = "/", mustWork = TRUE)
+  stem <- tools::file_path_sans_ext(basename(video_full))
+
+  if (!is.null(every_sec) && !is.null(every_n)) {
+    cli::cli_abort("Please specify either {.arg every_sec} or {.arg every_n}, not both.")
+  }
+  if (!is.null(every_sec) && (!is.numeric(every_sec) || length(every_sec) != 1L || every_sec <= 0)) {
+    cli::cli_abort("{.arg every_sec} must be a positive number.")
+  }
+  if (!is.null(every_n) && (!is.numeric(every_n) || length(every_n) != 1L || every_n < 1)) {
+    cli::cli_abort("{.arg every_n} must be a number >= 1.")
+  }
+  if (!is.numeric(n_frames) || length(n_frames) != 1L || n_frames < 1) {
+    cli::cli_abort("{.arg n_frames} must be an integer >= 1.")
+  }
+  if (!is.numeric(oversample) || length(oversample) != 1L || oversample < 1) {
+    cli::cli_abort("{.arg oversample} must be a number >= 1.")
+  }
+  if (!is.numeric(start_time) || length(start_time) != 1L || start_time < 0) {
+    cli::cli_abort("{.arg start_time} must be a non-negative number.")
+  }
+  if (!is.null(end_time) && (!is.numeric(end_time) || length(end_time) != 1L || end_time <= start_time)) {
+    cli::cli_abort("{.arg end_time} must be greater than {.arg start_time}.")
+  }
+
+  dots <- list(...)
+
+  # ---- Optional RStudio background job ----
+  if (isTRUE(as_job)) {
+    if (requireNamespace("rstudioapi", quietly = TRUE) && rstudioapi::isAvailable() &&
+        rstudioapi::hasFun("jobRunScript")) {
+      job_dir <- file.path(tempdir(), "gs_jobs")
+      dir.create(job_dir, recursive = TRUE, showWarnings = FALSE)
+      stamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
+      args_rds <- file.path(job_dir, paste0("gs_video_args_", stamp, ".rds"))
+      script <- file.path(job_dir, paste0("gs_video_job_", stamp, ".R"))
+      out_rds <- file.path(output_dir %||% getwd(), paste0(stem, "_splat.rds"))
+      job_args <- c(
+        list(
+          video = video_full, output_dir = output_dir, every_sec = every_sec,
+          every_n = every_n, n_frames = n_frames, start_time = start_time,
+          end_time = end_time, smart_select = smart_select, oversample = oversample,
+          max_views = max_views, model = model, conf_threshold = conf_threshold,
+          stride = stride, max_depth = max_depth, filter_outliers = filter_outliers,
+          fit = fit, iterations = iterations, downsample = downsample,
+          sh_degree = sh_degree, save_ply = save_ply, save_rds = save_rds,
+          save_viewer = save_viewer, keep_frames = keep_frames, viewer = viewer,
+          backend = backend, engine = engine, device = device, device_id = device_id,
+          threads = threads, dir = dir, as_job = FALSE, verbose = verbose
+        ),
+        dots
+      )
+      saveRDS(list(args = job_args, wd = getwd(), out = out_rds), args_rds)
+      writeLines(c(
+        "# Auto-generated RStudio background job by pliman::gs_from_video()",
+        "library(pliman)",
+        paste0("job_info <- readRDS(", deparse(args_rds), ")"),
+        "setwd(job_info$wd)",
+        "splat_video <- do.call(pliman::gs_from_video, job_info$args)",
+        "dir.create(dirname(job_info$out), recursive = TRUE, showWarnings = FALSE)",
+        "saveRDS(splat_video, job_info$out)",
+        "cat('\\n[OK] Video 3D Gaussian Splatting finished. Result saved to', job_info$out, '\\n')"
+      ), script)
+      job_id <- rstudioapi::jobRunScript(
+        path = script,
+        name = "Video 3DGS (gs_from_video)",
+        workingDir = getwd(),
+        importEnv = FALSE,
+        exportEnv = "R_GlobalEnv"
+      )
+      cli::cli_alert_success("Video-to-3DGS pipeline dispatched to RStudio's {.strong Jobs} tab.")
+      cli::cli_alert_info("When finished, the result is available as {.code splat_video} and in {.path {out_rds}}.")
+      return(invisible(job_id))
+    }
+    cli::cli_alert_warning("{.arg as_job = TRUE} requires RStudio; running in the current session.")
+  }
+
+  # 1. Probe video metadata
+  is_windows <- tolower(Sys.info()[["sysname"]]) == "windows"
+  can_native <- is_windows && isTRUE(has_native_video_cpp())
+  has_av <- requireNamespace("av", quietly = TRUE)
+
+  vid_w <- NA_integer_
+  vid_h <- NA_integer_
+  vid_fps <- 30.0
+  vid_dur <- NA_real_
+  vid_frames <- NA_integer_
+
+  if (backend != "av" && can_native) {
+    v_native <- tryCatch(get_native_video_info_cpp(video_full), error = function(e) NULL)
+    if (!is.null(v_native)) {
+      vid_w <- as.integer(v_native$width %||% NA_integer_)
+      vid_h <- as.integer(v_native$height %||% NA_integer_)
+      vid_fps <- as.numeric(v_native$fps %||% 30.0)
+      vid_dur <- as.numeric(v_native$duration %||% NA_real_)
+      vid_frames <- as.integer(v_native$estimated_frames %||% NA_integer_)
+    }
+  }
+  if ((is.na(vid_dur) || vid_dur <= 0) && has_av) {
+    v_av <- tryCatch(av::av_video_info(video_full), error = function(e) NULL)
+    if (!is.null(v_av)) {
+      vid_dur <- as.numeric(v_av$duration %||% v_av$video$duration %||% NA_real_)
+      if (!is.null(v_av$video$width) && length(v_av$video$width) > 0) vid_w <- as.integer(v_av$video$width[1])
+      if (!is.null(v_av$video$height) && length(v_av$video$height) > 0) vid_h <- as.integer(v_av$video$height[1])
+      if (!is.null(v_av$video$framerate) && length(v_av$video$framerate) > 0 && v_av$video$framerate[1] > 0) {
+        vid_fps <- as.numeric(v_av$video$framerate[1])
+      }
+      if (!is.null(v_av$video$frames) && length(v_av$video$frames) > 0) {
+        vid_frames <- as.integer(v_av$video$frames[1])
+      }
+    }
+  }
+  if (!is.finite(vid_fps) || vid_fps <= 0) vid_fps <- 30.0
+
+  if (is.finite(vid_dur) && vid_dur > 0) {
+    end_eff <- if (is.null(end_time)) vid_dur else min(as.numeric(end_time), vid_dur)
+    if (start_time >= end_eff) {
+      cli::cli_abort("{.arg start_time} ({start_time}s) must be less than effective video duration ({round(end_eff, 2)}s).")
+    }
+    clip_dur <- end_eff - start_time
+  } else {
+    end_eff <- if (is.null(end_time)) NULL else as.numeric(end_time)
+    clip_dur <- if (!is.null(end_eff)) end_eff - start_time else NA_real_
+  }
+
+  if (isTRUE(verbose)) {
+    cli::cli_rule("Video-to-3D Gaussian Splatting Pipeline (pliman)")
+    meta_parts <- character(0)
+    if (is.finite(vid_w) && is.finite(vid_h) && vid_w > 0 && vid_h > 0) {
+      meta_parts <- c(meta_parts, paste0(vid_w, "x", vid_h))
+    }
+    if (is.finite(vid_fps) && vid_fps > 0) {
+      meta_parts <- c(meta_parts, paste0(round(vid_fps, 2), " fps"))
+    }
+    if (is.finite(vid_dur) && vid_dur > 0) {
+      meta_parts <- c(meta_parts, paste0(round(vid_dur, 2), "s"))
+    }
+    meta_str <- if (length(meta_parts) > 0) paste0(" [", paste(meta_parts, collapse = ", "), "]") else ""
+    cli::cli_alert_info("Input video: {.path {basename(video_full)}}{meta_str}")
+  }
+
+  # 2. Resolve target view count & VRAM safety limit
+  if (!is.null(every_sec)) {
+    n_target <- if (is.finite(clip_dur)) max(2L, as.integer(floor(clip_dur / every_sec)) + 1L) else as.integer(round(n_frames))
+    sampling_desc <- paste0("every ", every_sec, "s")
+  } else if (!is.null(every_n)) {
+    n_target <- if (is.finite(clip_dur)) max(2L, as.integer(floor((clip_dur * vid_fps) / every_n)) + 1L) else as.integer(round(n_frames))
+    sampling_desc <- paste0("every ", as.integer(every_n), " frame(s)")
+  } else {
+    n_target <- as.integer(round(n_frames))
+    sampling_desc <- paste0(n_target, " keyframe(s)")
+  }
+
+  if (!is.null(max_views) && is.finite(max_views) && n_target > as.integer(max_views)) {
+    cli::cli_alert_warning(
+      "Requested {n_target} views ({sampling_desc}) exceeds {.arg max_views} = {as.integer(max_views)}; capping to {as.integer(max_views)} to keep Depth Anything 3 VRAM usage safe. Set {.arg max_views = Inf} to override."
+    )
+    n_target <- as.integer(max_views)
+  }
+
+  # 3. Candidate extraction & smart blur-aware keyframe selection
+  cand_dir <- tempfile("gs_video_cand_")
+  dir.create(cand_dir, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(cand_dir, recursive = TRUE, force = TRUE), add = TRUE)
+
+  frac_clip <- if (is.finite(clip_dur) && is.finite(vid_dur) && vid_dur > 0) {
+    max(0.05, min(1.0, clip_dur / vid_dur))
+  } else {
+    1.0
+  }
+  use_smart <- isTRUE(smart_select) && n_target >= 2L && oversample > 1
+  n_in_clip_cand <- if (use_smart) as.integer(ceiling(n_target * oversample)) else n_target
+  if (is.finite(vid_frames) && vid_frames > 0) {
+    n_in_clip_cand <- min(n_in_clip_cand, max(1L, as.integer(ceiling(vid_frames * frac_clip))))
+  }
+  n_extract_total <- max(n_in_clip_cand, as.integer(ceiling(n_in_clip_cand / frac_clip)))
+  if (is.finite(vid_frames) && vid_frames > 0) {
+    n_extract_total <- min(n_extract_total, as.integer(vid_frames))
+  }
+
+  if (isTRUE(verbose)) {
+    cli::cli_alert_info(
+      "Extracting {n_extract_total} candidate frame(s) ({sampling_desc}{if (use_smart) paste0(', smart blur filter ', oversample, 'x') else ''})..."
+    )
+  }
+
+  frames_df <- video_split(
+    video = video_full,
+    dir = cand_dir,
+    n = n_extract_total,
+    format = "jpg",
+    quality = 95,
+    prefix = "cand_",
+    digits = 6,
+    backend = backend,
+    verbose = FALSE
+  )
+
+  if (!is.data.frame(frames_df) || nrow(frames_df) == 0L) {
+    cli::cli_abort("No frames could be extracted from {.path {video}}.")
+  }
+
+  if (start_time > 0 || !is.null(end_time)) {
+    t_vals <- frames_df$time
+    if (all(is.na(t_vals)) && is.finite(vid_dur) && vid_dur > 0) {
+      t_vals <- if (nrow(frames_df) == 1L) 0 else seq(0, vid_dur, length.out = nrow(frames_df))
+      frames_df$time <- round(t_vals, 3)
+    }
+    if (!all(is.na(t_vals))) {
+      keep_t <- t_vals >= (start_time - 1e-6)
+      if (!is.null(end_eff)) {
+        keep_t <- keep_t & (t_vals <= (end_eff + 1e-6))
+      }
+      if (any(keep_t)) {
+        frames_df <- frames_df[keep_t, , drop = FALSE]
+      } else {
+        cli::cli_alert_warning("No extracted frames fell inside [{start_time}s, {end_eff}s]; using all {nrow(frames_df)} extracted frame(s).")
+      }
+    }
+  }
+
+  n_cand <- nrow(frames_df)
+  n_pick <- min(n_target, n_cand)
+  sharpness_scores <- rep(NA_real_, n_cand)
+
+  if (use_smart && n_cand > n_pick) {
+    sharpness_scores <- vapply(frames_df$file, function(f) {
+      as.numeric(image_blur_cpp(image_import(f), max_size = 512L))
+    }, numeric(1))
+    bins <- as.integer(cut(seq_len(n_cand), breaks = n_pick, labels = FALSE))
+    sel_idx <- vapply(seq_len(n_pick), function(b) {
+      idx_b <- which(bins == b)
+      idx_b[which.max(sharpness_scores[idx_b])]
+    }, integer(1))
+    unif_idx <- unique(as.integer(round(seq(1, n_cand, length.out = n_pick))))
+    gain_pct <- if (mean(sharpness_scores[unif_idx], na.rm = TRUE) > 0) {
+      round(100 * (mean(sharpness_scores[sel_idx], na.rm = TRUE) /
+                     mean(sharpness_scores[unif_idx], na.rm = TRUE) - 1), 1)
+    } else {
+      0
+    }
+    if (isTRUE(verbose)) {
+      gain_txt <- if (is.finite(gain_pct) && gain_pct > 0) paste0(" (+", gain_pct, "% sharper vs uniform)") else ""
+      cli::cli_alert_success(
+        "Selected {length(sel_idx)} sharpest keyframe(s) from {n_cand} candidates{gain_txt}."
+      )
+    }
+  } else {
+    sel_idx <- unique(as.integer(round(seq(1, n_cand, length.out = n_pick))))
+    if (isTRUE(verbose)) {
+      cli::cli_alert_success("Selected {length(sel_idx)} keyframe(s) evenly across the video clip.")
+    }
+  }
+
+  selected_frames <- frames_df[sel_idx, , drop = FALSE]
+  selected_frames$sharpness <- sharpness_scores[sel_idx]
+  rownames(selected_frames) <- NULL
+
+  # Persist selected frames into output_dir/frames or a dedicated temp folder
+  out_dir_norm <- NULL
+  if (!is.null(output_dir)) {
+    dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+    out_dir_norm <- normalizePath(output_dir, winslash = "/", mustWork = FALSE)
+    frames_dir <- file.path(out_dir_norm, "frames")
+  } else {
+    frames_dir <- tempfile("gs_video_frames_")
+    keep_needed <- isTRUE(keep_frames) || isTRUE(viewer) || isTRUE(save_viewer) || is.character(save_viewer)
+    if (!keep_needed) {
+      on.exit(unlink(frames_dir, recursive = TRUE, force = TRUE), add = TRUE)
+    }
+  }
+  dir.create(frames_dir, recursive = TRUE, showWarnings = FALSE)
+  frames_dir <- normalizePath(frames_dir, winslash = "/", mustWork = FALSE)
+
+  dest_files <- file.path(frames_dir, sprintf("frame_%04d.jpg", seq_len(nrow(selected_frames))))
+  ok_cp <- file.copy(selected_frames$file, dest_files, overwrite = TRUE)
+  if (!all(ok_cp)) {
+    cli::cli_abort("Failed to stage extracted keyframes in {.path {frames_dir}}.")
+  }
+  selected_frames$file <- normalizePath(dest_files, winslash = "/", mustWork = TRUE)
+
+  # 4. Pose-free 3D reconstruction with Depth Anything 3
+  splat <- gs_from_depth(
+    images = selected_frames$file,
+    model = model,
+    conf_threshold = conf_threshold,
+    stride = stride,
+    max_depth = max_depth,
+    threads = threads,
+    engine = engine,
+    device_id = device_id,
+    dir = dir,
+    verbose = verbose
+  )
+
+  cams_saved <- splat$cameras %||% attr(splat, "cameras")
+  imgs_saved <- splat$images %||% attr(splat, "images")
+  exts_saved <- splat$extrinsics
+  ints_saved <- splat$intrinsics
+
+  # 5. Optional floating-point outlier filtering
+  if (isTRUE(filter_outliers) && splat$num_gaussians > 50L) {
+    splat <- gs_filter_outliers(splat, k = 12L, std_ratio = 2.0, method = "sor", verbose = verbose)
+    splat$cameras <- splat$cameras %||% cams_saved
+    attr(splat, "cameras") <- splat$cameras
+    splat$images <- splat$images %||% imgs_saved
+    attr(splat, "images") <- splat$images
+    splat$extrinsics <- exts_saved
+    splat$intrinsics <- ints_saved
+  }
+
+  # 6. Optional 3D Gaussian Splatting optimization
+  if (isTRUE(fit)) {
+    fit_formal_names <- names(formals(gs_fit))
+    fit_extra <- dots[names(dots) %in% fit_formal_names]
+    fit_extra <- fit_extra[setdiff(names(fit_extra), c("images", "cameras", "splat", "as_job"))]
+
+    fit_args <- c(
+      list(
+        images = splat,
+        iterations = as.integer(iterations),
+        downsample = downsample,
+        sh_degree = as.integer(sh_degree),
+        device = device,
+        verbose = verbose,
+        as_job = FALSE
+      ),
+      fit_extra
+    )
+    splat <- do.call(gs_fit, fit_args)
+    splat$cameras <- splat$cameras %||% cams_saved
+    attr(splat, "cameras") <- splat$cameras
+    splat$images <- selected_frames$file
+    attr(splat, "images") <- frames_dir
+    splat$extrinsics <- exts_saved
+    splat$intrinsics <- ints_saved
+  }
+
+  # 7. Resolve persistence paths and export
+  resolve_out <- function(opt, default_suffix) {
+    if (is.character(opt) && length(opt) == 1L && nzchar(opt)) {
+      return(opt)
+    }
+    if (isTRUE(opt)) {
+      base_d <- out_dir_norm %||% getwd()
+      return(file.path(base_d, paste0(stem, default_suffix)))
+    }
+    NULL
+  }
+
+  ply_path <- resolve_out(save_ply, ".ply")
+  rds_path <- resolve_out(save_rds, "_splat.rds")
+  viewer_path <- resolve_out(save_viewer, "_viewer.html")
+
+  if (!is.null(ply_path)) {
+    dir.create(dirname(ply_path), recursive = TRUE, showWarnings = FALSE)
+    gs_export_ply(splat, ply_path)
+    ply_path <- normalizePath(ply_path, winslash = "/", mustWork = FALSE)
+    if (isTRUE(verbose)) {
+      cli::cli_alert_success("Exported 3DGS PLY to {.path {ply_path}}.")
+    }
+  }
+
+  elapsed_sec <- round(as.numeric((proc.time() - t_start)[3]), 2)
+  v_info_out <- list(
+    video = video_full,
+    width = vid_w,
+    height = vid_h,
+    fps = vid_fps,
+    duration = vid_dur,
+    start_time = start_time,
+    end_time = end_eff,
+    frames = selected_frames,
+    frames_dir = frames_dir,
+    output_dir = out_dir_norm,
+    files = list(ply = ply_path, rds = rds_path, viewer = viewer_path),
+    elapsed_sec = elapsed_sec
+  )
+  splat$video_info <- v_info_out
+  attr(splat, "video_info") <- v_info_out
+
+  if (isTRUE(viewer) || !is.null(viewer_path)) {
+    viewer_formal_names <- names(formals(gs_viewer))
+    viewer_extra <- dots[names(dots) %in% viewer_formal_names]
+    viewer_extra <- viewer_extra[setdiff(names(viewer_extra), c("splat", "images", "file", "browser"))]
+    if (!("mode" %in% names(viewer_extra))) {
+      viewer_extra$mode <- if (isTRUE(fit)) "splats" else "points"
+    }
+    if (!("title" %in% names(viewer_extra))) {
+      viewer_extra$title <- paste0("pliman 3DGS - ", basename(video_full))
+    }
+
+    v_file <- viewer_path %||% tempfile("gs_viewer_", fileext = ".html")
+    dir.create(dirname(v_file), recursive = TRUE, showWarnings = FALSE)
+    v_res <- do.call(
+      gs_viewer,
+      c(
+        list(
+          splat = splat,
+          images = frames_dir,
+          file = v_file,
+          browser = isTRUE(viewer)
+        ),
+        viewer_extra
+      )
+    )
+    v_file_norm <- normalizePath(v_res, winslash = "/", mustWork = FALSE)
+    splat$video_info$files$viewer <- v_file_norm
+    attr(splat, "video_info") <- splat$video_info
+    if (!is.null(viewer_path) && isTRUE(verbose)) {
+      cli::cli_alert_success("Saved interactive HTML viewer to {.path {v_file_norm}}.")
+    }
+  }
+
+  if (!is.null(rds_path)) {
+    dir.create(dirname(rds_path), recursive = TRUE, showWarnings = FALSE)
+    saveRDS(splat, rds_path)
+    rds_path <- normalizePath(rds_path, winslash = "/", mustWork = FALSE)
+    splat$video_info$files$rds <- rds_path
+    attr(splat, "video_info") <- splat$video_info
+    if (isTRUE(verbose)) {
+      cli::cli_alert_success("Saved R splat object to {.path {rds_path}}.")
+    }
+  }
+
+  if (isTRUE(verbose)) {
+    cli::cli_rule("Video-to-3DGS Complete")
+    summary_items <- c(
+      "*" = "Gaussians: {format(splat$num_gaussians, big.mark = ',')} ({if (isTRUE(splat$trained)) 'trained 3DGS' else 'initial DA3 cloud'})",
+      "*" = "Keyframes: {nrow(selected_frames)} view(s) in {.path {frames_dir}}",
+      "*" = "Elapsed: {elapsed_sec}s"
+    )
+    if (!is.null(ply_path)) summary_items <- c(summary_items, "v" = "PLY: {.path {ply_path}}")
+    if (!is.null(rds_path)) summary_items <- c(summary_items, "v" = "RDS: {.path {rds_path}}")
+    if (!is.null(viewer_path)) summary_items <- c(summary_items, "v" = "Viewer: {.path {splat$video_info$files$viewer}}")
+    cli::cli_bullets(summary_items)
+  }
+
+  invisible(splat)
+}
+
+
 
 

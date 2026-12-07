@@ -1033,6 +1033,14 @@ run_depth_anything_cpp <- function(tensor_vec, in_w, in_h, orig_w, orig_h, model
     .Call(`_pliman_run_depth_anything_cpp`, tensor_vec, in_w, in_h, orig_w, orig_h, model_path, lib_path, num_threads, use_gpu, device_id)
 }
 
+run_depth_anything_v3_cpp <- function(tensor_vec, n_views, in_w, in_h, orig_w, orig_h, model_path, lib_path, num_threads = 0L, use_gpu = FALSE, device_id = -1L) {
+    .Call(`_pliman_run_depth_anything_v3_cpp`, tensor_vec, n_views, in_w, in_h, orig_w, orig_h, model_path, lib_path, num_threads, use_gpu, device_id)
+}
+
+da3_unproject_points_cpp <- function(imgs, depths, confs, extrinsics, intrinsics, conf_threshold = 0.0, stride = 2L, max_depth = 0.0) {
+    .Call(`_pliman_da3_unproject_points_cpp`, imgs, depths, confs, extrinsics, intrinsics, conf_threshold, stride, max_depth)
+}
+
 run_yolo_sem_cpp <- function(tensor_vec, in_w, in_h, orig_w, orig_h, model_path, lib_path, num_threads = 0L, use_gpu = FALSE, device_id = -1L) {
     .Call(`_pliman_run_yolo_sem_cpp`, tensor_vec, in_w, in_h, orig_w, orig_h, model_path, lib_path, num_threads, use_gpu, device_id)
 }

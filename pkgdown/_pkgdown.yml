@@ -434,6 +434,8 @@ reference:
       - print.colmap_sfm
       - print.colmap_mesh
       - gs_from_photos
+      - gs_from_depth
+      - gs_from_video
       - gs_create
       - gs_fit
       - gs_densify
