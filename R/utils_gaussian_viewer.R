@@ -75,6 +75,11 @@
 #' @param focus_subject Logical. If `TRUE` (default), the viewer opens with the
 #'   *Focus on Subject* bounding region (35%), hiding distant background splats;
 #'   use *Full Scene* in the viewer (or `FALSE`) to show everything.
+#' @param max_points Maximum number of points or Gaussians embedded in the viewer
+#'   (default `2e6`). Larger clouds (e.g. the dense clouds of [gs_from_depth()] and
+#'   [gs_from_video()], with about one point per pixel and view) are randomly
+#'   subsampled for display only, because an HTML file above about 1 GB cannot be
+#'   opened by browsers. Use `Inf` to embed every point. Ignored for meshes.
 #' @param min_opacity Numeric between 0 and 1. Initial minimum opacity of the
 #'   GS Studio floater filter (default `0.2`): more translucent splats are hidden
 #'   (non-destructively). It is ignored, with a message in the viewer, when it
@@ -113,7 +118,8 @@ gs_viewer <- function(splat = NULL,
                       unit_scale = NULL,
                       tools = TRUE,
                       focus_subject = TRUE,
-                      min_opacity = 0.2) {
+                      min_opacity = 0.2,
+                      max_points = 2e6) {
   mode_user_specified <- !missing(mode)
   # COLMAP reconstructions have an arbitrary scale: lengths are shown in model
   # units until the user calibrates them (GS Studio > Measure > Scale).
@@ -160,6 +166,25 @@ gs_viewer <- function(splat = NULL,
 
     if (!inherits(splat, "gaussian_splat")) {
       stop("'splat' must be an object of class 'gaussian_splat', 'colmap_sfm', 'colmap_dense', 'colmap_mesh', or a path to a valid PLY/TXT point cloud file.")
+    }
+
+    # The whole cloud is embedded in the HTML file: beyond a few million points the
+    # file passes 1 GB and browsers cannot load it (blank page), so show a random subset.
+    has_mesh_faces <- !is.null(splat$faces) && length(splat$faces) > 0
+    if (!has_mesh_faces && !is.null(max_points) && is.finite(max_points) &&
+        splat$num_gaussians > max_points) {
+      n_all <- splat$num_gaussians
+      keep_idx <- sort(sample.int(n_all, as.integer(max_points)))
+      cams_keep <- splat$cameras %||% attr(splat, "cameras")
+      imgs_keep <- splat$images %||% attr(splat, "images")
+      trained_keep <- splat$trained
+      splat <- .gs_subset(splat, keep_idx)
+      splat$cameras <- cams_keep
+      attr(splat, "cameras") <- cams_keep
+      splat$images <- imgs_keep
+      attr(splat, "images") <- imgs_keep
+      splat$trained <- trained_keep
+      cli::cli_alert_info("Showing a random subset of {format(splat$num_gaussians, big.mark = ',')} of {format(n_all, big.mark = ',')} points ({.arg max_points}); the object itself is not changed.")
     }
 
     n <- splat$num_gaussians

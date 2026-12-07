@@ -1144,6 +1144,35 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// frame_nchw_cpp
+Rcpp::NumericVector frame_nchw_cpp(Rcpp::RawVector bm, int out_w, int out_h, Rcpp::NumericVector mean, Rcpp::NumericVector sd);
+RcppExport SEXP _pliman_frame_nchw_cpp(SEXP bmSEXP, SEXP out_wSEXP, SEXP out_hSEXP, SEXP meanSEXP, SEXP sdSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type bm(bmSEXP);
+    Rcpp::traits::input_parameter< int >::type out_w(out_wSEXP);
+    Rcpp::traits::input_parameter< int >::type out_h(out_hSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type mean(meanSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type sd(sdSEXP);
+    rcpp_result_gen = Rcpp::wrap(frame_nchw_cpp(bm, out_w, out_h, mean, sd));
+    return rcpp_result_gen;
+END_RCPP
+}
+// box_center_median_cpp
+Rcpp::NumericVector box_center_median_cpp(Rcpp::NumericMatrix depth, Rcpp::NumericMatrix boxes, double scale, double frac);
+RcppExport SEXP _pliman_box_center_median_cpp(SEXP depthSEXP, SEXP boxesSEXP, SEXP scaleSEXP, SEXP fracSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type depth(depthSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type boxes(boxesSEXP);
+    Rcpp::traits::input_parameter< double >::type scale(scaleSEXP);
+    Rcpp::traits::input_parameter< double >::type frac(fracSEXP);
+    rcpp_result_gen = Rcpp::wrap(box_center_median_cpp(depth, boxes, scale, frac));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gaussian_blur_cpp
 SEXP gaussian_blur_cpp(SEXP img_sexp, double sigma);
 RcppExport SEXP _pliman_gaussian_blur_cpp(SEXP img_sexpSEXP, SEXP sigmaSEXP) {
@@ -3467,6 +3496,101 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// has_fftw_mosaic_cpp
+bool has_fftw_mosaic_cpp();
+RcppExport SEXP _pliman_has_fftw_mosaic_cpp() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(has_fftw_mosaic_cpp());
+    return rcpp_result_gen;
+END_RCPP
+}
+// mosaic_tracker_create_cpp
+SEXP mosaic_tracker_create_cpp(int w, int h, int scale, bool vertical, int n_bands, double band_min, double band_max, double lp_frac);
+RcppExport SEXP _pliman_mosaic_tracker_create_cpp(SEXP wSEXP, SEXP hSEXP, SEXP scaleSEXP, SEXP verticalSEXP, SEXP n_bandsSEXP, SEXP band_minSEXP, SEXP band_maxSEXP, SEXP lp_fracSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type w(wSEXP);
+    Rcpp::traits::input_parameter< int >::type h(hSEXP);
+    Rcpp::traits::input_parameter< int >::type scale(scaleSEXP);
+    Rcpp::traits::input_parameter< bool >::type vertical(verticalSEXP);
+    Rcpp::traits::input_parameter< int >::type n_bands(n_bandsSEXP);
+    Rcpp::traits::input_parameter< double >::type band_min(band_minSEXP);
+    Rcpp::traits::input_parameter< double >::type band_max(band_maxSEXP);
+    Rcpp::traits::input_parameter< double >::type lp_frac(lp_fracSEXP);
+    rcpp_result_gen = Rcpp::wrap(mosaic_tracker_create_cpp(w, h, scale, vertical, n_bands, band_min, band_max, lp_frac));
+    return rcpp_result_gen;
+END_RCPP
+}
+// mosaic_tracker_step_cpp
+Rcpp::List mosaic_tracker_step_cpp(SEXP tracker_ptr, Rcpp::RawVector bm);
+RcppExport SEXP _pliman_mosaic_tracker_step_cpp(SEXP tracker_ptrSEXP, SEXP bmSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type tracker_ptr(tracker_ptrSEXP);
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type bm(bmSEXP);
+    rcpp_result_gen = Rcpp::wrap(mosaic_tracker_step_cpp(tracker_ptr, bm));
+    return rcpp_result_gen;
+END_RCPP
+}
+// mosaic_composite_cpp
+Rcpp::RawVector mosaic_composite_cpp(Rcpp::List pieces, int L, int C, int al_min, int ac_min, int n_across, bool vertical, int blend, bool parallax);
+RcppExport SEXP _pliman_mosaic_composite_cpp(SEXP piecesSEXP, SEXP LSEXP, SEXP CSEXP, SEXP al_minSEXP, SEXP ac_minSEXP, SEXP n_acrossSEXP, SEXP verticalSEXP, SEXP blendSEXP, SEXP parallaxSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::List >::type pieces(piecesSEXP);
+    Rcpp::traits::input_parameter< int >::type L(LSEXP);
+    Rcpp::traits::input_parameter< int >::type C(CSEXP);
+    Rcpp::traits::input_parameter< int >::type al_min(al_minSEXP);
+    Rcpp::traits::input_parameter< int >::type ac_min(ac_minSEXP);
+    Rcpp::traits::input_parameter< int >::type n_across(n_acrossSEXP);
+    Rcpp::traits::input_parameter< bool >::type vertical(verticalSEXP);
+    Rcpp::traits::input_parameter< int >::type blend(blendSEXP);
+    Rcpp::traits::input_parameter< bool >::type parallax(parallaxSEXP);
+    rcpp_result_gen = Rcpp::wrap(mosaic_composite_cpp(pieces, L, C, al_min, ac_min, n_across, vertical, blend, parallax));
+    return rcpp_result_gen;
+END_RCPP
+}
+// mosaic_strip_parallax_score_cpp
+Rcpp::RawVector mosaic_strip_parallax_score_cpp(Rcpp::RawVector cur_bm, Rcpp::RawVector nxt_bm, int from_al, int to_al, double d_fg, double d_ac, bool vertical);
+RcppExport SEXP _pliman_mosaic_strip_parallax_score_cpp(SEXP cur_bmSEXP, SEXP nxt_bmSEXP, SEXP from_alSEXP, SEXP to_alSEXP, SEXP d_fgSEXP, SEXP d_acSEXP, SEXP verticalSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type cur_bm(cur_bmSEXP);
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type nxt_bm(nxt_bmSEXP);
+    Rcpp::traits::input_parameter< int >::type from_al(from_alSEXP);
+    Rcpp::traits::input_parameter< int >::type to_al(to_alSEXP);
+    Rcpp::traits::input_parameter< double >::type d_fg(d_fgSEXP);
+    Rcpp::traits::input_parameter< double >::type d_ac(d_acSEXP);
+    Rcpp::traits::input_parameter< bool >::type vertical(verticalSEXP);
+    rcpp_result_gen = Rcpp::wrap(mosaic_strip_parallax_score_cpp(cur_bm, nxt_bm, from_al, to_al, d_fg, d_ac, vertical));
+    return rcpp_result_gen;
+END_RCPP
+}
+// mosaic_composite_sharp_bg_cpp
+Rcpp::RawVector mosaic_composite_sharp_bg_cpp(Rcpp::List pieces, Rcpp::List keyframes, int L, int C, int al_min, int ac_min, int n_across, bool vertical, int blend);
+RcppExport SEXP _pliman_mosaic_composite_sharp_bg_cpp(SEXP piecesSEXP, SEXP keyframesSEXP, SEXP LSEXP, SEXP CSEXP, SEXP al_minSEXP, SEXP ac_minSEXP, SEXP n_acrossSEXP, SEXP verticalSEXP, SEXP blendSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::List >::type pieces(piecesSEXP);
+    Rcpp::traits::input_parameter< Rcpp::List >::type keyframes(keyframesSEXP);
+    Rcpp::traits::input_parameter< int >::type L(LSEXP);
+    Rcpp::traits::input_parameter< int >::type C(CSEXP);
+    Rcpp::traits::input_parameter< int >::type al_min(al_minSEXP);
+    Rcpp::traits::input_parameter< int >::type ac_min(ac_minSEXP);
+    Rcpp::traits::input_parameter< int >::type n_across(n_acrossSEXP);
+    Rcpp::traits::input_parameter< bool >::type vertical(verticalSEXP);
+    Rcpp::traits::input_parameter< int >::type blend(blendSEXP);
+    rcpp_result_gen = Rcpp::wrap(mosaic_composite_sharp_bg_cpp(pieces, keyframes, L, C, al_min, ac_min, n_across, vertical, blend));
+    return rcpp_result_gen;
+END_RCPP
+}
 // watershed_cpp
 IntegerMatrix watershed_cpp(SEXP img_r, double tolerance, int ext);
 RcppExport SEXP _pliman_watershed_cpp(SEXP img_rSEXP, SEXP toleranceSEXP, SEXP extSEXP) {
@@ -4060,6 +4184,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_ffmpeg_camera_close_cpp", (DL_FUNC) &_pliman_ffmpeg_camera_close_cpp, 1},
     {"_pliman_ffmpeg_camera_frames_read_cpp", (DL_FUNC) &_pliman_ffmpeg_camera_frames_read_cpp, 1},
     {"_pliman_rgb_buffer_to_native_raster_cpp", (DL_FUNC) &_pliman_rgb_buffer_to_native_raster_cpp, 3},
+    {"_pliman_frame_nchw_cpp", (DL_FUNC) &_pliman_frame_nchw_cpp, 5},
+    {"_pliman_box_center_median_cpp", (DL_FUNC) &_pliman_box_center_median_cpp, 4},
     {"_pliman_gaussian_blur_cpp", (DL_FUNC) &_pliman_gaussian_blur_cpp, 2},
     {"_pliman_image_brightness_cpp", (DL_FUNC) &_pliman_image_brightness_cpp, 3},
     {"_pliman_image_noise_cpp", (DL_FUNC) &_pliman_image_noise_cpp, 6},
@@ -4216,6 +4342,12 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_tracker_reset_cpp", (DL_FUNC) &_pliman_tracker_reset_cpp, 1},
     {"_pliman_filter_nested_boxes_cpp", (DL_FUNC) &_pliman_filter_nested_boxes_cpp, 7},
     {"_pliman_frame_gray_downscale_cpp", (DL_FUNC) &_pliman_frame_gray_downscale_cpp, 3},
+    {"_pliman_has_fftw_mosaic_cpp", (DL_FUNC) &_pliman_has_fftw_mosaic_cpp, 0},
+    {"_pliman_mosaic_tracker_create_cpp", (DL_FUNC) &_pliman_mosaic_tracker_create_cpp, 8},
+    {"_pliman_mosaic_tracker_step_cpp", (DL_FUNC) &_pliman_mosaic_tracker_step_cpp, 2},
+    {"_pliman_mosaic_composite_cpp", (DL_FUNC) &_pliman_mosaic_composite_cpp, 9},
+    {"_pliman_mosaic_strip_parallax_score_cpp", (DL_FUNC) &_pliman_mosaic_strip_parallax_score_cpp, 7},
+    {"_pliman_mosaic_composite_sharp_bg_cpp", (DL_FUNC) &_pliman_mosaic_composite_sharp_bg_cpp, 9},
     {"_pliman_watershed_cpp", (DL_FUNC) &_pliman_watershed_cpp, 3},
     {"_pliman_help_dist_transform", (DL_FUNC) &_pliman_help_dist_transform, 1},
     {"_pliman_bgr_swap_cpp", (DL_FUNC) &_pliman_bgr_swap_cpp, 1},

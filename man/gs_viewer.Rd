@@ -27,7 +27,8 @@ gs_viewer(
   unit_scale = NULL,
   tools = TRUE,
   focus_subject = TRUE,
-  min_opacity = 0.2
+  min_opacity = 0.2,
+  max_points = 2e+06
 )
 }
 \arguments{
@@ -99,6 +100,12 @@ GS Studio floater filter (default \code{0.2}): more translucent splats are hidde
 (non-destructively). It is ignored, with a message in the viewer, when it
 would hide more than 90\% of the splats (e.g. clouds that were not optimized).
 Use \code{0} to disable.}
+
+\item{max_points}{Maximum number of points or Gaussians embedded in the viewer
+(default \code{2e6}). Larger clouds (e.g. the dense clouds of \code{\link[=gs_from_depth]{gs_from_depth()}} and
+\code{\link[=gs_from_video]{gs_from_video()}}, with about one point per pixel and view) are randomly
+subsampled for display only, because an HTML file above about 1 GB cannot be
+opened by browsers. Use \code{Inf} to embed every point. Ignored for meshes.}
 }
 \value{
 Invisible character string containing the path to the generated HTML file.

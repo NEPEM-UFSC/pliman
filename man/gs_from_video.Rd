@@ -37,6 +37,7 @@ gs_from_video(
   dir = pliman_model_dir(),
   as_job = FALSE,
   verbose = TRUE,
+  views_per_pass = NULL,
   ...
 )
 }
@@ -68,9 +69,10 @@ variance to avoid motion-blurred frames.}
 \item{oversample}{Numeric (> 1). Candidate multiplier used per temporal bin
 when \code{smart_select = TRUE}. Defaults to \code{3L}.}
 
-\item{max_views}{Numeric/Integer. Safety cap on the maximum number of views
-passed jointly to Depth Anything 3 (whose multi-view attention scales
-quadratically in memory). Defaults to \code{24L}. Set \code{Inf} to disable.}
+\item{max_views}{Numeric/Integer. Cap on the number of keyframes reconstructed.
+Defaults to \code{24L}. Set \code{Inf} to disable. The views are inferred by Depth Anything
+3 in passes of \code{views_per_pass} views, so this cap no longer bounds the memory of
+a single pass.}
 
 \item{model}{Depth Anything 3 model name or \code{.onnx} path passed to
 \code{\link[=gs_from_depth]{gs_from_depth()}}. Defaults to \code{"depth-anything-v3-small"}.}
@@ -96,7 +98,9 @@ with \code{\link[=gs_fit]{gs_fit()}}. Set \code{FALSE} to return the fast pose-f
 optimization. Defaults to \code{2L}.}
 
 \item{sh_degree}{Integer. Spherical harmonics degree (\code{0} to \code{3}) when
-\code{fit = TRUE}. Defaults to \code{3L}.}
+\code{fit = TRUE}. Defaults to \code{3L}; when it is not given and fewer than 12 views are
+used, \code{1L} is used instead, because with few views the higher degrees produce
+false colours in views far from the recorded ones.}
 
 \item{save_ply}{Logical or character path. If \code{TRUE} (default when
 \code{output_dir} is provided), exports the 3DGS \code{.ply} file; if a character
@@ -139,6 +143,10 @@ pipeline in the background via \code{rstudioapi::jobRunScript()}. Defaults to
 \code{FALSE}.}
 
 \item{verbose}{Logical. Print step-by-step progress messages (default \code{TRUE}).}
+
+\item{views_per_pass}{Integer. Maximum number of views inferred jointly by Depth
+Anything 3 (passed to \code{\link[=gs_from_depth]{gs_from_depth()}}); \code{NULL} (default) chooses it from the
+model and the engine. Lower it if Depth Anything 3 runs out of GPU memory.}
 
 \item{...}{Additional arguments forwarded to \code{\link[=gs_fit]{gs_fit()}} or \code{\link[=gs_viewer]{gs_viewer()}}.}
 }

@@ -407,6 +407,33 @@ def quat_to_rotmat(q):
 # -----------------------------------------------------------------------------
 # Full differentiable render
 # -----------------------------------------------------------------------------
+def so3_exp(w):
+    """Rotation matrix of an axis-angle vector (Rodrigues), differentiable at 0."""
+    theta2 = (w * w).sum()
+    theta = torch.sqrt(theta2 + 1e-12)
+    small = theta2 < 1e-8
+    A = torch.where(small, 1.0 - theta2 / 6.0, torch.sin(theta) / theta)
+    B = torch.where(small, 0.5 - theta2 / 24.0, (1.0 - torch.cos(theta)) / (theta2 + 1e-12))
+    zero = torch.zeros((), device=w.device, dtype=w.dtype)
+    K = torch.stack([
+        torch.stack([zero, -w[2], w[1]]),
+        torch.stack([w[2], zero, -w[0]]),
+        torch.stack([-w[1], w[0], zero]),
+    ])
+    return torch.eye(3, device=w.device, dtype=w.dtype) + A * K + B * (K @ K)
+
+
+def refined_view(view, d_rot, d_trans):
+    """View whose pose [R | t] is corrected by a learnable rotation and translation
+    applied in the camera frame: R' = exp(d_rot) R, t' = exp(d_rot) t + d_trans."""
+    dR = so3_exp(d_rot)
+    R = dR @ view["R"]
+    t = dR @ view["t"] + d_trans
+    v = dict(view)
+    v["R"], v["t"], v["campos"] = R, t, -(R.T @ t)
+    return v
+
+
 def render(params, view, active_sh, bg, near=0.01):
     means = params["means"]
     dev = means.device
@@ -804,6 +831,10 @@ def main():
     p.add_argument("--seed", type=parse_int_safe, default=42)
     p.add_argument("--log_interval", type=parse_int_safe, default=None)
     p.add_argument("--stats_json", type=str, default=None)
+    p.add_argument("--optimize_cameras", type=parse_int_safe, default=0)
+    p.add_argument("--lr_cam_rot", type=float, default=3e-4)
+    p.add_argument("--lr_cam_trans", type=float, default=3e-4)
+    p.add_argument("--cameras_out", type=str, default=None)
     args = p.parse_args()
 
     if not torch.cuda.is_available():
@@ -887,6 +918,23 @@ def main():
     lr0 = args.lr_pos * extent
     lr1 = max(1e-12, args.lr_pos_final * extent)
 
+    # ---- Optional camera pose refinement (approximate poses, e.g. Depth Anything 3) ----
+    # One learnable rotation (axis-angle) and translation per view; the first view stays
+    # fixed to anchor the reconstruction. Learning rates decay like the position rate.
+    optimize_cams = bool(args.optimize_cameras) and len(views) > 1
+    cam_rot, cam_trans, cam_opt = [], [], None
+    if optimize_cams:
+        for i in range(len(views)):
+            cam_rot.append(torch.nn.Parameter(torch.zeros(3, device=device)) if i > 0 else None)
+            cam_trans.append(torch.nn.Parameter(torch.zeros(3, device=device)) if i > 0 else None)
+        cam_lr_r0 = args.lr_cam_rot
+        cam_lr_t0 = args.lr_cam_trans * extent
+        cam_opt = torch.optim.Adam([
+            {"params": [x for x in cam_rot if x is not None], "lr": cam_lr_r0, "name": "cam_rot"},
+            {"params": [x for x in cam_trans if x is not None], "lr": cam_lr_t0, "name": "cam_trans"},
+        ], lr=0.0, eps=1e-15)
+        print(f"[INIT] Refining the poses of {len(views) - 1} cameras (first camera fixed).", flush=True)
+
     stats = {
         "grad_accum": torch.zeros(N, device=device),
         "denom": torch.zeros(N, device=device),
@@ -912,14 +960,21 @@ def main():
         for g in optimizer.param_groups:
             if g["name"] == "means":
                 g["lr"] = lr_now
+        if cam_opt is not None:
+            decay = math.exp(math.log(0.01) * tt)
+            for g in cam_opt.param_groups:
+                g["lr"] = (cam_lr_r0 if g["name"] == "cam_rot" else cam_lr_t0) * decay
 
         active_sh = min(max_deg, (step - 1) // max(1, args.sh_interval))
 
         if ptr >= len(order):
             order = rng.permutation(len(views))
             ptr = 0
-        view = views[order[ptr]]
+        vi = int(order[ptr])
+        view = views[vi]
         ptr += 1
+        if cam_opt is not None and cam_rot[vi] is not None:
+            view = refined_view(view, cam_rot[vi], cam_trans[vi])
 
         bg = torch.rand(3, device=device) if args.random_background else bg_base
         out = render(params, view, active_sh, bg)
@@ -957,6 +1012,9 @@ def main():
 
         optimizer.step()
         optimizer.zero_grad(set_to_none=True)
+        if cam_opt is not None:
+            cam_opt.step()
+            cam_opt.zero_grad(set_to_none=True)
 
         if step < densify_until:
             if step > densify_from and step % args.densify_interval == 0:
@@ -1004,6 +1062,28 @@ def main():
             semantic_ids,
             np.zeros(n_final, dtype=np.float32),
         )
+
+    if args.cameras_out:
+        cams_out = []
+        rot_deg, trans_rel = [], []
+        with torch.no_grad():
+            for i, v in enumerate(views):
+                if cam_opt is not None and cam_rot[i] is not None:
+                    rv = refined_view(v, cam_rot[i], cam_trans[i])
+                    rot_deg.append(float(torch.linalg.norm(cam_rot[i]).item()) * 180.0 / math.pi)
+                    trans_rel.append(float(torch.linalg.norm(cam_trans[i]).item()) / extent)
+                else:
+                    rv = v
+                cams_out.append({
+                    "label": v["label"],
+                    "R": rv["R"].cpu().numpy().reshape(-1).tolist(),
+                    "t": rv["t"].cpu().numpy().reshape(-1).tolist(),
+                })
+        with open(args.cameras_out, "w", encoding="utf-8") as f:
+            json.dump(cams_out, f)
+        if rot_deg:
+            print(f"* Camera refinement: mean rotation {np.mean(rot_deg):.2f} deg (max {np.max(rot_deg):.2f}) | "
+                  f"mean translation {100 * np.mean(trans_rel):.1f}% of the scene extent", flush=True)
 
     if args.stats_json:
         with open(args.stats_json, "w", encoding="utf-8") as f:

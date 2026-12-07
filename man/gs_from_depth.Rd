@@ -17,7 +17,8 @@ gs_from_depth(
   engine = c("gpu", "cpu"),
   device_id = -1,
   dir = pliman_model_dir(),
-  verbose = TRUE
+  verbose = TRUE,
+  views_per_pass = NULL
 )
 
 gs_from_da3(
@@ -32,7 +33,8 @@ gs_from_da3(
   engine = c("gpu", "cpu"),
   device_id = -1,
   dir = pliman_model_dir(),
-  verbose = TRUE
+  verbose = TRUE,
+  views_per_pass = NULL
 )
 }
 \arguments{
@@ -66,6 +68,11 @@ Defaults to \code{NULL} (automatic k-NN scale estimation).}
 \item{dir}{Model directory (default \code{\link[=pliman_model_dir]{pliman_model_dir()}}).}
 
 \item{verbose}{Logical. Print progress messages (default \code{TRUE}).}
+
+\item{views_per_pass}{Integer. Maximum number of views inferred jointly by Depth
+Anything 3; more views are processed in overlapping passes aligned through their
+shared views. \code{NULL} (default) chooses it from the model and the engine. See
+\code{\link[=image_depth_dl]{image_depth_dl()}}.}
 }
 \value{
 A \code{gaussian_splat} object with \code{cameras} (\code{extrinsics}, \code{intrinsics})

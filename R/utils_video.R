@@ -1207,6 +1207,28 @@ video_tracker_control <- function(motion = NULL,
 #'   compressed harder and show block artifacts; raise it when frames will be
 #'   extracted for figures (e.g. with [frame_to_img()]). Applies to the native
 #'   Windows (Media Foundation) writer; ignored by the `av` fallback.
+#' @param first_plane Logical or numeric. If `TRUE`, keeps only the detections on the
+#'   first (front) plane of the scene, e.g. the ends of the logs on the face of a stack,
+#'   discarding objects visible behind it (other stacks, logs deeper in the scene). Each
+#'   inferred frame is also run through Depth Anything V2 (relative disparity, see
+#'   [image_depth_dl()]) and the median disparity inside the central half of each box is
+#'   computed. Because inverse depth is linear in the image coordinates for a planar
+#'   surface, a plane fitted to the disparity of the boxes describes the front face even
+#'   when it is seen obliquely; detections are split into front and back groups (Otsu
+#'   threshold on the raw disparity or on the residuals to that plane, whichever is
+#'   clearer) and the back group is removed only when the two groups are well separated.
+#'   A number sets that separation (difference of the group means divided by the pooled
+#'   standard deviation; `TRUE` uses `5`): lower values remove objects closer to the
+#'   front face, higher values act only on clearly distinct planes. Frames with fewer
+#'   than 8 detections are not filtered. The filter is applied before tracking and
+#'   counting. The depth model (input with the longer side at 308 px) adds the cost of
+#'   a second network to every inferred frame, which depends on the hardware (GPU via
+#'   DirectML when `engine = "gpu"`); see `first_plane_every`. Defaults to `FALSE`.
+#' @param first_plane_every Integer. With `first_plane`, the depth map is estimated on
+#'   one inferred frame out of `first_plane_every` and reused for the following ones,
+#'   which speeds up the filter roughly by that factor. Values of 2-5 suit videos in
+#'   which the camera moves slowly relative to the frame rate; with fast motion the
+#'   boxes drift away from the reused depth map. Defaults to `1` (every inferred frame).
 #' @param return_data Logical. Whether to compute and return the detection dataset and ecological summary statistics (default `TRUE`). If `FALSE`, returns `invisible(NULL)`.
 #' @param track Logical. Whether to enable multi-object tracking and assign persistent IDs (`#1`, `#2`, etc.) across frames. Defaults to `FALSE`.
 #' @param min_frames Minimum number of frames an object must persist to be retained. When
@@ -1568,12 +1590,18 @@ video_detect_dl <- function(video = 0,
                             tracker = c("ocsort_byte", "ocsort", "bytetrack", "sort", "simple"),
                             tracker_control = list(),
                             bitrate = NULL,
+                            first_plane = FALSE,
+                            first_plane_every = 1L,
                             ...) {
   tracker_given <- !missing(tracker) || !missing(tracker_control)
   if (!is.null(bitrate) && (!is.numeric(bitrate) || length(bitrate) != 1L || !is.finite(bitrate) || bitrate <= 0)) {
     cli::cli_abort("{.arg bitrate} must be a positive number (megabits per second), e.g. {.code bitrate = 40}.")
   }
   writer_bitrate <- if (is.null(bitrate)) 0L else as.integer(round(bitrate * 1e6))
+  if (!is.numeric(first_plane_every) || length(first_plane_every) != 1L || !is.finite(first_plane_every) || first_plane_every < 1) {
+    cli::cli_abort("{.arg first_plane_every} must be a whole number >= 1.")
+  }
+  fp_separation <- .first_plane_separation(first_plane)
   tracker <- match.arg(tracker)
   if (isTRUE(as_job)) {
     if (requireNamespace("rstudioapi", quietly = TRUE) && rstudioapi::isAvailable() && rstudioapi::hasFun("jobRunScript")) {
@@ -2290,6 +2318,16 @@ video_detect_dl <- function(video = 0,
     is_seg_model <- FALSE
   }
 
+  fp_ctx <- NULL
+  if (detect && is.finite(fp_separation)) {
+    fp_ctx <- .first_plane_ctx(dir = dir, threads = threads, use_gpu = use_gpu,
+                               device_id = device_id, lib_path = lib_path,
+                               every = first_plane_every)
+    if (isTRUE(verbose)) {
+      cli::cli_alert_info("First-plane filter active (Depth Anything V2, separation {fp_separation}): detections behind the front plane are discarded. The depth model runs on {if (first_plane_every > 1) paste('one inferred frame out of', first_plane_every) else 'every inferred frame'}.")
+    }
+  }
+
   .filter_nested_mat <- function(boxes, scores, class_ids, stats = NULL,
                                  containment_thresh = 0.85, max_area_ratio = 0.70, conf_floor = 0.50) {
     n <- nrow(boxes)
@@ -2964,6 +3002,16 @@ video_detect_dl <- function(video = 0,
             orig_idx <- orig_idx[keep_roi]
             if (!is.null(raw_res$keypoints) && nrow(raw_res$keypoints) > 0) {
               raw_res$keypoints <- raw_res$keypoints[keep_roi, , drop = FALSE]
+            }
+          }
+          if (!is.null(fp_ctx) && nrow(raw_res$boxes) >= 8L) {
+            keep_fp <- .first_plane_filter(bm, raw_res$boxes, orig_w, orig_h, fp_ctx, fp_separation)
+            raw_res$boxes <- raw_res$boxes[keep_fp, , drop = FALSE]
+            raw_res$scores <- raw_res$scores[keep_fp]
+            raw_res$class_ids <- raw_res$class_ids[keep_fp]
+            orig_idx <- orig_idx[keep_fp]
+            if (!is.null(raw_res$keypoints) && nrow(raw_res$keypoints) > 0) {
+              raw_res$keypoints <- raw_res$keypoints[keep_fp, , drop = FALSE]
             }
           }
 
@@ -3855,6 +3903,16 @@ video_detect_dl <- function(video = 0,
             orig_idx <- orig_idx[keep_roi]
             if (!is.null(raw_res$keypoints) && nrow(raw_res$keypoints) > 0) {
               raw_res$keypoints <- raw_res$keypoints[keep_roi, , drop = FALSE]
+            }
+          }
+          if (!is.null(fp_ctx) && nrow(raw_res$boxes) >= 8L) {
+            keep_fp <- .first_plane_filter(bm, raw_res$boxes, src_w, src_h, fp_ctx, fp_separation)
+            raw_res$boxes <- raw_res$boxes[keep_fp, , drop = FALSE]
+            raw_res$scores <- raw_res$scores[keep_fp]
+            raw_res$class_ids <- raw_res$class_ids[keep_fp]
+            orig_idx <- orig_idx[keep_fp]
+            if (!is.null(raw_res$keypoints) && nrow(raw_res$keypoints) > 0) {
+              raw_res$keypoints <- raw_res$keypoints[keep_fp, , drop = FALSE]
             }
           }
 

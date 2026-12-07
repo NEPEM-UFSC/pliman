@@ -66,6 +66,7 @@ image_segment_dl(
   plot = TRUE,
   dir = pliman_model_dir(),
   imgsz = NULL,
+  first_plane = FALSE,
   ...
 )
 }
@@ -303,6 +304,21 @@ Defaults to \code{pliman_model_dir()}.}
 
 \item{imgsz}{Target input image resolution for YOLO segmentation inference (e.g., \code{640}, \code{960}, or \code{1024}).
 If \code{NULL} (default), inferred automatically from the model or defaults to \code{640}.}
+
+\item{first_plane}{Logical or numeric. If \code{TRUE}, keeps only the objects on the first
+(front) plane of the scene, e.g. the ends of the logs on the face of a stack,
+discarding objects visible behind it. The image is run through Depth Anything V2
+(relative disparity, see \code{\link[=image_depth_dl]{image_depth_dl()}}) and the median disparity inside the
+central half of each box is computed; because inverse depth is linear in the image
+coordinates for a planar surface, a plane fitted to these values describes the
+front face even when it is seen obliquely. Objects are split into front and back
+groups (Otsu threshold on the raw disparity or on the residuals to that plane,
+whichever is clearer) and the back group is removed only when the two groups are
+well separated. A number sets that separation (difference of the group means
+divided by the pooled standard deviation; \code{TRUE} uses \code{5}): lower values also
+remove objects slightly behind the front face. Images with fewer than 8 objects are
+not filtered; semantic segmentation models are not affected. Defaults to \code{FALSE}. See also the same argument of
+\code{\link[=video_detect_dl]{video_detect_dl()}}.}
 
 \item{...}{Additional arguments passed down to internal plotting methods.}
 }

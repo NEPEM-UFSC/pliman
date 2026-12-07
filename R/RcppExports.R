@@ -422,6 +422,25 @@ rgb_buffer_to_native_raster_cpp <- function(bm, width, height) {
     .Call(`_pliman_rgb_buffer_to_native_raster_cpp`, bm, width, height)
 }
 
+#' NCHW tensor of an RGB frame buffer resized to out_w x out_h (internal)
+#'
+#' Bilinear resampling of a raw RGB buffer with dim c(3, w, h), scaled to the 0-1 range
+#' and normalised with `mean` / `sd`. Planes are R, G, B, each with x fastest.
+#' @noRd
+frame_nchw_cpp <- function(bm, out_w, out_h, mean, sd) {
+    .Call(`_pliman_frame_nchw_cpp`, bm, out_w, out_h, mean, sd)
+}
+
+#' Median of a depth map inside the central part of each box (internal)
+#'
+#' `depth` is x-first (rows = x) at `scale` times the frame resolution. Boxes are in
+#' frame pixels; only the central `frac` of each side is used, so the background
+#' visible at the corners of a box does not bias its depth.
+#' @noRd
+box_center_median_cpp <- function(depth, boxes, scale, frac = 0.5) {
+    .Call(`_pliman_box_center_median_cpp`, depth, boxes, scale, frac)
+}
+
 gaussian_blur_cpp <- function(img_sexp, sigma) {
     .Call(`_pliman_gaussian_blur_cpp`, img_sexp, sigma)
 }
@@ -1257,6 +1276,38 @@ filter_nested_boxes_cpp <- function(boxes, scores, class_ids = NULL, containment
 #' @noRd
 frame_gray_downscale_cpp <- function(bm, factor = 4L, transpose = FALSE) {
     .Call(`_pliman_frame_gray_downscale_cpp`, bm, factor, transpose)
+}
+
+#' Check if FFTW3 mosaic tracker is available (internal)
+#' @noRd
+has_fftw_mosaic_cpp <- function() {
+    .Call(`_pliman_has_fftw_mosaic_cpp`)
+}
+
+mosaic_tracker_create_cpp <- function(w, h, scale = 4L, vertical = TRUE, n_bands = 0L, band_min = 0.0, band_max = 1.0, lp_frac = 0.5) {
+    .Call(`_pliman_mosaic_tracker_create_cpp`, w, h, scale, vertical, n_bands, band_min, band_max, lp_frac)
+}
+
+mosaic_tracker_step_cpp <- function(tracker_ptr, bm) {
+    .Call(`_pliman_mosaic_tracker_step_cpp`, tracker_ptr, bm)
+}
+
+#' Composite mosaic pieces directly into an Image raw buffer (internal)
+#' @noRd
+mosaic_composite_cpp <- function(pieces, L, C, al_min, ac_min, n_across, vertical, blend = 8L, parallax = FALSE) {
+    .Call(`_pliman_mosaic_composite_cpp`, pieces, L, C, al_min, ac_min, n_across, vertical, blend, parallax)
+}
+
+#' Per-pixel foreground vs. slower-parallax score on a frame strip (internal)
+#' @noRd
+mosaic_strip_parallax_score_cpp <- function(cur_bm, nxt_bm, from_al, to_al, d_fg, d_ac, vertical) {
+    .Call(`_pliman_mosaic_strip_parallax_score_cpp`, cur_bm, nxt_bm, from_al, to_al, d_fg, d_ac, vertical)
+}
+
+#' Composite crisp foreground strips over full-resolution DP-stitched background keyframes (internal)
+#' @noRd
+mosaic_composite_sharp_bg_cpp <- function(pieces, keyframes, L, C, al_min, ac_min, n_across, vertical, blend = 8L) {
+    .Call(`_pliman_mosaic_composite_sharp_bg_cpp`, pieces, keyframes, L, C, al_min, ac_min, n_across, vertical, blend)
 }
 
 watershed_cpp <- function(img_r, tolerance = 1.0, ext = 1L) {

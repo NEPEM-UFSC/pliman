@@ -32,13 +32,17 @@ gs_fit(
   reinit = c("auto", "always", "never"),
   white_background = FALSE,
   seed = 42,
-  as_job = FALSE
+  as_job = FALSE,
+  optimize_cameras = NULL
 )
 }
 \arguments{
 \item{images}{Character path to directory with photos, character vector of image file paths,
 a list of loaded \code{Image} objects, a \code{colmap_sfm} object, or a \code{gaussian_splat}
-carrying cameras and images (e.g. from \code{\link[=gs_filter_outliers]{gs_filter_outliers()}}).}
+carrying cameras and images (e.g. from \code{\link[=gs_filter_outliers]{gs_filter_outliers()}}). The path of a
+saved reconstruction is also accepted: a \code{.rds} file (e.g. the \verb{*_splat.rds}
+written by \code{\link[=gs_from_video]{gs_from_video()}}) or a \code{.ply} file, whose cameras and photos are then
+read from the \verb{*_splat.rds} saved next to it (a PLY file stores no cameras).}
 
 \item{cameras}{Named list of camera specifications (from \code{\link[=gs_import_cameras_colmap]{gs_import_cameras_colmap()}}).}
 
@@ -74,7 +78,9 @@ split (larger) Gaussians ("percent dense"). Defaults to \code{0.01}.}
 than 20 pixels after the first opacity reset) are pruned. Defaults to \code{0.1}.}
 
 \item{max_gaussians}{Integer. Maximum number of Gaussians allowed during adaptive densification.
-Defaults to \code{500000}.}
+A point cloud that has not been optimized yet and has more than \code{max_gaussians / 2}
+points (e.g. the dense cloud of \code{\link[=gs_from_depth]{gs_from_depth()}}) is randomly subsampled to
+\code{max_gaussians / 2} before training, leaving room for densification. Defaults to \code{500000}.}
 
 \item{downsample}{Numeric. Downsample factor for training images (e.g. \code{1}, \code{2}, \code{4})
 to accelerate optimization. Defaults to \code{4}.}
@@ -113,6 +119,16 @@ distortion are undistorted (COLMAP \code{image_undistorter}) before training.}
 \item{as_job}{Logical. If \code{TRUE} and running inside RStudio, the optimization runs as an
 RStudio background job; the trained splat is assigned to \code{splat_trained} in the global
 environment and saved to \code{gs_fit_result.rds} in the working directory. Defaults to \code{FALSE}.}
+
+\item{optimize_cameras}{Logical or \code{NULL}. If \code{TRUE}, the camera poses are refined jointly
+with the Gaussians (one learnable rotation and translation per view, the first view
+fixed), as done for poses predicted by feed-forward networks (e.g. InstantSplat). Poses
+of \code{\link[=gs_from_depth]{gs_from_depth()}} / \code{\link[=gs_from_video]{gs_from_video()}} (Depth Anything 3) are good enough for a point
+cloud but not accurate to the pixel, and without refinement the views disagree and the
+splats come out blurred, with Gaussians stretched along the viewing rays. If \code{NULL}
+(default), poses are refined when they come from Depth Anything 3 and kept fixed for
+COLMAP or Metashape cameras. GPU back end only. The refined poses are returned in
+\verb{$cameras}.}
 }
 \value{
 A trained \code{gaussian_splat} object (with \verb{$cameras}, \verb{$images}, \verb{$train_history}).

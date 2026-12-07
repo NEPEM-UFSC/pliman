@@ -40,6 +40,7 @@ image_detect_dl(
   dir = pliman_model_dir(),
   imgsz = NULL,
   max_det = 0,
+  first_plane = FALSE,
   ...
 )
 }
@@ -130,6 +131,21 @@ resolution and falls back to \code{640} if unspecified. Useful when running mode
 \item{max_det}{Integer. Maximum number of detections kept after non-maximum suppression
 (highest scores first). \code{0} (default) keeps all detections, which is the right
 choice for dense scenes such as seed or grain counting.}
+
+\item{first_plane}{Logical or numeric. If \code{TRUE}, keeps only the objects on the first
+(front) plane of the scene, e.g. the ends of the logs on the face of a stack,
+discarding objects visible behind it. The image is run through Depth Anything V2
+(relative disparity, see \code{\link[=image_depth_dl]{image_depth_dl()}}) and the median disparity inside the
+central half of each box is computed; because inverse depth is linear in the image
+coordinates for a planar surface, a plane fitted to these values describes the
+front face even when it is seen obliquely. Objects are split into front and back
+groups (Otsu threshold on the raw disparity or on the residuals to that plane,
+whichever is clearer) and the back group is removed only when the two groups are
+well separated. A number sets that separation (difference of the group means
+divided by the pooled standard deviation; \code{TRUE} uses \code{5}): lower values also
+remove objects slightly behind the front face. Images with fewer than 8 objects are
+not filtered; YOLO-World models are not affected. Defaults to \code{FALSE}. See also the same argument of
+\code{\link[=video_detect_dl]{video_detect_dl()}}.}
 
 \item{...}{Additional arguments passed to \code{\link[graphics:plot]{graphics::plot()}}.}
 }

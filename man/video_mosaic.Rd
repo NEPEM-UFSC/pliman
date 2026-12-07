@@ -14,6 +14,10 @@ video_mosaic(
   context = TRUE,
   stabilize = TRUE,
   scale = 4L,
+  parallax = TRUE,
+  n_bands = 16L,
+  blend = 8L,
+  motion_band = NULL,
   section_width = NULL,
   output = NULL,
   plot = FALSE,
@@ -47,6 +51,26 @@ shake) is compensated; the canvas is enlarged accordingly and the margins are bl
 
 \item{scale}{Integer downscale factor used to estimate the motion (default \code{4}).
 Larger values are faster and more robust to noise but less precise.}
+
+\item{parallax}{Logical. If \code{TRUE} (default), segments slower background and
+recessed regions per pixel using 2D parallax motion evidence and reconstructs
+them at native \code{1:1} full-frame resolution from sparse keyframes joined via
+visibility-weighted Dynamic Programming (Efros-Freeman) minimum-error seams,
+eliminating both background striping and horizontal stretch blur while
+keeping the dominant foreground plane \code{1:1} at \code{line}. Set \code{FALSE} to use
+rigid single-plane strips.}
+
+\item{n_bands}{Integer. Number of vertical bands used to measure
+depth-dependent parallax around \code{line} when \code{parallax = TRUE} (default \code{16L}).}
+
+\item{blend}{Integer. Feathering width in pixels at strip seams and
+\code{context} transitions to remove hard exposure edges (default \code{8L}; set \code{0L}
+for hard pasting).}
+
+\item{motion_band}{Optional numeric vector of length 2 in \verb{[0, 1]} (e.g.
+\code{c(0.35, 0.90)}) restricting the primary motion estimation to that
+across-motion band of the frame, preventing sky or background from pulling
+the foreground alignment. \code{NULL} (default) uses the full frame.}
 
 \item{section_width}{Optional width, in pixels of the mosaic, of the sections into which
 the core is divided to help manual counting (e.g. \code{500}). The sections, with the

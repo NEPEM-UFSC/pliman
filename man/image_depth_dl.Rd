@@ -17,6 +17,7 @@ image_depth_dl(
   verbose = TRUE,
   plot = TRUE,
   dir = pliman_model_dir(),
+  views_per_pass = NULL,
   ...
 )
 }
@@ -61,6 +62,21 @@ each image independently.}
 \item{plot}{Logical. Whether to plot the resulting depth heatmap.}
 
 \item{dir}{Model directory (default \code{pliman_model_dir()}).}
+
+\item{views_per_pass}{Integer. Depth Anything 3 only: maximum number of views
+inferred jointly in one pass. As in the reference implementation, Depth Anything 3
+receives each view with its aspect ratio preserved (longer side 504 px, both sides
+multiples of the 14 px patch; e.g. 504 x 280 for 16:9 video). The memory of the
+joint (cross-view) attention grows with the square of the total number of image
+tokens; on a 4 GB GPU (GTX 1650, DirectML) four square 518 px views of the small
+model run in one pass, whereas six may hang the GPU. When more views are given,
+they are processed in passes of \code{views_per_pass} views in which consecutive passes
+share two views; each pass is then brought into the coordinate frame and depth
+scale of the first one by the similarity transform that best aligns the 3D points
+of the shared views. Views should therefore be ordered (e.g. video frames), and
+some drift may accumulate along many passes. \code{NULL} (default) keeps the number of
+tokens per pass of 4 / 3 square views (small / base model) on the GPU and 8 / 5
+on the CPU, i.e. 7 / 5 (GPU) and 15 / 9 (CPU) views of a 16:9 video.}
 
 \item{...}{Additional arguments passed to \code{\link[graphics:plot]{graphics::plot()}}.}
 }

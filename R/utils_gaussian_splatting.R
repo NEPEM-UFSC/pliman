@@ -866,6 +866,20 @@ gs_import_metashape <- function(file,
   )
 }
 
+# Replace R, t and position of the cameras by the poses refined by the GPU trainer
+# (matched by label).
+.gs_apply_refined_poses <- function(cameras, poses) {
+  lbl <- vapply(seq_along(cameras), function(i) cameras[[i]]$label %||% names(cameras)[i] %||% "", character(1))
+  for (p in poses) {
+    i <- match(p$label, lbl)
+    if (is.na(i)) next
+    cameras[[i]]$R <- p$R
+    cameras[[i]]$t <- p$t
+    cameras[[i]]$position <- as.numeric(-t(p$R) %*% p$t)
+  }
+  cameras
+}
+
 .gs_fit_gpu <- function(splat,
                         dataset,
                         py_exec,
@@ -889,7 +903,8 @@ gs_import_metashape <- function(file,
                         lambda_dssim = 0.2,
                         white_background = FALSE,
                         seed = 42,
-                        verbose = TRUE) {
+                        verbose = TRUE,
+                        optimize_cameras = FALSE) {
   # Locate gs_trainer.py
   trainer_script <- system.file("python", "gs_trainer.py", package = "pliman")
   if (!nzchar(trainer_script) || !file.exists(trainer_script)) {
@@ -908,6 +923,7 @@ gs_import_metashape <- function(file,
   splat_out_file <- file.path(tmp_dir, "splat_out.bin")
   cameras_json_file <- file.path(tmp_dir, "cameras.json")
   stats_json_file <- file.path(tmp_dir, "stats.json")
+  cameras_out_file <- file.path(tmp_dir, "cameras_out.json")
 
   # Write input binary splat
   .gs_write_splat_binary(splat, splat_in_file)
@@ -956,7 +972,9 @@ gs_import_metashape <- function(file,
     "--sh_degree", sprintf("%d", as.integer(sh_degree)),
     "--lambda_dssim", fmt_num(lambda_dssim),
     "--white_background", if (isTRUE(white_background)) "1" else "0",
-    "--seed", sprintf("%d", as.integer(seed))
+    "--seed", sprintf("%d", as.integer(seed)),
+    "--optimize_cameras", if (isTRUE(optimize_cameras)) "1" else "0",
+    "--cameras_out", shQuote(cameras_out_file)
   )
   if (!is.null(densify_from)) {
     py_args <- c(py_args, "--densify_from", sprintf("%.0f", as.numeric(densify_from)))
@@ -982,6 +1000,16 @@ gs_import_metashape <- function(file,
       if (!is.null(st$history$psnr) && length(st$history$psnr) > 0) {
         trained_splat$train_psnr <- utils::tail(st$history$psnr, 1)
       }
+    }
+  }
+  if (isTRUE(optimize_cameras) && file.exists(cameras_out_file)) {
+    co <- tryCatch(jsonlite::fromJSON(cameras_out_file, simplifyVector = FALSE), error = function(e) NULL)
+    if (!is.null(co)) {
+      trained_splat$refined_poses <- lapply(co, function(x) {
+        list(label = x$label,
+             R = matrix(as.numeric(unlist(x$R)), 3, 3, byrow = TRUE),
+             t = as.numeric(unlist(x$t)))
+      })
     }
   }
   class(trained_splat) <- "gaussian_splat"
@@ -1045,6 +1073,52 @@ gs_import_metashape <- function(file,
 
   und_cams <- gs_import_cameras_colmap(und_sparse)
   list(cameras = und_cams, images = normalizePath(und_images, winslash = "/"), undistorted = TRUE)
+}
+
+# Load a saved reconstruction given as a file path: a .rds written by gs_from_video(),
+# gs_from_depth() or saveRDS(), or a .ply. A PLY stores points or Gaussians but not the
+# cameras, so they are taken from the companion "<stem>_splat.rds" (or "<stem>.rds")
+# written next to it by gs_from_video(). Other inputs are returned unchanged.
+.gs_resolve_saved_input <- function(x, verbose = TRUE) {
+  if (!is.character(x) || length(x) != 1L || !file.exists(x) || dir.exists(x)) return(x)
+  ext <- tolower(tools::file_ext(x))
+  if (ext == "rds") {
+    obj <- readRDS(x)
+    if (!inherits(obj, c("gaussian_splat", "colmap_sfm"))) {
+      cli::cli_abort("{.path {x}} does not contain a {.cls gaussian_splat} or {.cls colmap_sfm} object.")
+    }
+    if (isTRUE(verbose)) cli::cli_alert_info("Loaded {.cls {class(obj)[1]}} from {.path {basename(x)}}.")
+    return(obj)
+  }
+  if (ext != "ply") return(x)
+  stem <- tools::file_path_sans_ext(x)
+  companions <- c(paste0(stem, "_splat.rds"), paste0(stem, ".rds"))
+  companions <- companions[file.exists(companions)]
+  if (!length(companions)) {
+    cli::cli_abort(c(
+      "{.path {basename(x)}} has no camera poses: a PLY file stores only the points or Gaussians.",
+      "i" = "Use the {.file *_splat.rds} saved by {.fn gs_from_video} or {.fn gs_from_depth} (e.g. {.code gs_fit(\"{basename(stem)}_splat.rds\")}),",
+      "i" = "or pass the PLY as {.arg splat} together with {.arg images} and {.arg cameras}."
+    ))
+  }
+  ref <- readRDS(companions[1])
+  if (!inherits(ref, "gaussian_splat") || is.null(ref$cameras %||% attr(ref, "cameras"))) {
+    cli::cli_abort("{.path {basename(companions[1])}} does not carry the cameras of {.path {basename(x)}}.")
+  }
+  sp <- suppressMessages(gs_import_metashape(x))
+  sp$cameras <- ref$cameras %||% attr(ref, "cameras")
+  attr(sp, "cameras") <- sp$cameras
+  imgs <- ref$images %||% attr(ref, "images")
+  if (is.character(imgs)) imgs <- imgs[file.exists(imgs)]
+  sp$images <- imgs
+  attr(sp, "images") <- imgs
+  sp$extrinsics <- ref$extrinsics
+  sp$intrinsics <- ref$intrinsics
+  sp$trained <- isTRUE(ref$trained) && identical(as.integer(sp$num_gaussians), as.integer(ref$num_gaussians))
+  if (isTRUE(verbose)) {
+    cli::cli_alert_info("Loaded {format(sp$num_gaussians, big.mark = ',')} Gaussians from {.path {basename(x)}} with the {length(sp$cameras)} cameras of {.path {basename(companions[1])}}.")
+  }
+  sp
 }
 
 #' @title Optimize 3D Gaussian Splats from Multi-View Photos
@@ -1120,7 +1194,10 @@ gs_import_metashape <- function(file,
 #'
 #' @param images Character path to directory with photos, character vector of image file paths,
 #'   a list of loaded `Image` objects, a `colmap_sfm` object, or a `gaussian_splat`
-#'   carrying cameras and images (e.g. from [gs_filter_outliers()]).
+#'   carrying cameras and images (e.g. from [gs_filter_outliers()]). The path of a
+#'   saved reconstruction is also accepted: a `.rds` file (e.g. the `*_splat.rds`
+#'   written by [gs_from_video()]) or a `.ply` file, whose cameras and photos are then
+#'   read from the `*_splat.rds` saved next to it (a PLY file stores no cameras).
 #' @param cameras Named list of camera specifications (from [gs_import_cameras_colmap()]).
 #' @param splat Optional initial `gaussian_splat` object (e.g., from [gs_import_metashape()]
 #'   sparse tie points). If `NULL`, initialized automatically from camera bounding volume.
@@ -1142,7 +1219,9 @@ gs_import_metashape <- function(file,
 #' @param max_scale Double. Gaussians larger than `max_scale` x scene extent (or covering more
 #'   than 20 pixels after the first opacity reset) are pruned. Defaults to `0.1`.
 #' @param max_gaussians Integer. Maximum number of Gaussians allowed during adaptive densification.
-#'   Defaults to `500000`.
+#'   A point cloud that has not been optimized yet and has more than `max_gaussians / 2`
+#'   points (e.g. the dense cloud of [gs_from_depth()]) is randomly subsampled to
+#'   `max_gaussians / 2` before training, leaving room for densification. Defaults to `500000`.
 #' @param downsample Numeric. Downsample factor for training images (e.g. `1`, `2`, `4`)
 #'   to accelerate optimization. Defaults to `4`.
 #' @param device Character. Computing device for optimization: \code{"auto"} (default: automatically uses
@@ -1168,6 +1247,15 @@ gs_import_metashape <- function(file,
 #' @param as_job Logical. If `TRUE` and running inside RStudio, the optimization runs as an
 #'   RStudio background job; the trained splat is assigned to `splat_trained` in the global
 #'   environment and saved to `gs_fit_result.rds` in the working directory. Defaults to `FALSE`.
+#' @param optimize_cameras Logical or `NULL`. If `TRUE`, the camera poses are refined jointly
+#'   with the Gaussians (one learnable rotation and translation per view, the first view
+#'   fixed), as done for poses predicted by feed-forward networks (e.g. InstantSplat). Poses
+#'   of [gs_from_depth()] / [gs_from_video()] (Depth Anything 3) are good enough for a point
+#'   cloud but not accurate to the pixel, and without refinement the views disagree and the
+#'   splats come out blurred, with Gaussians stretched along the viewing rays. If `NULL`
+#'   (default), poses are refined when they come from Depth Anything 3 and kept fixed for
+#'   COLMAP or Metashape cameras. GPU back end only. The refined poses are returned in
+#'   `$cameras`.
 #' @return A trained `gaussian_splat` object (with `$cameras`, `$images`, `$train_history`).
 #' @references Kerbl, B., Kopanas, G., Leimkuehler, T., & Drettakis, G. (2023). 3D Gaussian
 #'   splatting for real-time radiance field rendering. ACM Transactions on Graphics, 42(4), 1-14.
@@ -1212,7 +1300,8 @@ gs_fit <- function(images,
                    reinit = c("auto", "always", "never"),
                    white_background = FALSE,
                    seed = 42,
-                   as_job = FALSE) {
+                   as_job = FALSE,
+                   optimize_cameras = NULL) {
   device <- match.arg(device)
   reinit <- match.arg(reinit)
   force(densify_until)
@@ -1236,7 +1325,8 @@ gs_fit <- function(images,
         downsample = downsample, device = device, verbose = verbose, sh_degree = sh_degree,
         lr_rot = lr_rot, lambda_dssim = lambda_dssim, densify_from = densify_from,
         opacity_reset_interval = opacity_reset_interval, undistort = undistort,
-        reinit = reinit, white_background = white_background, seed = seed, as_job = FALSE
+        reinit = reinit, white_background = white_background, seed = seed, as_job = FALSE,
+        optimize_cameras = optimize_cameras
       )
       saveRDS(list(args = job_args, wd = getwd(), out = out_rds), args_rds)
       writeLines(c(
@@ -1258,7 +1348,10 @@ gs_fit <- function(images,
     cli::cli_alert_warning("{.arg as_job = TRUE} requires RStudio; running in the current session.")
   }
 
-  # 0. Intelligent parameter resolution for colmap_sfm and gaussian_splat objects
+  # 0. Saved results (.rds / .ply) and intelligent parameter resolution for
+  # colmap_sfm and gaussian_splat objects
+  if (!missing(images)) images <- .gs_resolve_saved_input(images, verbose = verbose)
+  splat <- .gs_resolve_saved_input(splat, verbose = verbose)
   sfm_src <- NULL
   if (inherits(images, "colmap_sfm")) {
     sfm_src <- images
@@ -1290,6 +1383,14 @@ gs_fit <- function(images,
     if (is.null(sfm_src)) sfm_src <- cameras
     cameras <- gs_import_cameras_colmap(cameras$recon_dir)
   }
+
+  # Poses predicted by Depth Anything 3 (gs_from_depth) carry the raw extrinsics and no
+  # SfM source: refine them during training unless the user decides otherwise.
+  if (is.null(optimize_cameras)) {
+    optimize_cameras <- is.null(sfm_src) && inherits(splat, "gaussian_splat") &&
+      !is.null(splat$extrinsics)
+  }
+  optimize_cameras <- isTRUE(optimize_cameras)
 
   # Lens undistortion: Gaussian splatting assumes an ideal pinhole camera
   if (isTRUE(undistort) && !is.null(sfm_src) && inherits(sfm_src, "colmap_sfm")) {
@@ -1414,6 +1515,20 @@ gs_fit <- function(images,
   untrained <- !isTRUE(splat$trained) &&
     all(abs(splat$quaternions[, 1] - 1) < 1e-8) &&
     length(unique(round(splat$opacities_logit, 6))) == 1L
+  # Dense clouds (e.g. Depth Anything 3 gives about one point per pixel and view) are
+  # subsampled to half of max_gaussians before training: far more Gaussians than the
+  # views can constrain only slows training and lets each Gaussian overfit a single
+  # photo, and starting below the cap leaves room for adaptive densification.
+  n_start <- floor(max_gaussians / 2)
+  if ((untrained || reinit == "always") && reinit != "never" &&
+      is.finite(max_gaussians) && splat$num_gaussians > n_start) {
+    n_before <- splat$num_gaussians
+    keep <- sort(sample.int(n_before, as.integer(n_start)))
+    splat <- .gs_subset(splat, keep)
+    if (isTRUE(verbose)) {
+      cli::cli_alert_info("Subsampled the initial point cloud from {format(n_before, big.mark = ',')} to {format(splat$num_gaussians, big.mark = ',')} points (half of {.arg max_gaussians}, leaving room for densification).")
+    }
+  }
   if (reinit == "always" || (reinit == "auto" && untrained)) {
     if (isTRUE(verbose)) cli::cli_alert_info("Initializing {format(splat$num_gaussians, big.mark = ',')} Gaussians from the point cloud (opacity 0.1, k-NN scales).")
     splat$scales_log <- matrix(log(.gs_knn_scales(splat$positions)), ncol = 3, nrow = splat$num_gaussians)
@@ -1483,8 +1598,13 @@ gs_fit <- function(images,
       lambda_dssim = lambda_dssim,
       white_background = white_background,
       seed = seed,
-      verbose = verbose
+      verbose = verbose,
+      optimize_cameras = optimize_cameras
     )
+    if (!is.null(splat_trained$refined_poses)) {
+      cameras <- .gs_apply_refined_poses(cameras, splat_trained$refined_poses)
+      splat_trained$refined_poses <- NULL
+    }
     return(finalize(splat_trained))
   }
 
@@ -1501,6 +1621,9 @@ gs_fit <- function(images,
   }
   if (ncol(splat$sh_coeffs) > 3 && isTRUE(verbose)) {
     cli::cli_alert_info("CPU back end optimizes base colors only (SH degree 0).")
+  }
+  if (optimize_cameras && isTRUE(verbose)) {
+    cli::cli_alert_warning("Camera pose refinement ({.arg optimize_cameras}) needs the GPU back end; poses are kept fixed.")
   }
   if (isTRUE(verbose)) {
     cli::cli_alert_info("Preparing training views (downsample factor: {downsample}x)...")
@@ -2068,6 +2191,10 @@ gs_crop <- function(splat,
 #' @param device_id GPU device ID (default `-1` for auto).
 #' @param dir Model directory (default [pliman_model_dir()]).
 #' @param verbose Logical. Print progress messages (default `TRUE`).
+#' @param views_per_pass Integer. Maximum number of views inferred jointly by Depth
+#'   Anything 3; more views are processed in overlapping passes aligned through their
+#'   shared views. `NULL` (default) chooses it from the model and the engine. See
+#'   [image_depth_dl()].
 #' @return A `gaussian_splat` object with `cameras` (`extrinsics`, `intrinsics`)
 #'   attached.
 #' @export
@@ -2087,7 +2214,8 @@ gs_from_depth <- function(images,
                           engine = c("gpu", "cpu"),
                           device_id = -1,
                           dir = pliman_model_dir(),
-                          verbose = TRUE) {
+                          verbose = TRUE,
+                          views_per_pass = NULL) {
   engine <- match.arg(engine)
   img_items <- if (is.list(images) && !inherits(images, c("Image", "image"))) {
     images
@@ -2115,7 +2243,8 @@ gs_from_depth <- function(images,
     device_id = device_id,
     verbose = verbose,
     plot = FALSE,
-    dir = dir
+    dir = dir,
+    views_per_pass = views_per_pass
   )
   if (inherits(depth_res, c("Image", "image"))) {
     depth_res <- list(depth_res)
@@ -2240,9 +2369,10 @@ gs_from_da3 <- gs_from_depth
 #'   variance to avoid motion-blurred frames.
 #' @param oversample Numeric (> 1). Candidate multiplier used per temporal bin
 #'   when `smart_select = TRUE`. Defaults to `3L`.
-#' @param max_views Numeric/Integer. Safety cap on the maximum number of views
-#'   passed jointly to Depth Anything 3 (whose multi-view attention scales
-#'   quadratically in memory). Defaults to `24L`. Set `Inf` to disable.
+#' @param max_views Numeric/Integer. Cap on the number of keyframes reconstructed.
+#'   Defaults to `24L`. Set `Inf` to disable. The views are inferred by Depth Anything
+#'   3 in passes of `views_per_pass` views, so this cap no longer bounds the memory of
+#'   a single pass.
 #' @param model Depth Anything 3 model name or `.onnx` path passed to
 #'   [gs_from_depth()]. Defaults to `"depth-anything-v3-small"`.
 #' @param conf_threshold Minimum per-pixel DA3 confidence required to keep a 3D
@@ -2259,7 +2389,9 @@ gs_from_da3 <- gs_from_depth
 #' @param downsample Numeric. Image downsample factor during [gs_fit()]
 #'   optimization. Defaults to `2L`.
 #' @param sh_degree Integer. Spherical harmonics degree (`0` to `3`) when
-#'   `fit = TRUE`. Defaults to `3L`.
+#'   `fit = TRUE`. Defaults to `3L`; when it is not given and fewer than 12 views are
+#'   used, `1L` is used instead, because with few views the higher degrees produce
+#'   false colours in views far from the recorded ones.
 #' @param save_ply Logical or character path. If `TRUE` (default when
 #'   `output_dir` is provided), exports the 3DGS `.ply` file; if a character
 #'   path is provided, writes directly to that path.
@@ -2289,6 +2421,9 @@ gs_from_da3 <- gs_from_depth
 #'   pipeline in the background via `rstudioapi::jobRunScript()`. Defaults to
 #'   `FALSE`.
 #' @param verbose Logical. Print step-by-step progress messages (default `TRUE`).
+#' @param views_per_pass Integer. Maximum number of views inferred jointly by Depth
+#'   Anything 3 (passed to [gs_from_depth()]); `NULL` (default) chooses it from the
+#'   model and the engine. Lower it if Depth Anything 3 runs out of GPU memory.
 #' @param ... Additional arguments forwarded to [gs_fit()] or [gs_viewer()].
 #'
 #' @return Invisibly returns a `gaussian_splat` object (trained when `fit = TRUE`)
@@ -2343,6 +2478,7 @@ gs_from_video <- function(video,
                           dir = pliman_model_dir(),
                           as_job = FALSE,
                           verbose = TRUE,
+                          views_per_pass = NULL,
                           ...) {
   backend <- match.arg(backend)
   engine <- match.arg(engine)
@@ -2399,7 +2535,8 @@ gs_from_video <- function(video,
           sh_degree = sh_degree, save_ply = save_ply, save_rds = save_rds,
           save_viewer = save_viewer, keep_frames = keep_frames, viewer = viewer,
           backend = backend, engine = engine, device = device, device_id = device_id,
-          threads = threads, dir = dir, as_job = FALSE, verbose = verbose
+          threads = threads, dir = dir, as_job = FALSE, verbose = verbose,
+          views_per_pass = views_per_pass
         ),
         dots
       )
@@ -2506,7 +2643,7 @@ gs_from_video <- function(video,
 
   if (!is.null(max_views) && is.finite(max_views) && n_target > as.integer(max_views)) {
     cli::cli_alert_warning(
-      "Requested {n_target} views ({sampling_desc}) exceeds {.arg max_views} = {as.integer(max_views)}; capping to {as.integer(max_views)} to keep Depth Anything 3 VRAM usage safe. Set {.arg max_views = Inf} to override."
+      "Requested {n_target} views ({sampling_desc}) exceeds {.arg max_views} = {as.integer(max_views)}; capping to {as.integer(max_views)}. Set {.arg max_views = Inf} to override."
     )
     n_target <- as.integer(max_views)
   }
@@ -2643,7 +2780,8 @@ gs_from_video <- function(video,
     engine = engine,
     device_id = device_id,
     dir = dir,
-    verbose = verbose
+    verbose = verbose,
+    views_per_pass = views_per_pass
   )
 
   cams_saved <- splat$cameras %||% attr(splat, "cameras")
@@ -2664,6 +2802,21 @@ gs_from_video <- function(video,
 
   # 6. Optional 3D Gaussian Splatting optimization
   if (isTRUE(fit)) {
+    n_views <- nrow(selected_frames)
+    if (n_views < 15L) {
+      cli::cli_alert_warning(paste0(
+        "Only {n_views} view{?s} for 3D Gaussian splatting: the trained scene will look right ",
+        "only close to the recorded camera path, and Gaussians stretched along the viewing rays ",
+        "will appear from other angles. Use more views (smaller {.arg every_sec}, or ",
+        "{.arg n_frames} up to {.arg max_views}) and, if possible, record around the object."
+      ))
+    }
+    if (missing(sh_degree) && n_views < 12L && sh_degree > 1L) {
+      sh_degree <- 1L
+      if (isTRUE(verbose)) {
+        cli::cli_alert_info("Using {.code sh_degree = 1} with {n_views} views: higher degrees let colours change with the viewing angle and produce false colours (often blue or purple) in views far from the recorded ones. Set {.arg sh_degree} to override.")
+      }
+    }
     fit_formal_names <- names(formals(gs_fit))
     fit_extra <- dots[names(dots) %in% fit_formal_names]
     fit_extra <- fit_extra[setdiff(names(fit_extra), c("images", "cameras", "splat", "as_job"))]
@@ -2685,7 +2838,12 @@ gs_from_video <- function(video,
     attr(splat, "cameras") <- splat$cameras
     splat$images <- selected_frames$file
     attr(splat, "images") <- frames_dir
-    splat$extrinsics <- exts_saved
+    # Keep the extrinsics in step with the (possibly refined) training cameras
+    splat$extrinsics <- if (length(splat$cameras) == length(exts_saved)) {
+      lapply(splat$cameras, function(cm) cbind(cm$R, cm$t))
+    } else {
+      exts_saved
+    }
     splat$intrinsics <- ints_saved
   }
 

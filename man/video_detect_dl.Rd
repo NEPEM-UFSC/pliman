@@ -97,6 +97,8 @@ video_detect_dl(
   tracker = c("ocsort_byte", "ocsort", "bytetrack", "sort", "simple"),
   tracker_control = list(),
   bitrate = NULL,
+  first_plane = FALSE,
+  first_plane_every = 1L,
   ...
 )
 
@@ -192,6 +194,8 @@ video_detect(
   tracker = c("ocsort_byte", "ocsort", "bytetrack", "sort", "simple"),
   tracker_control = list(),
   bitrate = NULL,
+  first_plane = FALSE,
+  first_plane_every = 1L,
   ...
 )
 }
@@ -467,6 +471,30 @@ frames with many annotations (hundreds of boxes over the whole frame) are
 compressed harder and show block artifacts; raise it when frames will be
 extracted for figures (e.g. with \code{\link[=frame_to_img]{frame_to_img()}}). Applies to the native
 Windows (Media Foundation) writer; ignored by the \code{av} fallback.}
+
+\item{first_plane}{Logical or numeric. If \code{TRUE}, keeps only the detections on the
+first (front) plane of the scene, e.g. the ends of the logs on the face of a stack,
+discarding objects visible behind it (other stacks, logs deeper in the scene). Each
+inferred frame is also run through Depth Anything V2 (relative disparity, see
+\code{\link[=image_depth_dl]{image_depth_dl()}}) and the median disparity inside the central half of each box is
+computed. Because inverse depth is linear in the image coordinates for a planar
+surface, a plane fitted to the disparity of the boxes describes the front face even
+when it is seen obliquely; detections are split into front and back groups (Otsu
+threshold on the raw disparity or on the residuals to that plane, whichever is
+clearer) and the back group is removed only when the two groups are well separated.
+A number sets that separation (difference of the group means divided by the pooled
+standard deviation; \code{TRUE} uses \code{5}): lower values remove objects closer to the
+front face, higher values act only on clearly distinct planes. Frames with fewer
+than 8 detections are not filtered. The filter is applied before tracking and
+counting. The depth model (input with the longer side at 308 px) adds the cost of
+a second network to every inferred frame, which depends on the hardware (GPU via
+DirectML when \code{engine = "gpu"}); see \code{first_plane_every}. Defaults to \code{FALSE}.}
+
+\item{first_plane_every}{Integer. With \code{first_plane}, the depth map is estimated on
+one inferred frame out of \code{first_plane_every} and reused for the following ones,
+which speeds up the filter roughly by that factor. Values of 2-5 suit videos in
+which the camera moves slowly relative to the frame rate; with fast motion the
+boxes drift away from the reused depth map. Defaults to \code{1} (every inferred frame).}
 
 \item{...}{Additional arguments passed to graphics plotting functions or aliases
 (\code{camera}, \code{cam}, \code{device}, \code{infer}, \code{inference}, \code{save}, \code{return_df}, \code{return_detections}).}

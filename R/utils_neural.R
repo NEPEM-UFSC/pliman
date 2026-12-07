@@ -6613,6 +6613,20 @@ plot_yolo_heatmap <- function(img,
 #' @param show_mask Deprecated. If `TRUE`, equivalent to `type = "mask"`.
 #' @param imgsz Target input image resolution for YOLO segmentation inference (e.g., `640`, `960`, or `1024`).
 #'   If `NULL` (default), inferred automatically from the model or defaults to `640`.
+#' @param first_plane Logical or numeric. If `TRUE`, keeps only the objects on the first
+#'   (front) plane of the scene, e.g. the ends of the logs on the face of a stack,
+#'   discarding objects visible behind it. The image is run through Depth Anything V2
+#'   (relative disparity, see [image_depth_dl()]) and the median disparity inside the
+#'   central half of each box is computed; because inverse depth is linear in the image
+#'   coordinates for a planar surface, a plane fitted to these values describes the
+#'   front face even when it is seen obliquely. Objects are split into front and back
+#'   groups (Otsu threshold on the raw disparity or on the residuals to that plane,
+#'   whichever is clearer) and the back group is removed only when the two groups are
+#'   well separated. A number sets that separation (difference of the group means
+#'   divided by the pooled standard deviation; `TRUE` uses `5`): lower values also
+#'   remove objects slightly behind the front face. Images with fewer than 8 objects are
+#'   not filtered; semantic segmentation models are not affected. Defaults to `FALSE`. See also the same argument of
+#'   [video_detect_dl()].
 #'
 #' @return
 #'   * If `mask = FALSE` and `bbox = TRUE`: A data frame containing the bounding box coordinates
@@ -6777,8 +6791,10 @@ image_segment_dl <- function(img,
                              plot = TRUE,
                              dir = pliman_model_dir(),
                              imgsz = NULL,
+                             first_plane = FALSE,
                              ...) {
   engine_specified <- !missing(engine)
+  fp_separation <- .first_plane_separation(first_plane)
   # Box outline width: `lwd` when given; otherwise 2 (the default lwd = 1 is meant for
   # mask contours and would draw very thin boxes)
   # (`box_lwd` in `...` is used internally to keep this choice in recursive calls)
@@ -6886,6 +6902,7 @@ image_segment_dl <- function(img,
                        plot = FALSE,
                        dir = dir,
                        imgsz = imgsz,
+                       first_plane = first_plane,
                        ...)
     })
     return(res)
@@ -7208,6 +7225,13 @@ image_segment_dl <- function(img,
           gs_res$summary <- "0 objects detected"
         }
       }
+    }
+
+    if (is.finite(fp_separation) && !is.null(gs_res) && !isTRUE(gs_res$is_semantic) &&
+        is.data.frame(gs_res$boxes) && nrow(gs_res$boxes) > 0L) {
+      keep_fp <- .first_plane_image(mat, gs_res$boxes, fp_separation, engine = engine, threads = threads,
+                                    device_id = device_id, dir = dir, verbose = verbose)
+      gs_res <- .subset_instances(gs_res, keep_fp)
     }
 
     if (!is.null(pad) && any(pad != 0) && !is.null(gs_res$boxes) && nrow(gs_res$boxes) > 0L) {
@@ -7963,6 +7987,205 @@ image_remove_bg <- function(img,
                      ...)
 }
 
+# Number of Depth Anything 3 views inferred jointly in one pass. The global attention
+# layers materialise a (heads x N x N) matrix, N = views x 1369 tokens at 518 px, which
+# with DirectML must stay small: on a 4 GB GTX 1650, 6 views of the small model may hang
+# the GPU (Windows TDR) and 23 views fail outright, whereas 4 views run reliably.
+.da3_views_per_pass <- function(views_per_pass, model_str, model_file, use_gpu,
+                                tokens_per_view = 1369) {
+  if (!is.null(views_per_pass)) {
+    if (!is.numeric(views_per_pass) || length(views_per_pass) != 1L || views_per_pass < 2) {
+      cli::cli_abort("{.arg views_per_pass} must be a single number >= 2.")
+    }
+    return(if (is.finite(views_per_pass)) as.integer(views_per_pass) else .Machine$integer.max)
+  }
+  is_base <- grepl("base|large|giant", tolower(paste(model_str, basename(model_file))))
+  base_n <- if (isTRUE(use_gpu)) {
+    if (is_base) 3L else 4L
+  } else {
+    if (is_base) 5L else 8L
+  }
+  # The budgets above are for square 518 px inputs (1369 tokens per view); keep the
+  # same total number of tokens per pass for smaller (aspect-preserving) inputs.
+  max(2L, as.integer(floor(base_n * 1369 / max(1, tokens_per_view))))
+}
+
+# Depth Anything 3 input size: the longer side is resized to `process_res` and both
+# sides are rounded to multiples of the 14 px ViT patch, preserving the aspect ratio as
+# in the reference implementation. Stretching a 16:9 frame to a square distorts the
+# geometry the network sees, so depth, focal length (fx != fy) and poses become
+# inconsistent across views.
+.da3_input_size <- function(w, h, process_res = 504L, patch = 14L) {
+  s <- process_res / max(w, h)
+  c(w = max(patch, as.integer(round(w * s / patch) * patch)),
+    h = max(patch, as.integer(round(h * s / patch) * patch)))
+}
+
+# Normalised NCHW planes (R, G, B; x fastest) of an image resized to in_w x in_h.
+.da3_preprocess <- function(m, in_w, in_h,
+                            mean = c(0.485, 0.456, 0.406),
+                            std = c(0.229, 0.224, 0.225)) {
+  d <- dim(m)
+  nch <- if (length(d) >= 3) d[3] else 1L
+  if (is.raw(m)) {
+    vs <- 1 / 255
+  } else {
+    vs <- if (max(m[seq_len(min(5000L, length(m)))], na.rm = TRUE) > 1.5) 1 / 255 else 1
+  }
+  unlist(lapply(1:3, function(k) {
+    ch <- if (nch >= 3) as.numeric(m[, , k]) else as.numeric(m)
+    ch <- ch * vs
+    dim(ch) <- d[1:2]
+    r <- .bilinear_resize_2d(ch, in_w, in_h)
+    (as.numeric(r) - mean[k]) / std[k]
+  }), use.names = FALSE)
+}
+
+# World points of a grid of pixels of one Depth Anything 3 view (depth is x-first,
+# E = [R | t] world-to-camera, K at the depth-map resolution).
+.da3_view_points <- function(depth, E, K, px, py) {
+  d <- depth[cbind(px, py)]
+  xc <- (px - 1 - K[1, 3]) * d / K[1, 1]
+  yc <- (py - 1 - K[2, 3]) * d / K[2, 2]
+  pc <- rbind(xc, yc, d) - E[1:3, 4]
+  t(crossprod(E[1:3, 1:3], pc))
+}
+
+# Similarity transform X_A = s R X_B + T between two reconstructions of the same views
+# (the global one, A, and a new pass, B), from the 3D points of a pixel grid in every
+# shared view (Umeyama, 1991). Points are weighted by inverse depth, so the far
+# background, whose depth is least reliable, counts less, and outliers are trimmed
+# iteratively. Returns NULL when poses or intrinsics are missing.
+.da3_align_sim3 <- function(A, B, grid = 48L, iters = 4L) {
+  XA <- XB <- NULL
+  w <- NULL
+  for (k in seq_along(A)) {
+    a <- A[[k]]; b <- B[[k]]
+    if (is.null(a$E) || is.null(b$E) || is.null(a$K) || is.null(b$K)) return(NULL)
+    W <- nrow(a$depth); H <- ncol(a$depth)
+    st <- max(1L, as.integer(floor(sqrt(W * H) / grid)))
+    g <- expand.grid(x = seq(1L, W, by = st), y = seq(1L, H, by = st))
+    da <- a$depth[cbind(g$x, g$y)]
+    db <- b$depth[cbind(g$x, g$y)]
+    ok <- is.finite(da) & is.finite(db) & da > 0 & db > 0
+    if (!is.null(a$conf) && !is.null(b$conf)) {
+      cf <- pmin(a$conf[cbind(g$x, g$y)], b$conf[cbind(g$x, g$y)])
+      ok <- ok & is.finite(cf) & cf >= stats::quantile(cf[ok], 0.3, na.rm = TRUE)
+    }
+    if (sum(ok) < 10L) next
+    XA <- rbind(XA, .da3_view_points(a$depth, a$E, a$K, g$x[ok], g$y[ok]))
+    XB <- rbind(XB, .da3_view_points(b$depth, b$E, b$K, g$x[ok], g$y[ok]))
+    w <- c(w, 1 / da[ok])
+  }
+  if (is.null(XA) || nrow(XA) < 10L) return(NULL)
+  keep <- rep(TRUE, nrow(XA))
+  fit <- NULL
+  for (it in seq_len(iters)) {
+    ww <- w[keep] / sum(w[keep])
+    ma <- colSums(XA[keep, , drop = FALSE] * ww)
+    mb <- colSums(XB[keep, , drop = FALSE] * ww)
+    A0 <- sweep(XA[keep, , drop = FALSE], 2, ma)
+    B0 <- sweep(XB[keep, , drop = FALSE], 2, mb)
+    S <- crossprod(A0 * ww, B0)
+    sv <- svd(S)
+    D <- diag(c(1, 1, sign(det(sv$u %*% t(sv$v)))))
+    R <- sv$u %*% D %*% t(sv$v)
+    s <- sum(sv$d * diag(D)) / sum(ww * rowSums(B0^2))
+    Tr <- ma - s * as.numeric(R %*% mb)
+    fit <- list(s = s, R = R, T = Tr)
+    if (it == iters) break
+    res <- sqrt(rowSums((XA - (s * XB %*% t(R) + matrix(Tr, nrow(XB), 3, byrow = TRUE)))^2)) * w
+    thr <- 2.5 * stats::median(res[keep])
+    keep_new <- res <= thr
+    if (sum(keep_new) < 10L) break
+    keep <- keep_new
+  }
+  if (!is.finite(fit$s) || fit$s <= 0) return(NULL)
+  fit
+}
+
+# Run Depth Anything 3 on more views than fit in one pass. Passes of `pass_n` ordered
+# views overlap by `overlap` views; each pass is mapped into the frame of the first pass
+# by the similarity transform (scale, rotation, translation) that best aligns the 3D
+# points of all shared views as reconstructed by both (see .da3_align_sim3()). With
+# X_A = s R X_B + T, a view [R_v | t_v] of the new pass becomes [R_v R' | s t_v - R_v R' T].
+.da3_run_chunked <- function(run_views, n_views, pass_n, overlap = 2L, verbose = TRUE) {
+  pass_n <- max(2L, as.integer(pass_n))
+  overlap <- max(1L, min(as.integer(overlap), pass_n - 1L))
+  step <- pass_n - overlap
+  starts <- seq(1L, max(1L, n_views - overlap), by = step)
+  chunks <- list()
+  covered <- 0L
+  for (st in starts) {
+    idx <- st:min(n_views, st + pass_n - 1L)
+    if (max(idx) > covered) {
+      chunks[[length(chunks) + 1L]] <- idx
+      covered <- max(idx)
+    }
+    if (covered >= n_views) break
+  }
+  if (isTRUE(verbose)) {
+    cli::cli_alert_info("Running {n_views} views in {length(chunks)} passes of up to {pass_n} views ({overlap} shared between passes).")
+  }
+  out <- list(depth = vector("list", n_views), confidence = vector("list", n_views),
+              extrinsics = vector("list", n_views), intrinsics = vector("list", n_views))
+  done <- logical(n_views)
+  put <- function(r, j, g, E = NULL, s = 1) {
+    out$depth[[g]] <<- r$depth[[j]] * s
+    if (!is.null(r$confidence)) out$confidence[[g]] <<- r$confidence[[j]]
+    if (!is.null(r$intrinsics)) out$intrinsics[[g]] <<- r$intrinsics[[j]]
+    if (!is.null(r$extrinsics)) out$extrinsics[[g]] <<- if (is.null(E)) r$extrinsics[[j]] else E
+    done[g] <<- TRUE
+  }
+  for (ci in seq_along(chunks)) {
+    idx <- chunks[[ci]]
+    r <- run_views(idx)
+    if (ci == 1L) {
+      for (j in seq_along(idx)) put(r, j, idx[j])
+      next
+    }
+    shared <- idx[done[idx]]
+    loc <- match(shared, idx)
+    sim <- .da3_align_sim3(
+      A = lapply(shared, function(g) list(depth = out$depth[[g]], conf = out$confidence[[g]],
+                                          E = out$extrinsics[[g]], K = out$intrinsics[[g]])),
+      B = lapply(loc, function(j) list(depth = r$depth[[j]], conf = r$confidence[[j]],
+                                       E = r$extrinsics[[j]], K = r$intrinsics[[j]]))
+    )
+    if (is.null(sim)) {
+      # No poses: fall back to the depth scale only
+      ratios <- vapply(seq_along(shared), function(k) {
+        a <- out$depth[[shared[k]]]
+        b <- r$depth[[loc[k]]]
+        ok <- is.finite(a) & is.finite(b) & a > 0 & b > 0
+        if (!any(ok)) NA_real_ else stats::median(a[ok] / b[ok])
+      }, numeric(1))
+      s <- stats::median(ratios, na.rm = TRUE)
+      if (!is.finite(s) || s <= 0) s <- 1
+      for (j in seq_along(idx)) if (!done[idx[j]]) put(r, j, idx[j], s = s)
+      next
+    }
+    # World of the pass (B) -> global world (A): X_A = s R X_B + T. A camera [R_v | t_v]
+    # of the pass becomes [R_v R' | s t_v - R_v R' T] and its depth s * depth.
+    s <- sim$s; Rs <- sim$R; Ts <- sim$T
+    for (j in seq_along(idx)) {
+      g <- idx[j]
+      if (done[g]) next
+      Ev <- r$extrinsics[[j]]
+      Rv <- Ev[1:3, 1:3]; tv <- Ev[1:3, 4]
+      M <- Rv %*% t(Rs)
+      E_new <- Ev
+      E_new[1:3, 1:3] <- M
+      E_new[1:3, 4] <- as.numeric(s * tv - M %*% Ts)
+      put(r, j, g, E = E_new, s = s)
+    }
+  }
+  if (all(vapply(out$confidence, is.null, logical(1)))) out$confidence <- NULL
+  if (all(vapply(out$extrinsics, is.null, logical(1)))) out$extrinsics <- NULL
+  if (all(vapply(out$intrinsics, is.null, logical(1)))) out$intrinsics <- NULL
+  out
+}
+
 #' Estimate Relative 3D Depth with Depth Anything (V2 & V3)
 #'
 #' Estimates a dense 3D depth map from one or more 2D RGB images using
@@ -8018,6 +8241,20 @@ image_remove_bg <- function(img,
 #'   model is used, `TRUE` (default) runs joint multi-view inference across all images
 #'   simultaneously for 3D-consistent depth and relative camera poses; `FALSE` processes
 #'   each image independently.
+#' @param views_per_pass Integer. Depth Anything 3 only: maximum number of views
+#'   inferred jointly in one pass. As in the reference implementation, Depth Anything 3
+#'   receives each view with its aspect ratio preserved (longer side 504 px, both sides
+#'   multiples of the 14 px patch; e.g. 504 x 280 for 16:9 video). The memory of the
+#'   joint (cross-view) attention grows with the square of the total number of image
+#'   tokens; on a 4 GB GPU (GTX 1650, DirectML) four square 518 px views of the small
+#'   model run in one pass, whereas six may hang the GPU. When more views are given,
+#'   they are processed in passes of `views_per_pass` views in which consecutive passes
+#'   share two views; each pass is then brought into the coordinate frame and depth
+#'   scale of the first one by the similarity transform that best aligns the 3D points
+#'   of the shared views. Views should therefore be ordered (e.g. video frames), and
+#'   some drift may accumulate along many passes. `NULL` (default) keeps the number of
+#'   tokens per pass of 4 / 3 square views (small / base model) on the GPU and 8 / 5
+#'   on the CPU, i.e. 7 / 5 (GPU) and 15 / 9 (CPU) views of a 16:9 video.
 #' @param threads Number of CPU threads (default 0 for auto-tuning).
 #' @param engine Execution engine: `"cpu"` or `"gpu"` (DirectML).
 #' @param device_id GPU device ID (default -1 for auto).
@@ -8047,6 +8284,7 @@ image_depth_dl <- function(img,
                            verbose = TRUE,
                            plot = TRUE,
                            dir = pliman_model_dir(),
+                           views_per_pass = NULL,
                            ...) {
   engine <- match.arg(engine)
   model_str <- if (is.character(model)) .resolve_model_name(model[1]) else "depth-anything-v2"
@@ -8136,6 +8374,10 @@ image_depth_dl <- function(img,
     n_views <- length(mats)
     orig_ws <- vapply(mats, function(m) as.integer(dim(m)[1]), integer(1))
     orig_hs <- vapply(mats, function(m) as.integer(dim(m)[2]), integer(1))
+    # One input size for all views (a pass is a single tensor), from the first view
+    da3_size <- .da3_input_size(orig_ws[1], orig_hs[1])
+    da3_w <- da3_size[["w"]]
+    da3_h <- da3_size[["h"]]
 
     if (isTRUE(verbose)) {
       lbl_v <- if (n_views > 1L) sprintf(" (%d views)", n_views) else ""
@@ -8145,31 +8387,45 @@ image_depth_dl <- function(img,
       )
     }
 
-    tensors <- unlist(lapply(mats, function(m) {
-      .preprocess_nchw(
-        m,
-        target_size = in_size,
-        mean = c(0.485, 0.456, 0.406),
-        std = c(0.229, 0.224, 0.225),
-        letterbox = FALSE
+    run_views <- function(idx) {
+      tensors <- unlist(lapply(mats[idx], .da3_preprocess, in_w = da3_w, in_h = da3_h),
+                        use.names = FALSE)
+      tryCatch(
+        .with_gpu_fallback(function(gpu) {
+          run_depth_anything_v3_cpp(
+            tensor_vec = tensors,
+            n_views = length(idx),
+            in_w = da3_w,
+            in_h = da3_h,
+            orig_w = orig_ws[idx],
+            orig_h = orig_hs[idx],
+            model_path = model_file,
+            lib_path = lib_path,
+            num_threads = as.integer(threads),
+            use_gpu = gpu,
+            device_id = as.integer(device_id)
+          )
+        }, use_gpu = use_gpu, what = "Depth Anything 3 estimation"),
+        error = function(e) {
+          if (length(idx) > 1L &&
+              grepl("Non-zero status|MatMul|alloc|memory|80070057|8007000E", conditionMessage(e), ignore.case = TRUE)) {
+            cli::cli_abort(c(
+              "Depth Anything 3 failed on {length(idx)} views at once: {conditionMessage(e)}",
+              "i" = "Joint attention over many views needs a lot of memory; try a smaller {.arg views_per_pass} (e.g. {max(2L, length(idx) %/% 2L)})."
+            ), call = NULL)
+          }
+          stop(e)
+        }
       )
-    }), use.names = FALSE)
+    }
 
-    v3_res <- .with_gpu_fallback(function(gpu) {
-      run_depth_anything_v3_cpp(
-        tensor_vec = tensors,
-        n_views = n_views,
-        in_w = in_size,
-        in_h = in_size,
-        orig_w = orig_ws,
-        orig_h = orig_hs,
-        model_path = model_file,
-        lib_path = lib_path,
-        num_threads = as.integer(threads),
-        use_gpu = gpu,
-        device_id = as.integer(device_id)
-      )
-    }, use_gpu = use_gpu, what = "Depth Anything 3 estimation")
+    pass_n <- .da3_views_per_pass(views_per_pass, model_str, model_file, use_gpu,
+                                  tokens_per_view = (da3_w / 14) * (da3_h / 14))
+    if (n_views <= pass_n) {
+      v3_res <- run_views(seq_len(n_views))
+    } else {
+      v3_res <- .da3_run_chunked(run_views, n_views, pass_n, verbose = verbose)
+    }
 
     out_list <- vector("list", n_views)
     for (v in seq_len(n_views)) {
@@ -8438,6 +8694,20 @@ image_features_dl <- function(img,
 #' @param max_det Integer. Maximum number of detections kept after non-maximum suppression
 #'   (highest scores first). \code{0} (default) keeps all detections, which is the right
 #'   choice for dense scenes such as seed or grain counting.
+#' @param first_plane Logical or numeric. If `TRUE`, keeps only the objects on the first
+#'   (front) plane of the scene, e.g. the ends of the logs on the face of a stack,
+#'   discarding objects visible behind it. The image is run through Depth Anything V2
+#'   (relative disparity, see [image_depth_dl()]) and the median disparity inside the
+#'   central half of each box is computed; because inverse depth is linear in the image
+#'   coordinates for a planar surface, a plane fitted to these values describes the
+#'   front face even when it is seen obliquely. Objects are split into front and back
+#'   groups (Otsu threshold on the raw disparity or on the residuals to that plane,
+#'   whichever is clearer) and the back group is removed only when the two groups are
+#'   well separated. A number sets that separation (difference of the group means
+#'   divided by the pooled standard deviation; `TRUE` uses `5`): lower values also
+#'   remove objects slightly behind the front face. Images with fewer than 8 objects are
+#'   not filtered; YOLO-World models are not affected. Defaults to `FALSE`. See also the same argument of
+#'   [video_detect_dl()].
 #' @param ... Additional arguments passed to [graphics::plot()].
 #' @return A data frame containing detected bounding boxes (`id`, `xmin`, `ymin`, `xmax`, `ymax`, `label`, `score`),
 #'   with `summary` and `counts` stored as attributes. If `return_features = TRUE`, `features` (an \eqn{N \times D} matrix)
@@ -8512,8 +8782,10 @@ image_detect_dl <- function(img,
                             dir = pliman_model_dir(),
                             imgsz = NULL,
                             max_det = 0,
+                            first_plane = FALSE,
                             ...) {
   dots <- list(...)
+  fp_separation <- .first_plane_separation(first_plane)
   if (is.null(imgsz)) {
     if ("imgz" %in% names(dots)) imgsz <- dots$imgz
     if ("img_size" %in% names(dots)) imgsz <- dots$img_size
@@ -8564,7 +8836,7 @@ image_detect_dl <- function(img,
                       return_features = return_features, feature_model = feature_model, plot_features = plot_features,
                       filter_nested = filter_nested,
                       threads = threads, engine = engine, device_id = device_id, verbose = verbose, plot = FALSE,
-                      dir = dir, imgsz = imgsz, max_det = max_det, ...)
+                      dir = dir, imgsz = imgsz, max_det = max_det, first_plane = first_plane, ...)
     })
     return(res)
   }
@@ -8694,6 +8966,12 @@ image_detect_dl <- function(img,
       res$counts <- data.frame(class = character(0), count = integer(0), stringsAsFactors = FALSE)
       res$summary <- "0 objects"
     }
+  }
+
+  if (is.finite(fp_separation) && is.data.frame(res$boxes) && nrow(res$boxes) > 0L) {
+    keep_fp <- .first_plane_image(mat, res$boxes, fp_separation, engine = engine, threads = threads,
+                                  device_id = device_id, dir = dir, verbose = verbose)
+    res <- .subset_instances(res, keep_fp)
   }
 
   if (isTRUE(verbose)) {
