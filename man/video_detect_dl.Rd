@@ -489,7 +489,9 @@ A number sets that separation (difference of the group means divided by the pool
 standard deviation; \code{TRUE} uses \code{5}): lower values remove objects closer to the
 front face, higher values act only on clearly distinct planes. Frames with fewer
 than 8 detections are not filtered. The filter is applied before tracking and
-counting. The depth model (input with the longer side at 308 px) adds the cost of
+counting. With \code{roi} in the default \code{roi_mode = "crop"}, depth is
+estimated on the same crop as the detections, so the whole depth input covers the
+region of interest. The depth model (input with the longer side at 308 px) adds the cost of
 a second network to every inferred frame, which depends on the hardware (GPU via
 DirectML when \code{engine = "gpu"}); see \code{first_plane_every}. Defaults to \code{FALSE}.}
 

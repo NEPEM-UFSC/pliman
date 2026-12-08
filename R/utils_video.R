@@ -1254,7 +1254,9 @@ video_tracker_control <- function(motion = NULL,
 #'   standard deviation; `TRUE` uses `5`): lower values remove objects closer to the
 #'   front face, higher values act only on clearly distinct planes. Frames with fewer
 #'   than 8 detections are not filtered. The filter is applied before tracking and
-#'   counting. The depth model (input with the longer side at 308 px) adds the cost of
+#'   counting. With `roi` in the default `roi_mode = "crop"`, depth is
+#'   estimated on the same crop as the detections, so the whole depth input covers the
+#'   region of interest. The depth model (input with the longer side at 308 px) adds the cost of
 #'   a second network to every inferred frame, which depends on the hardware (GPU via
 #'   DirectML when `engine = "gpu"`); see `first_plane_every`. Defaults to `FALSE`.
 #' @param first_plane_every Integer. With `first_plane`, the depth map is estimated on
@@ -3041,7 +3043,18 @@ video_detect_dl <- function(video = 0,
             }
           }
           if (!is.null(fp_ctx) && nrow(raw_res$boxes) >= 8L) {
-            keep_fp <- .first_plane_filter(bm, raw_res$boxes, orig_w, orig_h, fp_ctx, fp_separation)
+            # With a cropped ROI, depth is estimated on the same crop the detector saw: the
+            # depth model then spends its whole input resolution on the region of interest,
+            # and its relative scale is not set by distant scenery outside it, which can
+            # compress the gap between a stack and the one behind it.
+            if (use_crop) {
+              fp_boxes <- raw_res$boxes
+              fp_boxes[, c(1, 3)] <- fp_boxes[, c(1, 3)] - crop_coords[1]
+              fp_boxes[, c(2, 4)] <- fp_boxes[, c(2, 4)] - crop_coords[2]
+              keep_fp <- .first_plane_filter(bm_feed, fp_boxes, feed_w, feed_h, fp_ctx, fp_separation)
+            } else {
+              keep_fp <- .first_plane_filter(bm, raw_res$boxes, orig_w, orig_h, fp_ctx, fp_separation)
+            }
             raw_res$boxes <- raw_res$boxes[keep_fp, , drop = FALSE]
             raw_res$scores <- raw_res$scores[keep_fp]
             raw_res$class_ids <- raw_res$class_ids[keep_fp]
@@ -3942,7 +3955,18 @@ video_detect_dl <- function(video = 0,
             }
           }
           if (!is.null(fp_ctx) && nrow(raw_res$boxes) >= 8L) {
-            keep_fp <- .first_plane_filter(bm, raw_res$boxes, src_w, src_h, fp_ctx, fp_separation)
+            # With a cropped ROI, depth is estimated on the same crop the detector saw: the
+            # depth model then spends its whole input resolution on the region of interest,
+            # and its relative scale is not set by distant scenery outside it, which can
+            # compress the gap between a stack and the one behind it.
+            if (use_crop) {
+              fp_boxes <- raw_res$boxes
+              fp_boxes[, c(1, 3)] <- fp_boxes[, c(1, 3)] - crop_coords[1]
+              fp_boxes[, c(2, 4)] <- fp_boxes[, c(2, 4)] - crop_coords[2]
+              keep_fp <- .first_plane_filter(bm_feed, fp_boxes, feed_w, feed_h, fp_ctx, fp_separation)
+            } else {
+              keep_fp <- .first_plane_filter(bm, raw_res$boxes, src_w, src_h, fp_ctx, fp_separation)
+            }
             raw_res$boxes <- raw_res$boxes[keep_fp, , drop = FALSE]
             raw_res$scores <- raw_res$scores[keep_fp]
             raw_res$class_ids <- raw_res$class_ids[keep_fp]

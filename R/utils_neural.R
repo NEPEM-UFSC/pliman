@@ -8227,7 +8227,7 @@ image_remove_bg <- function(img,
 #'   Options include `"spectral"` (default), `"viridis"`, `"magma"`, `"inferno"`,
 #'   `"plasma"`, or a custom vector of colors (from the low to the high end of the
 #'   visualized values). `"spectral"` is the matplotlib "Spectral" scale used by
-#'   Marigold, oriented so that near is red and far is blue for every model
+#'   Marigold, oriented so that near is red and far is purple for every model
 #'   (disparity of V2, direct depth of DA3).
 #' @param invert Logical. If `TRUE`, inverts the colorized depth visualization
 #'   (without altering `attr(res, "depth")`). Defaults to `FALSE`. Note that

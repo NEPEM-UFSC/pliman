@@ -34,7 +34,7 @@ for metric/direct depth, multi-view consistency, and 3D reconstruction.}
 Options include \code{"spectral"} (default), \code{"viridis"}, \code{"magma"}, \code{"inferno"},
 \code{"plasma"}, or a custom vector of colors (from the low to the high end of the
 visualized values). \code{"spectral"} is the matplotlib "Spectral" scale used by
-Marigold, oriented so that near is red and far is blue for every model
+Marigold, oriented so that near is red and far is purple for every model
 (disparity of V2, direct depth of DA3).}
 
 \item{invert}{Logical. If \code{TRUE}, inverts the colorized depth visualization
