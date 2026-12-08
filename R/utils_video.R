@@ -707,21 +707,54 @@ frame_to_img <- function(video,
     n <- nrow(df)
     has_id <- isTRUE(tracked) && "id" %in% names(df) && n > 0L && all(!is.na(df$id) & df$id > 0L)
     match_prev <- rep(NA_integer_, n)
+    # Greedy matching by decreasing IoU. The candidate pairs (few per box) are sorted
+    # once and taken in order, instead of searching the whole matrix for its maximum
+    # once per match, which was O(n^3) and took ~1 s per frame with ~500 boxes.
+    match_iou <- function(prev) {
+      mp <- rep(NA_integer_, n)
+      iou <- iou_mat(df, prev)
+      iou[outer(df$label, prev$label, "!=")] <- 0
+      iou[iou < cfg$min_iou] <- 0
+      k <- which(iou > 0)
+      if (length(k)) {
+        k <- k[order(iou[k], decreasing = TRUE)]
+        pi <- (k - 1L) %% n + 1L
+        pj <- (k - 1L) %/% n + 1L
+        used_j <- logical(nrow(prev))
+        for (t in seq_along(k)) {
+          i <- pi[t]; j <- pj[t]
+          if (is.na(mp[i]) && !used_j[j]) {
+            mp[i] <- j
+            used_j[j] <- TRUE
+          }
+        }
+      }
+      mp
+    }
+    # Global motion between frames (camera pan): median displacement of the matched
+    # boxes. The objects of the previous frame are moved by it before boxes are smoothed
+    # and missed objects are held, otherwise smoothed boxes lag behind the objects and
+    # held boxes stay where the objects were, "floating" over the scene.
+    shift_prev <- function(mp) {
+      m <- !is.na(mp)
+      if (sum(m) < 3L) return(FALSE)
+      j <- mp[m]
+      dx <- stats::median((df$xmin[m] + df$xmax[m]) / 2 - (st$xmin[j] + st$xmax[j]) / 2)
+      dy <- stats::median((df$ymin[m] + df$ymax[m]) / 2 - (st$ymin[j] + st$ymax[j]) / 2)
+      if (!is.finite(dx) || !is.finite(dy) || (abs(dx) < 0.5 && abs(dy) < 0.5)) return(FALSE)
+      st$xmin <<- st$xmin + dx; st$xmax <<- st$xmax + dx
+      st$ymin <<- st$ymin + dy; st$ymax <<- st$ymax + dy
+      TRUE
+    }
     if (!is.null(st) && nrow(st) > 0L && n > 0L) {
       if (has_id) {
         match_prev <- match(df$id, st$id, incomparables = NA)
+        shift_prev(match_prev)
       } else {
-        iou <- iou_mat(df, st)
-        iou[outer(df$label, st$label, "!=")] <- 0
-        iou[iou < cfg$min_iou] <- 0
-        while (any(iou > 0)) {
-          k <- which.max(iou)
-          i <- (k - 1L) %% n + 1L
-          j <- (k - 1L) %/% n + 1L
-          match_prev[i] <- j
-          iou[i, ] <- 0
-          iou[, j] <- 0
-        }
+        match_prev <- match_iou(st)
+        # with the motion compensated, match again: fast pans lower the overlap of the
+        # same object between frames and pair it with a neighbour
+        if (shift_prev(match_prev)) match_prev <- match_iou(st)
       }
     }
     key <- integer(n)
@@ -1345,8 +1378,11 @@ video_tracker_control <- function(motion = NULL,
 #'   (default `TRUE`). Detections are matched to the objects drawn on the previous frame
 #'   (by track ID when tracking, otherwise by IoU within the same class); the confidence
 #'   shown is an exponential moving average per object, boxes are lightly smoothed, an
-#'   object missed for a few frames is still drawn at its last box, and each object keeps
-#'   its colour when the order of the detections changes. Only the drawing is affected:
+#'   object missed for a few frames is still drawn where it is expected, and each object keeps
+#'   its colour when the order of the detections changes. The motion of the whole scene
+#'   between frames (e.g. a panning camera), the median displacement of the matched boxes,
+#'   is compensated, so smoothed and held boxes follow the objects instead of lagging
+#'   behind them. Only the drawing is affected:
 #'   the detections, tracks and counts returned are the raw per-frame values. Use `FALSE`
 #'   to draw the raw detections, or a list to tune it: `hold` (frames an undetected
 #'   object stays drawn, default `5`), `alpha_score` (weight of the new confidence,

@@ -7,7 +7,7 @@
 image_depth_dl(
   img,
   model = "depth-anything-v2",
-  col_palette = "magma",
+  col_palette = "spectral",
   invert = FALSE,
   disparity = FALSE,
   multiview = TRUE,
@@ -31,13 +31,19 @@ Use \code{"depth-anything-v2"} for sharpest 2D disparity maps, or DA3 models
 for metric/direct depth, multi-view consistency, and 3D reconstruction.}
 
 \item{col_palette}{Color palette used to visualize the depth map when \code{plot = TRUE}.
-Options include \code{"viridis"}, \code{"magma"}, \code{"inferno"}, \code{"plasma"}, \code{"spectral"}, or a custom vector of colors.}
+Options include \code{"spectral"} (default), \code{"viridis"}, \code{"magma"}, \code{"inferno"},
+\code{"plasma"}, or a custom vector of colors (from the low to the high end of the
+visualized values). \code{"spectral"} is the matplotlib "Spectral" scale used by
+Marigold, oriented so that near is red and far is blue for every model
+(disparity of V2, direct depth of DA3).}
 
 \item{invert}{Logical. If \code{TRUE}, inverts the colorized depth visualization
 (without altering \code{attr(res, "depth")}). Defaults to \code{FALSE}. Note that
 V2 outputs disparity (near = bright) while V3 outputs direct depth
 (near = dark), so setting \code{invert = TRUE} (or \code{disparity = TRUE}) with V3
-flips the visual brightness direction to match near = bright.}
+flips the visual brightness direction to match near = bright. With the default
+\code{"spectral"} palette near is already red for every model, and \code{invert = TRUE}
+shows near in blue.}
 
 \item{disparity}{Logical. Applies only to Depth Anything 3 (\code{"da3*"} / \code{"*v3*"})
 models: if \code{TRUE}, converts direct depth (\code{z}) to disparity (\code{1 / z})

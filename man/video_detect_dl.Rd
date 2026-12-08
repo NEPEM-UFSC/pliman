@@ -394,8 +394,11 @@ Supported aliases: \code{smooth_stat}, \code{smooth_stats}, \code{smoot_stats}.}
 (default \code{TRUE}). Detections are matched to the objects drawn on the previous frame
 (by track ID when tracking, otherwise by IoU within the same class); the confidence
 shown is an exponential moving average per object, boxes are lightly smoothed, an
-object missed for a few frames is still drawn at its last box, and each object keeps
-its colour when the order of the detections changes. Only the drawing is affected:
+object missed for a few frames is still drawn where it is expected, and each object keeps
+its colour when the order of the detections changes. The motion of the whole scene
+between frames (e.g. a panning camera), the median displacement of the matched boxes,
+is compensated, so smoothed and held boxes follow the objects instead of lagging
+behind them. Only the drawing is affected:
 the detections, tracks and counts returned are the raw per-frame values. Use \code{FALSE}
 to draw the raw detections, or a list to tune it: \code{hold} (frames an undetected
 object stays drawn, default \code{5}), \code{alpha_score} (weight of the new confidence,

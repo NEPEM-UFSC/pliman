@@ -52,13 +52,15 @@ shake) is compensated; the canvas is enlarged accordingly and the margins are bl
 \item{scale}{Integer downscale factor used to estimate the motion (default \code{4}).
 Larger values are faster and more robust to noise but less precise.}
 
-\item{parallax}{Logical. If \code{TRUE} (default), segments slower background and
-recessed regions per pixel using 2D parallax motion evidence and reconstructs
-them at native \code{1:1} full-frame resolution from sparse keyframes joined via
-visibility-weighted Dynamic Programming (Efros-Freeman) minimum-error seams,
-eliminating both background striping and horizontal stretch blur while
-keeping the dominant foreground plane \code{1:1} at \code{line}. Set \code{FALSE} to use
-rigid single-plane strips.}
+\item{parallax}{Logical. If \code{TRUE} (default), the background that lies beyond the
+silhouette of the dominant foreground plane (sky, hills, distant buildings), found
+per pixel from 2D parallax motion evidence, is reconstructed at native \code{1:1}
+full-frame resolution from sparse keyframes joined via visibility-weighted Dynamic
+Programming (Efros-Freeman) minimum-error seams, removing the striping and stretch
+blur of the background. Everything from the silhouette inwards (e.g. the face of a
+stack of logs, including its recessed parts) is kept exactly as the rigid strips
+taken at \code{line}, so counts on the mosaic are not affected. Set \code{FALSE} to use rigid
+single-plane strips everywhere.}
 
 \item{n_bands}{Integer. Number of vertical bands used to measure
 depth-dependent parallax around \code{line} when \code{parallax = TRUE} (default \code{16L}).}

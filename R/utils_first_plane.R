@@ -43,6 +43,7 @@
 .first_plane_keep <- function(disp, u, v, separation = 5, iters = 4L) {
   n <- length(disp)
   keep_all <- rep(TRUE, n)
+  attr(keep_all, "sep") <- 0
   ok <- is.finite(disp)
   if (sum(ok) < 8L) return(keep_all)
   d <- disp[ok]; uu <- u[ok]; vv <- v[ok]
@@ -50,8 +51,18 @@
   ro <- .otsu_split(d)
   r0 <- d - X %*% stats::lm.fit(X, d)$coefficients
   po <- .otsu_split(as.numeric(r0))
-  if (max(ro$sep, po$sep) < separation) return(keep_all)
-  keep <- if (ro$sep >= po$sep) d > ro$thr else as.numeric(r0) > po$thr
+  sep <- max(ro$sep, po$sep)
+  attr(keep_all, "sep") <- sep
+  if (sep < separation) return(keep_all)
+  by_raw <- ro$sep >= po$sep
+  keep <- if (by_raw) d > ro$thr else as.numeric(r0) > po$thr
+  # Largest empty interval of the disparities, relative to their range: separate stacks
+  # leave a gap (>= 0.24 on test frames), a single face seen obliquely does not (<= 0.14).
+  # The two most extreme boxes at each end are left out: a single outlier (a box over a
+  # gap between logs, the edge of the frame) would otherwise make a large gap by itself.
+  sd_ <- sort(d)
+  if (length(sd_) >= 12L) sd_ <- sd_[3:(length(sd_) - 2L)]
+  gap <- max(diff(sd_)) / max(diff(range(sd_)), 1e-12)
   for (it in seq_len(iters)) {
     if (sum(keep) < 4L) break
     fit <- stats::lm.fit(X[keep, , drop = FALSE], d[keep])
@@ -61,7 +72,13 @@
     # that are only slightly off the plane (e.g. at the image border). A box is moved
     # behind only if it is also closer to the group behind than to the front plane.
     half_gap <- if (any(!keep)) abs(min(0, stats::median(r[!keep]))) / 2 else 0
-    newk <- (keep & r > -max(4 * s, half_gap)) | (!keep & r > -max(2 * s, half_gap))
+    add <- !keep & r > -max(2 * s, half_gap)
+    # When separate stacks (a clear gap) were split by their raw disparity, a box of the
+    # group behind is never brought back by the plane: a front group confined to a corner
+    # of the frame gives a plane that extrapolates badly over the rest of it. Without a
+    # gap (one face seen obliquely) the plane is what brings back the far part of the face.
+    if (by_raw && gap >= 0.2) add <- add & d > ro$thr
+    newk <- (keep & r > -max(4 * s, half_gap)) | add
     if (identical(newk, keep)) break
     keep <- newk
   }
@@ -88,6 +105,15 @@
   env$every <- max(1L, as.integer(every))
   env$cache <- NULL
   env$age <- 0L
+  # Hysteresis over frames: once two planes were found, the filter stays on until the
+  # separation drops below `hysteresis` times the threshold, so frames whose separation
+  # hovers around the threshold do not switch it on and off (flicker in videos).
+  env$active <- FALSE
+  env$hysteresis <- 0.85
+  env$off_run <- 0L
+  env$hold_off <- 5L
+  env$front_min <- NULL
+  env$last_kept <- NULL
   env
 }
 
@@ -132,7 +158,60 @@
   disp <- box_center_median_cpp(dm$depth, b, dm$scale, 0.5)
   u <- (b[, 1] + b[, 3]) / (2 * w)
   v <- (b[, 2] + b[, 4]) / (2 * h)
-  which(.first_plane_keep(disp, u, v, separation = separation))
+  sep_eff <- if (isTRUE(ctx$active)) separation * ctx$hysteresis else separation
+  keep <- .first_plane_keep(disp, u, v, separation = sep_eff)
+  # objects at least as near as the front plane of the last accepted split (relative depth
+  # keeps nearly the same scale between consecutive frames)
+  near_prev <- function() is.finite(disp) & disp >= ctx$front_min
+  split_ok <- isTRUE(attr(keep, "sep") >= sep_eff)
+  # A split that sets apart only one or two boxes (e.g. a box at the frame edge with a
+  # spurious disparity) is not a plane behind: it neither filters nor switches the filter
+  # on, which would otherwise take its odd front level as the reference of later frames.
+  if (split_ok && sum(!keep) < max(3L, ceiling(0.02 * n))) {
+    split_ok <- FALSE
+    keep <- rep(TRUE, n)
+  }
+  # Likewise, two planes are first recognised only with sizeable groups (a post
+  # or a protruding log nearer than the rest is not the front of a stack, nor a few far
+  # objects a stack behind it). Once the filter is on, the front group may shrink, as the
+  # camera passes the end of a stack.
+  if (split_ok && !isTRUE(ctx$active) &&
+      min(sum(keep), sum(!keep)) < max(5L, ceiling(0.05 * n))) {
+    split_ok <- FALSE
+    keep <- rep(TRUE, n)
+  }
+  if (split_ok) {
+    was_active <- isTRUE(ctx$active)
+    ctx$active <- TRUE
+    ctx$off_run <- 0L
+    # A front plane does not double from one frame to the next. When only a few front
+    # objects are left (e.g. as the camera passes the end of a stack), the clearest split
+    # may instead separate the stack behind from what lies further away, and keep the
+    # stack behind: such a jump is rejected in favour of the front-plane level.
+    if (was_active && !is.null(ctx$front_min) && !is.null(ctx$last_kept) &&
+        sum(keep) > 2 * ctx$last_kept + 5) {
+      keep <- near_prev()
+    } else {
+      # nearest-plane level of this frame: the lowest disparity among the kept objects
+      kd <- disp[keep & is.finite(disp)]
+      ctx$front_min <- if (length(kd)) min(kd) else NULL
+    }
+  } else if (isTRUE(ctx$active)) {
+    # The split weakened, e.g. only a few front objects are still detected as the camera
+    # passes the end of the stack. For a few frames, keep only the objects at least as
+    # near as the front plane of the last split frame, so the objects behind do not
+    # reappear.
+    ctx$off_run <- (if (is.null(ctx$off_run)) 0L else ctx$off_run) + 1L
+    if (ctx$off_run <= ctx$hold_off && !is.null(ctx$front_min)) {
+      keep <- near_prev()
+    } else {
+      ctx$active <- FALSE
+      ctx$front_min <- NULL
+      ctx$last_kept <- NULL
+    }
+  }
+  if (isTRUE(ctx$active)) ctx$last_kept <- sum(keep)
+  which(keep)
 }
 
 # Separation threshold from the `first_plane` argument (TRUE = 5, a number = itself,

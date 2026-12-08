@@ -362,6 +362,7 @@ reference:
       - video_tracker_control
       - frame_to_img
       - video_split
+      - video_mosaic
       - list_cameras
       - print.pliman_video_frames
 

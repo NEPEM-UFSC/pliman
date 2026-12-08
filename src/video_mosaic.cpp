@@ -900,6 +900,7 @@ Rcpp::RawVector mosaic_composite_sharp_bg_cpp(Rcpp::List pieces,
 
   // Tri-state classification + column-wise top-down ambiguity resolution
   std::vector<signed char> state(n_px, 1);
+  std::vector<int> sil(L, C);  // first row of the foreground silhouette in each column
   #pragma omp parallel for schedule(static) if(L > 32)
   for (int ox = 0; ox < L; ++ox) {
     // First assign raw tri-state
@@ -932,34 +933,45 @@ Rcpp::RawVector mosaic_composite_sharp_bg_cpp(Rcpp::List pieces,
       }
     }
 
-    // Everything ambiguous above the foreground silhouette (sky, clouds, horizontal hill terraces) is BG
-    for (int oy = 0; oy < first_fg_oy; ++oy) {
-      const size_t gidx = (size_t)oy * L + ox;
-      if (has_score[gidx] && state[gidx] == 0) {
-        state[gidx] = -1;
-      }
-    }
-
-    // Below the silhouette, propagate confident BG slightly into adjacent non-positive ambiguous pixels,
-    // while enclosed ambiguous pixels inside logs/ground stay FG
-    int dist_bg = 1000;
-    for (int oy = first_fg_oy; oy < C; ++oy) {
-      const size_t gidx = (size_t)oy * L + ox;
-      if (state[gidx] == -1) {
-        dist_bg = 0;
-      } else {
-        ++dist_bg;
-        if (has_score[gidx] && state[gidx] == 0) {
-          if (dist_bg <= 10 && s_smooth[gidx] <= 0.2f) {
-            state[gidx] = -1;
-          } else {
-            state[gidx] = 1;
-          }
-        }
-      }
-    }
+    sil[ox] = first_fg_oy;
   }
   std::vector<float>().swap(s_smooth);
+
+  // Smooth the silhouette across columns and raise it: a median over a few columns
+  // removes isolated spikes, then the highest point of the neighbourhood (minus a
+  // margin) is used, so the smooth tops of the uppermost logs, which give little
+  // parallax evidence, still come whole from the strips instead of being cut by a
+  // keyframe seen from another viewpoint.
+  {
+    const int med_r = 6, min_r = 32, margin = 16;
+    std::vector<int> med(L, C);
+    std::vector<int> win;
+    for (int ox = 0; ox < L; ++ox) {
+      win.clear();
+      for (int k = std::max(0, ox - med_r); k <= std::min(L - 1, ox + med_r); ++k) win.push_back(sil[k]);
+      std::nth_element(win.begin(), win.begin() + win.size() / 2, win.end());
+      med[ox] = win[win.size() / 2];
+    }
+    for (int ox = 0; ox < L; ++ox) {
+      int m = C;
+      for (int k = std::max(0, ox - min_r); k <= std::min(L - 1, ox + min_r); ++k) m = std::min(m, med[k]);
+      sil[ox] = (m >= C) ? C : std::max(0, m - margin);
+    }
+  }
+
+  // Above the silhouette every strip pixel is background (taken from the keyframes),
+  // below it every strip pixel is foreground. Recessed logs and the dark gaps between
+  // them move slightly slower than the face and used to be classified as background, so
+  // keyframe content (seen from another viewpoint) was pasted inside the stack, cutting
+  // or duplicating log ends; isolated "foreground" pixels above the stack left fragments
+  // of logs floating in the sky.
+  #pragma omp parallel for schedule(static) if(L > 32)
+  for (int ox = 0; ox < L; ++ox) {
+    for (int oy = 0; oy < C; ++oy) {
+      const size_t gidx = (size_t)oy * L + ox;
+      if (has_score[gidx]) state[gidx] = (oy < sil[ox]) ? -1 : 1;
+    }
+  }
 
   // 7x7 majority cleanup + 5x5 feather -> alpha_fg in [0, 1]
   std::vector<float> mask_a(n_px, 1.0f), mask_b(n_px, 1.0f);

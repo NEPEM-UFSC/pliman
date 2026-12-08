@@ -6279,17 +6279,16 @@ plot_yolo_heatmap <- function(img,
   rng <- if (max_val > min_val) (max_val - min_val) else 1.0
   norm_h <- (h_mat - min_val) / rng
 
-  pal_colors <- switch(col_palette,
+  # a vector of colours is a custom palette (switch() needs a single name)
+  pal_colors <- if (is.character(col_palette) && length(col_palette) > 1) {
+    grDevices::colorRampPalette(col_palette)(256)
+  } else switch(col_palette,
     "viridis"  = grDevices::hcl.colors(256, "Viridis"),
     "magma"    = grDevices::hcl.colors(256, "Inferno"),
     "inferno"  = grDevices::hcl.colors(256, "Inferno"),
     "plasma"   = grDevices::hcl.colors(256, "Plasma"),
     "spectral" = grDevices::hcl.colors(256, "Spectral"),
-    if (is.character(col_palette) && length(col_palette) > 1) {
-      grDevices::colorRampPalette(col_palette)(256)
-    } else {
-      grDevices::hcl.colors(256, "Inferno")
-    }
+    grDevices::hcl.colors(256, "Inferno")
   )
 
   rgb_mat <- grDevices::col2rgb(pal_colors) / 255.0
@@ -8225,12 +8224,18 @@ image_remove_bg <- function(img,
 #'   Use `"depth-anything-v2"` for sharpest 2D disparity maps, or DA3 models
 #'   for metric/direct depth, multi-view consistency, and 3D reconstruction.
 #' @param col_palette Color palette used to visualize the depth map when `plot = TRUE`.
-#'   Options include `"viridis"`, `"magma"`, `"inferno"`, `"plasma"`, `"spectral"`, or a custom vector of colors.
+#'   Options include `"spectral"` (default), `"viridis"`, `"magma"`, `"inferno"`,
+#'   `"plasma"`, or a custom vector of colors (from the low to the high end of the
+#'   visualized values). `"spectral"` is the matplotlib "Spectral" scale used by
+#'   Marigold, oriented so that near is red and far is blue for every model
+#'   (disparity of V2, direct depth of DA3).
 #' @param invert Logical. If `TRUE`, inverts the colorized depth visualization
 #'   (without altering `attr(res, "depth")`). Defaults to `FALSE`. Note that
 #'   V2 outputs disparity (near = bright) while V3 outputs direct depth
 #'   (near = dark), so setting `invert = TRUE` (or `disparity = TRUE`) with V3
-#'   flips the visual brightness direction to match near = bright.
+#'   flips the visual brightness direction to match near = bright. With the default
+#'   `"spectral"` palette near is already red for every model, and `invert = TRUE`
+#'   shows near in blue.
 #' @param disparity Logical. Applies only to Depth Anything 3 (`"da3*"` / `"*v3*"`)
 #'   models: if `TRUE`, converts direct depth (`z`) to disparity (`1 / z`)
 #'   for the colorized visualization only, substantially improving foreground
@@ -8274,7 +8279,7 @@ image_remove_bg <- function(img,
 #'   depth <- image_depth_dl(img, model = "da3")
 image_depth_dl <- function(img,
                            model = "depth-anything-v2",
-                           col_palette = "magma",
+                           col_palette = "spectral",
                            invert = FALSE,
                            disparity = FALSE,
                            multiview = TRUE,
@@ -8309,17 +8314,24 @@ image_depth_dl <- function(img,
     norm_d <- (vis_mat - min_d) / rng
     if (isTRUE(invert)) norm_d <- 1.0 - norm_d
 
-    pal_colors <- switch(col_palette,
+    # a vector of colours is a custom palette (switch() needs a single name)
+    pal_colors <- if (is.character(col_palette) && length(col_palette) > 1) {
+      grDevices::colorRampPalette(col_palette)(256)
+    } else switch(col_palette,
       "viridis"  = grDevices::hcl.colors(256, "Viridis"),
       "magma"    = grDevices::hcl.colors(256, "Inferno"),
       "inferno"  = grDevices::hcl.colors(256, "Inferno"),
       "plasma"   = grDevices::hcl.colors(256, "Plasma"),
-      "spectral" = grDevices::hcl.colors(256, "Spectral"),
-      if (is.character(col_palette) && length(col_palette) > 1) {
-        grDevices::colorRampPalette(col_palette)(256)
-      } else {
-        grDevices::hcl.colors(256, "Viridis")
-      }
+      "spectral" = {
+        # matplotlib "Spectral" (as in Marigold), near = red: the values shown are
+        # disparity (larger = nearer) for V2 and for DA3 with `disparity = TRUE`, and
+        # direct depth (smaller = nearer) otherwise
+        sp <- c("#9E0142", "#D53E4F", "#F46D43", "#FDAE61", "#FEE08B", "#FFFFBF",
+                "#E6F598", "#ABDDA4", "#66C2A5", "#3288BD", "#5E4FA2")
+        if (!is_da3 || isTRUE(disparity)) sp <- rev(sp)
+        grDevices::colorRampPalette(sp)(256)
+      },
+      grDevices::hcl.colors(256, "Viridis")
     )
 
     rgb_mat <- grDevices::col2rgb(pal_colors) / 255.0
