@@ -35,6 +35,7 @@ image_panoptic_dl(
   extra_inputs = NULL,
   class_names = NULL,
   thing_ids = NULL,
+  preprocess = NULL,
   ...
 )
 }
@@ -88,8 +89,9 @@ outline), \code{"box"} (text on a small semi-transparent box) or \code{"plain"}.
 \item{palette}{Optional named vector of colors to override class colors, e.g.
 \code{c("grass-merged" = "forestgreen", cow = "orange")}.}
 
-\item{imgsz}{Optional input size. Only used for models exported with dynamic
-shapes; by default the size stored in the model metadata is used.}
+\item{imgsz}{Optional input size, a single value (square) or \code{c(width, height)}.
+The graph shape is used when it is fixed; \code{imgsz} overrides it, and the
+\code{imgsz} metadata is the fallback for dynamic graphs (default 1024).}
 
 \item{threads}{Number of CPU threads (0 = auto).}
 
@@ -121,6 +123,12 @@ ONNX input names; values are converted to the element type the model expects.}
 \item{thing_ids}{Optional integer vector (0-based) with the class ids that are
 countable objects, overriding the ONNX \code{thing_ids} metadata. Without either,
 every class is treated as stuff and fused into one segment per class.}
+
+\item{preprocess}{Optional list overriding the input preprocessing. Fields:
+\code{mean} and \code{std} (3 values, default ImageNet), \code{scale} (multiplier applied to
+numeric images before normalisation, e.g. \code{1/255} for 0-255 arrays), \code{rgb}
+(\code{FALSE} reverses the channel order for BGR models, default \code{TRUE}) and \code{pad}
+(\code{"top-left"} or \code{"center"}; default from \code{options(pliman.panoptic_pad)}).}
 
 \item{...}{Further arguments passed to \code{plot()} of the image.}
 }
@@ -184,6 +192,26 @@ reset the device (the screen freezes for a few seconds). If a reset still happen
 the call is repeated on the CPU. The estimate can be changed with
 \code{options(pliman.panoptic_vram_mb = ...)}.
 }
+\section{Model contracts}{
+
+The output contract is detected from the graph, so three families of exports run
+without conversion:
+\itemize{
+\item query logits: \verb{[1, Q, C + 1]} class logits (last column = "no object") and
+\verb{[1, Q, h, w]} mask logits, as in Mask2Former, MaskFormer and OneFormer;
+\item dense semantic logits: a single \verb{[1, C, H, W]} tensor (e.g. SegFormer), argmaxed
+per pixel;
+\item post-processed results: integer classes \verb{[1, Q]}, float scores \verb{[1, Q]} and
+binary masks \verb{[1, Q, h, w]} (bool or 0/1), as in some TAO exports.
+}
+
+The image input must be float32 (any canvas shape \verb{[1, 3, H, W]}), and extra inputs
+are fed from \code{task}/\code{task_tokens}/\code{extra_inputs}. \code{score_threshold},
+\code{overlap_threshold} and \code{mask_threshold} refine the query contract; the other two
+use \code{score_threshold} only. Models with NMS-packed outputs (e.g. YOLO-seg) or
+TensorRT \code{.engine} files are not supported.
+}
+
 \examples{
 \dontshow{if (interactive()) withAutoprint(\{ # examplesIf}
 library(pliman)

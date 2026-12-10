@@ -329,7 +329,9 @@ Rcpp::NumericMatrix resize_roi_bilinear_cpp(Rcpp::NumericMatrix mat, int out_w, 
 }
 
 // C++ version of the R helper `.preprocess_nchw()`: image array [W, H, C] (raw or
-// double) -> normalised NCHW float tensor (returned as double) of size 3 x S x S.
+// double) -> normalised NCHW float tensor (returned as double) of size 3 x SH x SW.
+// `target_w`/`target_h` default to `target_size`; `pad` ("top-left" | "center") sets where
+// a letterboxed image sits on the canvas.
 // Matches the R implementation step by step (value scale detection, bilinear resize via
 // the same filter tables with the same [0, 1] clamp, optional top-left letterbox padded
 // with 0 before normalisation, (x - mean) / std) while avoiding the ~10 full-resolution
@@ -337,14 +339,18 @@ Rcpp::NumericMatrix resize_roi_bilinear_cpp(Rcpp::NumericMatrix mat, int out_w, 
 // [[Rcpp::export]]
 Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size,
                                         Rcpp::NumericVector mean, Rcpp::NumericVector std_,
-                                        bool letterbox = false) {
+                                        bool letterbox = false,
+                                        int target_w = 0, int target_h = 0,
+                                        std::string pad = "top-left") {
   SEXP dim_attr = Rf_getAttrib(mat, R_DimSymbol);
   if (dim_attr == R_NilValue || Rf_length(dim_attr) < 2) Rcpp::stop("preprocess_nchw_cpp: mat must be a matrix or array.");
   const int* d = INTEGER(dim_attr);
   const int W = d[0], H = d[1];
   const int nch = (Rf_length(dim_attr) >= 3) ? d[2] : 1;
-  const int S = target_size;
-  if (S <= 0) Rcpp::stop("preprocess_nchw_cpp: invalid target_size.");
+  const int SW = target_w > 0 ? target_w : target_size;
+  const int SH = target_h > 0 ? target_h : target_size;
+  if (SW <= 0 || SH <= 0) Rcpp::stop("preprocess_nchw_cpp: invalid target size.");
+  const bool centre_pad = (pad == "center");
   if (mean.size() < 3 || std_.size() < 3) Rcpp::stop("preprocess_nchw_cpp: mean and std must have length 3.");
   const bool is_raw = (TYPEOF(mat) == RAWSXP);
   if (!is_raw && TYPEOF(mat) != REALSXP && TYPEOF(mat) != INTSXP) Rcpp::stop("preprocess_nchw_cpp: unsupported storage.");
@@ -363,16 +369,21 @@ Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size,
     val_scale = (mx > 1.5) ? (1.0 / 255.0) : 1.0;
   }
 
-  int ow = S, oh = S;
+  int ow = SW, oh = SH;
+  int off_x = 0, off_y = 0;
   if (letterbox) {
-    double sc = (double)S / (double)std::max(W, H);
-    ow = std::max(1, (int)std::nearbyint(W * sc));
-    oh = std::max(1, (int)std::nearbyint(H * sc));
+    double sc = std::min((double)SW / (double)W, (double)SH / (double)H);
+    ow = std::max(1, std::min(SW, (int)std::nearbyint(W * sc)));
+    oh = std::max(1, std::min(SH, (int)std::nearbyint(H * sc)));
+    if (centre_pad) {
+      off_x = (SW - ow) / 2;
+      off_y = (SH - oh) / 2;
+    }
   }
   const bool identity = (ow == W && oh == H);
 
   // every element is written below, so the vector is not zero-filled first
-  Rcpp::NumericVector out(Rcpp::no_init((R_xlen_t)3 * S * S));
+  Rcpp::NumericVector out(Rcpp::no_init((R_xlen_t)3 * SW * SH));
   double* out_ptr = out.begin();
   FilterTable ft_h, ft_v;
   if (!identity) {
@@ -420,19 +431,22 @@ Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size,
       resized = res.data();
     }
     const double mu = mean_c[c], sd = std_c[c];
-    double* dst = out_ptr + (size_t)c * S * S;
+    double* dst = out_ptr + (size_t)c * SW * SH;
     if (letterbox) {
       const double pad_val = (0.0 - mu) / sd;
-      for (size_t i = 0; i < (size_t)S * S; ++i) dst[i] = pad_val;
+      for (size_t i = 0; i < (size_t)SW * SH; ++i) dst[i] = pad_val;
       for (int y = 0; y < oh; ++y)
         for (int x = 0; x < ow; ++x)
-          dst[(size_t)y * S + x] = (resized[(size_t)y * ow + x] - mu) / sd;
+          dst[(size_t)(y + off_y) * SW + (x + off_x)] = (resized[(size_t)y * ow + x] - mu) / sd;
     } else {
-      #pragma omp parallel for schedule(static) if((long long)S * S > 250000)
-      for (long long i = 0; i < (long long)S * S; ++i) dst[i] = (resized[i] - mu) / sd;
+      #pragma omp parallel for schedule(static) if((long long)SW * SH > 250000)
+      for (long long i = 0; i < (long long)SW * SH; ++i) dst[i] = (resized[i] - mu) / sd;
     }
   }
-  out.attr("dims") = Rcpp::IntegerVector::create(1, 3, S, S);
-  if (letterbox) out.attr("letterbox_dims") = Rcpp::NumericVector::create(ow, oh);
+  out.attr("dims") = Rcpp::IntegerVector::create(1, 3, SH, SW);
+  if (letterbox) {
+    out.attr("letterbox_dims") = Rcpp::NumericVector::create(ow, oh);
+    out.attr("pad_offset") = Rcpp::NumericVector::create(off_x, off_y);
+  }
   return out;
 }

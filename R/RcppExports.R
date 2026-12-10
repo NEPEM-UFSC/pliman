@@ -733,8 +733,8 @@ resize_roi_bilinear_cpp <- function(mat, out_w, out_h, x0, y0, rw, rh) {
     .Call(`_pliman_resize_roi_bilinear_cpp`, mat, out_w, out_h, x0, y0, rw, rh)
 }
 
-preprocess_nchw_cpp <- function(mat, target_size, mean, std_, letterbox = FALSE) {
-    .Call(`_pliman_preprocess_nchw_cpp`, mat, target_size, mean, std_, letterbox)
+preprocess_nchw_cpp <- function(mat, target_size, mean, std_, letterbox = FALSE, target_w = 0L, target_h = 0L, pad = "top-left") {
+    .Call(`_pliman_preprocess_nchw_cpp`, mat, target_size, mean, std_, letterbox, target_w, target_h, pad)
 }
 
 image_rotate_cpp <- function(img_sexp, angle_deg, bg_color) {
@@ -1064,8 +1064,8 @@ run_yolo_sem_cpp <- function(tensor_vec, in_w, in_h, orig_w, orig_h, model_path,
     .Call(`_pliman_run_yolo_sem_cpp`, tensor_vec, in_w, in_h, orig_w, orig_h, model_path, lib_path, num_threads, use_gpu, device_id)
 }
 
-run_panoptic_cpp <- function(tensor_vec, in_size, valid_w, valid_h, orig_w, orig_h, model_path, lib_path, thing_ids, score_threshold = 0.8, overlap_threshold = 0.8, mask_threshold = 0.5, fuse_stuff = TRUE, num_threads = 0L, use_gpu = FALSE, device_id = -1L, extra_inputs = NULL) {
-    .Call(`_pliman_run_panoptic_cpp`, tensor_vec, in_size, valid_w, valid_h, orig_w, orig_h, model_path, lib_path, thing_ids, score_threshold, overlap_threshold, mask_threshold, fuse_stuff, num_threads, use_gpu, device_id, extra_inputs)
+run_panoptic_cpp <- function(tensor_vec, in_size, valid_w, valid_h, orig_w, orig_h, model_path, lib_path, thing_ids, score_threshold = 0.8, overlap_threshold = 0.8, mask_threshold = 0.5, fuse_stuff = TRUE, num_threads = 0L, use_gpu = FALSE, device_id = -1L, extra_inputs = NULL, in_w = 0L, in_h = 0L, off_x = 0L, off_y = 0L) {
+    .Call(`_pliman_run_panoptic_cpp`, tensor_vec, in_size, valid_w, valid_h, orig_w, orig_h, model_path, lib_path, thing_ids, score_threshold, overlap_threshold, mask_threshold, fuse_stuff, num_threads, use_gpu, device_id, extra_inputs, in_w, in_h, off_x, off_y)
 }
 
 panoptic_overlay_cpp <- function(img, ids, cols, alpha = 0.6, border = numericVector(0), border_w = 1.0, scale = 1.0) {

@@ -1774,8 +1774,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // preprocess_nchw_cpp
-Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size, Rcpp::NumericVector mean, Rcpp::NumericVector std_, bool letterbox);
-RcppExport SEXP _pliman_preprocess_nchw_cpp(SEXP matSEXP, SEXP target_sizeSEXP, SEXP meanSEXP, SEXP std_SEXP, SEXP letterboxSEXP) {
+Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size, Rcpp::NumericVector mean, Rcpp::NumericVector std_, bool letterbox, int target_w, int target_h, std::string pad);
+RcppExport SEXP _pliman_preprocess_nchw_cpp(SEXP matSEXP, SEXP target_sizeSEXP, SEXP meanSEXP, SEXP std_SEXP, SEXP letterboxSEXP, SEXP target_wSEXP, SEXP target_hSEXP, SEXP padSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -1784,7 +1784,10 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< Rcpp::NumericVector >::type mean(meanSEXP);
     Rcpp::traits::input_parameter< Rcpp::NumericVector >::type std_(std_SEXP);
     Rcpp::traits::input_parameter< bool >::type letterbox(letterboxSEXP);
-    rcpp_result_gen = Rcpp::wrap(preprocess_nchw_cpp(mat, target_size, mean, std_, letterbox));
+    Rcpp::traits::input_parameter< int >::type target_w(target_wSEXP);
+    Rcpp::traits::input_parameter< int >::type target_h(target_hSEXP);
+    Rcpp::traits::input_parameter< std::string >::type pad(padSEXP);
+    rcpp_result_gen = Rcpp::wrap(preprocess_nchw_cpp(mat, target_size, mean, std_, letterbox, target_w, target_h, pad));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -2689,8 +2692,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // run_panoptic_cpp
-Rcpp::List run_panoptic_cpp(Rcpp::NumericVector tensor_vec, int in_size, int valid_w, int valid_h, int orig_w, int orig_h, std::string model_path, std::string lib_path, Rcpp::IntegerVector thing_ids, double score_threshold, double overlap_threshold, double mask_threshold, bool fuse_stuff, int num_threads, bool use_gpu, int device_id, SEXP extra_inputs);
-RcppExport SEXP _pliman_run_panoptic_cpp(SEXP tensor_vecSEXP, SEXP in_sizeSEXP, SEXP valid_wSEXP, SEXP valid_hSEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP model_pathSEXP, SEXP lib_pathSEXP, SEXP thing_idsSEXP, SEXP score_thresholdSEXP, SEXP overlap_thresholdSEXP, SEXP mask_thresholdSEXP, SEXP fuse_stuffSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP, SEXP extra_inputsSEXP) {
+Rcpp::List run_panoptic_cpp(Rcpp::NumericVector tensor_vec, int in_size, int valid_w, int valid_h, int orig_w, int orig_h, std::string model_path, std::string lib_path, Rcpp::IntegerVector thing_ids, double score_threshold, double overlap_threshold, double mask_threshold, bool fuse_stuff, int num_threads, bool use_gpu, int device_id, SEXP extra_inputs, int in_w, int in_h, int off_x, int off_y);
+RcppExport SEXP _pliman_run_panoptic_cpp(SEXP tensor_vecSEXP, SEXP in_sizeSEXP, SEXP valid_wSEXP, SEXP valid_hSEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP model_pathSEXP, SEXP lib_pathSEXP, SEXP thing_idsSEXP, SEXP score_thresholdSEXP, SEXP overlap_thresholdSEXP, SEXP mask_thresholdSEXP, SEXP fuse_stuffSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP, SEXP extra_inputsSEXP, SEXP in_wSEXP, SEXP in_hSEXP, SEXP off_xSEXP, SEXP off_ySEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -2711,7 +2714,11 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< bool >::type use_gpu(use_gpuSEXP);
     Rcpp::traits::input_parameter< int >::type device_id(device_idSEXP);
     Rcpp::traits::input_parameter< SEXP >::type extra_inputs(extra_inputsSEXP);
-    rcpp_result_gen = Rcpp::wrap(run_panoptic_cpp(tensor_vec, in_size, valid_w, valid_h, orig_w, orig_h, model_path, lib_path, thing_ids, score_threshold, overlap_threshold, mask_threshold, fuse_stuff, num_threads, use_gpu, device_id, extra_inputs));
+    Rcpp::traits::input_parameter< int >::type in_w(in_wSEXP);
+    Rcpp::traits::input_parameter< int >::type in_h(in_hSEXP);
+    Rcpp::traits::input_parameter< int >::type off_x(off_xSEXP);
+    Rcpp::traits::input_parameter< int >::type off_y(off_ySEXP);
+    rcpp_result_gen = Rcpp::wrap(run_panoptic_cpp(tensor_vec, in_size, valid_w, valid_h, orig_w, orig_h, model_path, lib_path, thing_ids, score_threshold, overlap_threshold, mask_threshold, fuse_stuff, num_threads, use_gpu, device_id, extra_inputs, in_w, in_h, off_x, off_y));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -4241,7 +4248,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_image_vreflect_cpp", (DL_FUNC) &_pliman_image_vreflect_cpp, 1},
     {"_pliman_image_resize_cpp", (DL_FUNC) &_pliman_image_resize_cpp, 4},
     {"_pliman_resize_roi_bilinear_cpp", (DL_FUNC) &_pliman_resize_roi_bilinear_cpp, 7},
-    {"_pliman_preprocess_nchw_cpp", (DL_FUNC) &_pliman_preprocess_nchw_cpp, 5},
+    {"_pliman_preprocess_nchw_cpp", (DL_FUNC) &_pliman_preprocess_nchw_cpp, 8},
     {"_pliman_image_rotate_cpp", (DL_FUNC) &_pliman_image_rotate_cpp, 3},
     {"_pliman_stitch_pair_cpp", (DL_FUNC) &_pliman_stitch_pair_cpp, 5},
     {"_pliman_compute_index_means_cpp", (DL_FUNC) &_pliman_compute_index_means_cpp, 3},
@@ -4309,7 +4316,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_run_depth_anything_v3_cpp", (DL_FUNC) &_pliman_run_depth_anything_v3_cpp, 11},
     {"_pliman_da3_unproject_points_cpp", (DL_FUNC) &_pliman_da3_unproject_points_cpp, 8},
     {"_pliman_run_yolo_sem_cpp", (DL_FUNC) &_pliman_run_yolo_sem_cpp, 10},
-    {"_pliman_run_panoptic_cpp", (DL_FUNC) &_pliman_run_panoptic_cpp, 17},
+    {"_pliman_run_panoptic_cpp", (DL_FUNC) &_pliman_run_panoptic_cpp, 21},
     {"_pliman_panoptic_overlay_cpp", (DL_FUNC) &_pliman_panoptic_overlay_cpp, 7},
     {"_pliman_run_dinov2_cpp", (DL_FUNC) &_pliman_run_dinov2_cpp, 10},
     {"_pliman_get_onnx_model_inputs_cpp", (DL_FUNC) &_pliman_get_onnx_model_inputs_cpp, 5},
