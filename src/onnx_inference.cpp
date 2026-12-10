@@ -4976,6 +4976,53 @@ Rcpp::IntegerMatrix run_yolo_sem_cpp(
   return sem_mat;
 }
 
+// Human-readable shape, used in the error messages of the extra-input checks.
+static std::string shape_to_string(const std::vector<int64_t>& d) {
+  std::string s = "(";
+  for (size_t i = 0; i < d.size(); ++i) {
+    if (i) s += ", ";
+    s += std::to_string((long long)d[i]);
+  }
+  return s + ")";
+}
+
+static std::string onnx_type_name(ONNXTensorElementDataType t) {
+  switch (t) {
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT: return "float";
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16: return "float16";
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE: return "double";
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64: return "int64";
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32: return "int32";
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8: return "uint8";
+    default: return "other";
+  }
+}
+
+// Index of the image input of a panoptic graph: models are not required to list it
+// first (the TAO OneFormer export puts `task_tokens` next to `images`, and Mask2Former
+// exports name it `pixel_values`). Canonical names win; otherwise the only 4-D input
+// with 3 (or dynamic) channels is the image.
+static int panoptic_image_input_index(const SessionMeta& m,
+                                      const std::vector<std::string>& names) {
+  static const char* preferred[] = {
+    "images", "image", "pixel_values", "pixels", "input", "input.1", "input_1", "x"
+  };
+  const size_t n_pref = sizeof(preferred) / sizeof(preferred[0]);
+  for (size_t k = 0; k < n_pref; ++k) {
+    for (size_t i = 0; i < names.size(); ++i) {
+      if (names[i] == preferred[k]) return (int)i;
+    }
+  }
+  for (size_t i = 0; i < m.in_dims.size(); ++i) {
+    const std::vector<int64_t>& d = m.in_dims[i];
+    if (d.size() == 4 && (d[1] == 3 || d[1] <= 0)) return (int)i;
+  }
+  for (size_t i = 0; i < m.in_dims.size(); ++i) {
+    if (m.in_dims[i].size() == 4) return (int)i;
+  }
+  return 0;
+}
+
 // ---------------------------------------------------------------------------
 // Panoptic segmentation (Mask2Former / MaskFormer-style "mask classification")
 //
@@ -5014,11 +5061,21 @@ Rcpp::List run_panoptic_cpp(
     bool fuse_stuff = true,
     int num_threads = 0,
     bool use_gpu = false,
-    int device_id = -1
+    int device_id = -1,
+    SEXP extra_inputs = R_NilValue,
+    int in_w = 0,
+    int in_h = 0,
+    int off_x = 0,
+    int off_y = 0
 ) {
-  if (in_size <= 0 || orig_w <= 0 || orig_h <= 0) Rcpp::stop("run_panoptic_cpp: invalid sizes.");
-  valid_w = std::max(1, std::min(valid_w, in_size));
-  valid_h = std::max(1, std::min(valid_h, in_size));
+  if (in_w <= 0) in_w = in_size;
+  if (in_h <= 0) in_h = in_size;
+  if (in_size <= 0 || orig_w <= 0 || orig_h <= 0 || in_w <= 0 || in_h <= 0) {
+    Rcpp::stop("run_panoptic_cpp: invalid sizes.");
+  }
+  valid_w = std::max(1, std::min(valid_w, in_w));
+  valid_h = std::max(1, std::min(valid_h, in_h));
+  if (off_x < 0 || off_y < 0) Rcpp::stop("run_panoptic_cpp: invalid padding offsets.");
 
   const OrtApi* ort = get_ort_api(lib_path);
   CachedSession cs = get_or_create_cached_session(ort, model_path, num_threads, use_gpu, device_id);
@@ -5028,36 +5085,119 @@ Rcpp::List run_panoptic_cpp(
   std::vector<std::string> in_names_str, out_names_str;
   std::vector<const char*> in_names, out_names;
   get_session_io_names(ort, session, in_names_str, in_names, out_names_str, out_names);
-  if (out_names.size() < 2) {
-    Rcpp::stop("Panoptic model must have 2 outputs (class_queries_logits, masks_queries_logits); found %d.",
-               (int)out_names.size());
-  }
+
 
   // Input: the letterbox padding is set to 0 (the normalized mean color), as the
   // Hugging Face image processor pads after normalization.
-  const size_t S = (size_t)in_size;
-  const size_t total_floats = 3 * S * S;
+  const size_t SW = (size_t)in_w;
+  const size_t SH = (size_t)in_h;
+  const size_t total_floats = 3 * SW * SH;
   std::vector<float> input_vals;
   sexp_to_float(tensor_vec, input_vals, total_floats);
-  if (valid_w < in_size || valid_h < in_size) {
+  if (valid_w < in_w || valid_h < in_h) {
     for (size_t c = 0; c < 3; ++c) {
-      float* plane = input_vals.data() + c * S * S;
-      for (size_t y = 0; y < S; ++y) {
-        if ((int)y >= valid_h) {
-          std::fill(plane + y * S, plane + (y + 1) * S, 0.0f);
-        } else {
-          std::fill(plane + y * S + valid_w, plane + (y + 1) * S, 0.0f);
+      float* plane = input_vals.data() + c * SW * SH;
+      for (size_t y = 0; y < SH; ++y) {
+        const bool row_pad = (int)y < off_y || (int)y >= off_y + valid_h;
+        for (size_t x = 0; x < SW; ++x) {
+          if (row_pad || (int)x < off_x || (int)x >= off_x + valid_w) plane[y * SW + x] = 0.0f;
         }
       }
     }
   }
 
-  int64_t in_shape[4] = {1, 3, (int64_t)in_size, (int64_t)in_size};
-  OrtValue* in_tensor = NULL;
-  (void)ort->CreateTensorWithDataAsOrtValue(
-    memory_info, input_vals.data(), total_floats * sizeof(float),
-    in_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_tensor
-  );
+  // ---- inputs -------------------------------------------------------------
+  // Most panoptic exports take a single image tensor. Some (e.g. the NVIDIA TAO
+  // OneFormer) declare a second input such as `task_tokens`; those come from R in
+  // `extra_inputs` (name -> list(values, dims)) and must be fed in session order.
+  const SessionMeta* meta = cs.meta;
+  const int n_in = (int)in_names.size();
+  const int img_idx = (meta != NULL) ? panoptic_image_input_index(*meta, in_names_str) : 0;
+  Rcpp::List extra_lst = Rf_isNull(extra_inputs) ? Rcpp::List::create() : Rcpp::List(extra_inputs);
+
+  std::vector<std::vector<float> > f_buf(n_in);
+  std::vector<std::vector<int64_t> > i64_buf(n_in);
+  std::vector<std::vector<int32_t> > i32_buf(n_in);
+  std::vector<OrtValue*> in_tensors(n_in, NULL);
+
+  for (int i = 0; i < n_in; ++i) {
+    if (i == img_idx) {
+      int64_t in_shape[4] = {1, 3, (int64_t)in_h, (int64_t)in_w};
+      (void)ort->CreateTensorWithDataAsOrtValue(
+        memory_info, input_vals.data(), total_floats * sizeof(float),
+        in_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_tensors[i]
+      );
+      if (in_tensors[i] == NULL) Rcpp::stop("Could not create the panoptic image tensor.");
+      continue;
+    }
+
+    const std::string nm = in_names_str[i];
+    if (!extra_lst.containsElementNamed(nm.c_str())) {
+      Rcpp::stop("The panoptic model expects input '%s', which was not provided. "
+                 "Models with extra inputs (e.g. OneFormer `task_tokens`) need "
+                 "`extra_inputs = list(%s = ...)`; `task = \"panoptic\"` builds the "
+                 "OneFormer task token automatically.", nm, nm);
+    }
+    Rcpp::List spec = Rcpp::as<Rcpp::List>(extra_lst[nm.c_str()]);
+    Rcpp::NumericVector vals = spec["values"];
+    std::vector<int64_t> dims;
+    if (spec.containsElementNamed("dims") && !Rf_isNull(spec["dims"])) {
+      Rcpp::IntegerVector d = spec["dims"];
+      dims.assign(d.begin(), d.end());
+    }
+    if (dims.empty() && meta != NULL && i < (int)meta->in_dims.size()) {
+      dims = meta->in_dims[i];
+    }
+    bool dynamic = dims.empty();
+    size_t known = 1;
+    int n_dyn = 0;
+    for (size_t k = 0; k < dims.size(); ++k) {
+      if (dims[k] <= 0) { dynamic = true; n_dyn++; }
+      else known *= (size_t)dims[k];
+    }
+    // Resolve a single dynamic dimension (typically the batch axis, e.g. (-1, 77))
+    // from the number of values supplied.
+    if (dynamic && n_dyn == 1 && known > 0 && (size_t)vals.size() % known == 0) {
+      for (size_t k = 0; k < dims.size(); ++k) {
+        if (dims[k] <= 0) dims[k] = (int64_t)((size_t)vals.size() / known);
+      }
+      dynamic = false;
+    }
+    size_t expected = 1;
+    for (size_t k = 0; k < dims.size(); ++k) expected *= (size_t)std::max<int64_t>(dims[k], 1);
+    if (dynamic || expected != (size_t)vals.size()) {
+      Rcpp::stop("Extra input '%s' has %d values but the model expects shape %s. "
+                 "Pass `extra_inputs = list(%s = as.numeric(...))` with one value per "
+                 "element, or `array(values, dim = c(...))` to also set the shape.",
+                 nm, (int)vals.size(), shape_to_string(dims).c_str(), nm);
+    }
+
+    ONNXTensorElementDataType et = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
+    if (meta != NULL && i < (int)meta->in_types.size()) et = meta->in_types[i];
+    if (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+      f_buf[i].assign(vals.begin(), vals.end());
+      (void)ort->CreateTensorWithDataAsOrtValue(
+        memory_info, f_buf[i].data(), f_buf[i].size() * sizeof(float),
+        dims.data(), dims.size(), et, &in_tensors[i]);
+    } else if (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64) {
+      i64_buf[i].assign(vals.begin(), vals.end());
+      (void)ort->CreateTensorWithDataAsOrtValue(
+        memory_info, i64_buf[i].data(), i64_buf[i].size() * sizeof(int64_t),
+        dims.data(), dims.size(), et, &in_tensors[i]);
+    } else if (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32) {
+      i32_buf[i].assign(vals.begin(), vals.end());
+      (void)ort->CreateTensorWithDataAsOrtValue(
+        memory_info, i32_buf[i].data(), i32_buf[i].size() * sizeof(int32_t),
+        dims.data(), dims.size(), et, &in_tensors[i]);
+    } else {
+      Rcpp::stop("Extra input '%s' has unsupported ONNX element type %s "
+                 "(float, int32 and int64 are supported).", nm, onnx_type_name(et));
+    }
+    if (in_tensors[i] == NULL) Rcpp::stop("Could not create the tensor for input '%s'.", nm);
+  }
+
+  std::vector<const OrtValue*> in_const(n_in, NULL);
+  for (int i = 0; i < n_in; ++i) in_const[i] = in_tensors[i];
 
   OrtRunOptions* run_options = NULL;
   (void)ort->CreateRunOptions(&run_options);
@@ -5066,50 +5206,402 @@ Rcpp::List run_panoptic_cpp(
   const size_t n_out = out_names.size();
   std::vector<OrtValue*> out_tensors(n_out, NULL);
   OrtStatus* status = ort->Run(
-    session, run_options, in_names.data(), (const OrtValue* const*)&in_tensor,
-    1, out_names.data(), n_out, out_tensors.data()
+    session, run_options, in_names.data(), in_const.data(),
+    (size_t)n_in, out_names.data(), n_out, out_tensors.data()
   );
   if (status != NULL) {
     std::string msg = ort->GetErrorMessage(status);
     ort->ReleaseStatus(status);
     ort->ReleaseRunOptions(run_options);
-    ort->ReleaseValue(in_tensor);
+    for (OrtValue* v : in_tensors) if (v) ort->ReleaseValue(v);
     for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
     Rcpp::stop("Panoptic segmentation run failed: " + msg);
   }
 
-  // Identify the outputs by rank: 3-D = class logits, 4-D = mask logits
-  const float* cls_data = NULL;
-  const float* msk_data = NULL;
-  std::vector<int64_t> cls_shape, msk_shape;
+  // ---- outputs ------------------------------------------------------------
+  // Panoptic exports come in three contracts:
+  //   queries : [1,Q,C+1] class logits + [1,Q,h,w] mask logits (Mask2Former/OneFormer)
+  //   dense   : a single [1,C,H,W] semantic logits tensor (no queries)
+  //   postproc: int classes [1,Q] + float scores [1,Q] + bool/uint8 masks [1,Q,h,w]
+  // The contract is detected from the output ranks/types, so a model that follows
+  // none of them fails with a message listing what the graph actually produced.
+  struct OutDesc {
+    ONNXTensorElementDataType type;
+    size_t nd;
+    std::vector<int64_t> dims;
+    void* data;
+  };
+  std::vector<OutDesc> outs(n_out);
   for (size_t i = 0; i < n_out; ++i) {
     OrtTensorTypeAndShapeInfo* si = NULL;
     (void)ort->GetTensorTypeAndShape(out_tensors[i], &si);
+    (void)ort->GetTensorElementType(si, &outs[i].type);
     size_t nd = 0;
     (void)ort->GetDimensionsCount(si, &nd);
-    std::vector<int64_t> shp(nd);
-    (void)ort->GetDimensions(si, shp.data(), nd);
+    outs[i].nd = nd;
+    outs[i].dims.assign(nd, 0);
+    (void)ort->GetDimensions(si, outs[i].dims.data(), nd);
     ort->ReleaseTensorTypeAndShapeInfo(si);
-    float* ptr = NULL;
-    (void)ort->GetTensorMutableData(out_tensors[i], (void**)&ptr);
-    if (nd == 3 && cls_data == NULL) { cls_data = ptr; cls_shape = shp; }
-    else if (nd == 4 && msk_data == NULL) { msk_data = ptr; msk_shape = shp; }
-  }
-  auto release_all = [&]() {
-    for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
-    ort->ReleaseValue(in_tensor);
-    ort->ReleaseRunOptions(run_options);
-  };
-  if (cls_data == NULL || msk_data == NULL || cls_shape[1] != msk_shape[1]) {
-    release_all();
-    Rcpp::stop("Unexpected panoptic outputs: need [1, Q, C+1] class logits and [1, Q, h, w] mask logits.");
+    outs[i].data = NULL;
+    (void)ort->GetTensorMutableData(out_tensors[i], &outs[i].data);
   }
 
-  const int Q = (int)cls_shape[1];
-  const int C1 = (int)cls_shape[2];          // classes + "no object"
-  const int mh = (int)msk_shape[2];
-  const int mw = (int)msk_shape[3];
+  auto is_float_t = [](ONNXTensorElementDataType t) {
+    return t == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || t == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16;
+  };
+  auto is_int_t = [](ONNXTensorElementDataType t) {
+    return t == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 || t == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32;
+  };
+  auto n_elem = [](const OutDesc& o) {
+    size_t n = 1;
+    for (size_t k = 0; k < o.nd; ++k) n *= (size_t)std::max<int64_t>(o.dims[k], 1);
+    return n;
+  };
+  auto as_float = [&](const OutDesc& o) {
+    std::vector<float> v(n_elem(o));
+    const size_t n = v.size();
+    const void* p = o.data;
+    switch (o.type) {
+      case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT:
+        if (n) std::memcpy(v.data(), p, n * sizeof(float));
+        break;
+      case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16:
+        for (size_t i = 0; i < n; ++i) v[i] = half_to_float(((const uint16_t*)p)[i]);
+        break;
+      case ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE:
+        for (size_t i = 0; i < n; ++i) v[i] = (float)((const double*)p)[i];
+        break;
+      case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64:
+        for (size_t i = 0; i < n; ++i) v[i] = (float)((const int64_t*)p)[i];
+        break;
+      case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32:
+        for (size_t i = 0; i < n; ++i) v[i] = (float)((const int32_t*)p)[i];
+        break;
+      default:  // uint8 / bool
+        for (size_t i = 0; i < n; ++i) v[i] = (float)((const uint8_t*)p)[i];
+        break;
+    }
+    return v;
+  };
+  auto as_int = [](const OutDesc& o, size_t i) -> long long {
+    switch (o.type) {
+      case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64: return ((const int64_t*)o.data)[i];
+      case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32: return ((const int32_t*)o.data)[i];
+      case ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8: return ((const uint8_t*)o.data)[i];
+      case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT: return (long long)std::llround(((const float*)o.data)[i]);
+      default: return (long long)((const uint16_t*)o.data)[i];
+    }
+  };
+
+  int cls_i = -1, msk_i = -1, dense_i = -1, classes_i = -1, scores_i = -1;
+  for (size_t i = 0; i < n_out; ++i) {
+    if (is_float_t(outs[i].type) && outs[i].nd == 3 && outs[i].dims[2] >= 2 && cls_i < 0) {
+      cls_i = (int)i;
+    }
+  }
+  if (cls_i >= 0) {
+    const int Qc = (int)outs[cls_i].dims[1];
+    for (size_t i = 0; i < n_out; ++i) {
+      if (outs[i].nd != 4 || (int)outs[i].dims[1] != Qc) continue;
+      if (msk_i < 0 || outs[i].type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) msk_i = (int)i;
+    }
+  } else {
+    for (size_t i = 0; i < n_out; ++i) {
+      if (classes_i < 0 && is_int_t(outs[i].type) && outs[i].nd <= 2) classes_i = (int)i;
+    }
+    if (classes_i >= 0) {
+      const size_t Qn = n_elem(outs[classes_i]);
+      for (size_t i = 0; i < n_out; ++i) {
+        if (i == (size_t)classes_i) continue;
+        if (outs[i].nd == 4 && (size_t)std::max<int64_t>(outs[i].dims[1], 1) == Qn && msk_i < 0) {
+          msk_i = (int)i;
+        } else if (scores_i < 0 && is_float_t(outs[i].type) && n_elem(outs[i]) == Qn) {
+          scores_i = (int)i;
+        }
+      }
+      if (msk_i < 0) classes_i = -1;
+    }
+    if (classes_i < 0) {
+      for (size_t i = 0; i < n_out; ++i) {
+        if (outs[i].nd == 4 &&
+            (dense_i < 0 || outs[i].type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)) {
+          dense_i = (int)i;
+        }
+      }
+    }
+  }
+
+  // Output pixel -> mask-grid coordinate (letterbox and pad offset undone): the output
+  // image maps to [0, valid) at `off` pixels of the W x H input canvas, which maps to
+  // the grid. Works for square and non-square canvases and for both pad modes.
+  auto build_axis = [](int n_out_px, int n_valid, int n_in, int n_grid, int off,
+                       std::vector<int>& i0, std::vector<int>& i1, std::vector<float>& w) {
+    i0.resize(n_out_px); i1.resize(n_out_px); w.resize(n_out_px);
+    const double s = (double)n_valid / (double)n_out_px;
+    const double g = (double)n_grid / (double)n_in;
+    for (int o = 0; o < n_out_px; ++o) {
+      double src = ((o + 0.5) * s + off) * g - 0.5;
+      if (src < 0) src = 0;
+      int a = (int)std::floor(src);
+      if (a > n_grid - 1) a = n_grid - 1;
+      int b = std::min(a + 1, n_grid - 1);
+      i0[o] = a; i1[o] = b; w[o] = (float)(src - a);
+    }
+  };
+  auto thing_flag = [&](int c) {
+    for (int i = 0; i < (int)thing_ids.size(); ++i) if (thing_ids[i] == c) return true;
+    return false;
+  };
+
+  // Shared tail: per-segment stats from the id map, empty segments dropped, ids remapped.
+  auto finish = [&](std::vector<int>& ids, const std::vector<int>& seg_class,
+                    const std::vector<float>& seg_score,
+                    int n_queries, int n_kept, const char* mode) -> Rcpp::List {
+    const int NS = (int)seg_class.size();
+    const int imax = std::numeric_limits<int>::max();
+    std::vector<int> area(NS, 0), bx0(NS, imax), by0(NS, imax), bx1(NS, -1), by1(NS, -1);
+    std::vector<double> sumx(NS, 0.0), sumy(NS, 0.0);
+    const size_t npx = (size_t)orig_w * orig_h;
+    for (int oy = 0; oy < orig_h; ++oy) {
+      for (int ox = 0; ox < orig_w; ++ox) {
+        const int id = ids[(size_t)oy * orig_w + ox];
+        if (id <= 0 || id > NS) continue;
+        const int s = id - 1;
+        area[s]++;
+        sumx[s] += ox;
+        sumy[s] += oy;
+        if (ox < bx0[s]) bx0[s] = ox;
+        if (ox > bx1[s]) bx1[s] = ox;
+        if (oy < by0[s]) by0[s] = oy;
+        if (oy > by1[s]) by1[s] = oy;
+      }
+    }
+    std::vector<int> remap((size_t)NS + 1, 0);
+    int ns = 0;
+    for (int s = 0; s < NS; ++s) if (area[s] > 0) remap[s + 1] = ++ns;
+    if (ns != NS) {
+      for (size_t i = 0; i < npx; ++i) {
+        const int id = ids[i];
+        ids[i] = (id > 0 && id <= NS) ? remap[id] : 0;
+      }
+    }
+
+    Rcpp::IntegerMatrix pan(orig_w, orig_h);
+    int* pan_ptr = INTEGER(pan);
+    for (size_t i = 0; i < npx; ++i) pan_ptr[i] = ids[i];
+
+    Rcpp::IntegerVector r_id(ns), r_cls(ns), r_area(ns), r_x0(ns), r_y0(ns), r_x1(ns), r_y1(ns);
+    Rcpp::LogicalVector r_thing(ns);
+    Rcpp::NumericVector r_score(ns), r_cx(ns), r_cy(ns);
+    int j = 0;
+    for (int s = 0; s < NS; ++s) {
+      if (area[s] <= 0) continue;
+      const int c = seg_class[s];
+      r_id[j] = j + 1;
+      r_cls[j] = c;
+      r_thing[j] = thing_flag(c);
+      r_score[j] = seg_score[s];
+      r_area[j] = area[s];
+      r_cx[j] = sumx[s] / area[s] + 1.0;
+      r_cy[j] = sumy[s] / area[s] + 1.0;
+      // 1-based pixel coordinates, as in the other pliman DL outputs
+      r_x0[j] = bx0[s] + 1;
+      r_y0[j] = by0[s] + 1;
+      r_x1[j] = bx1[s] + 1;
+      r_y1[j] = by1[s] + 1;
+      j++;
+    }
+    Rcpp::DataFrame segs = Rcpp::DataFrame::create(
+      Rcpp::_["id"] = r_id, Rcpp::_["class_id"] = r_cls, Rcpp::_["is_thing"] = r_thing,
+      Rcpp::_["score"] = r_score, Rcpp::_["area"] = r_area,
+      Rcpp::_["xmin"] = r_x0, Rcpp::_["ymin"] = r_y0, Rcpp::_["xmax"] = r_x1, Rcpp::_["ymax"] = r_y1,
+      Rcpp::_["cx"] = r_cx, Rcpp::_["cy"] = r_cy);
+    return Rcpp::List::create(Rcpp::_["panoptic"] = pan, Rcpp::_["segments"] = segs,
+                              Rcpp::_["n_queries"] = n_queries, Rcpp::_["n_kept"] = n_kept,
+                              Rcpp::_["mode"] = mode);
+  };
+
+  if (dense_i >= 0) {
+    // ---- dense semantic logits [1, C, gh, gw] ------------------------------
+    const OutDesc& d = outs[dense_i];
+    const int C = (int)d.dims[1];
+    const int gh = (int)d.dims[2];
+    const int gw = (int)d.dims[3];
+    if (C < 1 || gh < 1 || gw < 1) {
+      for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
+      Rcpp::stop("The dense semantic output has an invalid shape.");
+    }
+    std::vector<float> buf;
+    const float* df;
+    if (d.type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+      df = (const float*)d.data;
+    } else {
+      buf = as_float(d);
+      df = buf.data();
+    }
+
+    std::vector<int> x0, x1, y0, y1;
+    std::vector<float> wx, wy;
+    build_axis(orig_w, valid_w, in_w, gw, off_x, x0, x1, wx);
+    build_axis(orig_h, valid_h, in_h, gh, off_y, y0, y1, wy);
+
+    std::vector<int> ids((size_t)orig_w * orig_h, 0);
+    std::vector<double> sum_prob(C, 0.0);
+    std::vector<long long> cnt(C, 0);
+    std::vector<float> logits(C);
+    for (int oy = 0; oy < orig_h; ++oy) {
+      const size_t r0 = (size_t)y0[oy] * gw, r1 = (size_t)y1[oy] * gw;
+      const float fy = wy[oy];
+      for (int ox = 0; ox < orig_w; ++ox) {
+        const int a = x0[ox], b = x1[ox];
+        const float fx = wx[ox];
+        const float w00 = (1 - fy) * (1 - fx), w01 = (1 - fy) * fx;
+        const float w10 = fy * (1 - fx), w11 = fy * fx;
+        float mx = -INFINITY;
+        int best = 0;
+        for (int c = 0; c < C; ++c) {
+          const float* p = df + (size_t)c * gh * gw;
+          const float v = w00 * p[r0 + a] + w01 * p[r0 + b] + w10 * p[r1 + a] + w11 * p[r1 + b];
+          logits[c] = v;
+          if (v > mx) { mx = v; best = c; }
+        }
+        double den = 0.0;
+        for (int c = 0; c < C; ++c) den += std::exp((double)(logits[c] - mx));
+        ids[(size_t)oy * orig_w + ox] = best + 1;
+        sum_prob[best] += 1.0 / den;
+        cnt[best]++;
+      }
+    }
+    std::vector<int> seg_class(C);
+    std::vector<float> seg_score(C);
+    for (int c = 0; c < C; ++c) {
+      seg_class[c] = c;
+      seg_score[c] = cnt[c] > 0 ? (float)(sum_prob[c] / (double)cnt[c]) : 0.0f;
+    }
+    for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
+    return finish(ids, seg_class, seg_score, C, C, "dense");
+  }
+
+  if (classes_i >= 0) {
+    // ---- post-processed outputs: classes, scores, binary masks --------------
+    const OutDesc& cd = outs[classes_i];
+    const OutDesc& md = outs[msk_i];
+    const int Q = (int)n_elem(cd);
+    const int gh = (int)md.dims[2];
+    const int gw = (int)md.dims[3];
+    std::vector<float> msk_buf;
+    const float* mp;
+    if (md.type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+      mp = (const float*)md.data;
+    } else {
+      msk_buf = as_float(md);
+      mp = msk_buf.data();
+    }
+    std::vector<float> scores;
+    if (scores_i >= 0) scores = as_float(outs[scores_i]);
+    const bool direct = (gw == orig_w && gh == orig_h);
+
+    std::vector<int> x0, x1, y0, y1;
+    std::vector<float> wx, wy;
+    if (!direct) {
+      build_axis(orig_w, valid_w, in_w, gw, off_x, x0, x1, wx);
+      build_axis(orig_h, valid_h, in_h, gh, off_y, y0, y1, wy);
+    }
+
+    std::vector<int> keep_q, keep_cls;
+    std::vector<float> keep_score;
+    for (int q = 0; q < Q; ++q) {
+      const long long c = as_int(cd, (size_t)q);
+      const float sc = scores.empty() ? 1.0f : scores[(size_t)q];
+      if (c < 0 || sc <= (float)score_threshold) continue;
+      keep_q.push_back(q);
+      keep_cls.push_back((int)c);
+      keep_score.push_back(sc);
+    }
+    const int K = (int)keep_q.size();
+
+    // stuff class -> segment id (fusion), same rule as the query contract
+    std::vector<int> k2id(K, 0);
+    std::map<int, int> stuff_seg;
+    std::vector<int> seg_class;
+    std::vector<float> seg_score;
+    for (int k = 0; k < K; ++k) {
+      const int c = keep_cls[k];
+      if (fuse_stuff && !thing_flag(c)) {
+        auto it = stuff_seg.find(c);
+        if (it != stuff_seg.end()) {
+          k2id[k] = it->second;
+          seg_score[it->second - 1] = std::max(seg_score[it->second - 1], keep_score[k]);
+          continue;
+        }
+      }
+      seg_class.push_back(c);
+      seg_score.push_back(keep_score[k]);
+      k2id[k] = (int)seg_class.size();
+      if (fuse_stuff && !thing_flag(c)) stuff_seg[c] = k2id[k];
+    }
+
+    std::vector<int> ids((size_t)orig_w * orig_h, 0);
+    for (int oy = 0; oy < orig_h; ++oy) {
+      const size_t r0 = direct ? (size_t)oy * gw : (size_t)y0[oy] * gw;
+      const size_t r1 = direct ? r0 : (size_t)y1[oy] * gw;
+      const float fy = direct ? 0.0f : wy[oy];
+      for (int ox = 0; ox < orig_w; ++ox) {
+        const int a = direct ? ox : x0[ox], b = direct ? ox : x1[ox];
+        const float fx = direct ? 0.0f : wx[ox];
+        const float w00 = (1 - fy) * (1 - fx), w01 = (1 - fy) * fx;
+        const float w10 = fy * (1 - fx), w11 = fy * fx;
+        float best = -1.0f;
+        int bk = -1;
+        for (int k = 0; k < K; ++k) {
+          const float* p = mp + (size_t)keep_q[k] * gh * gw;
+          const float v = w00 * p[r0 + a] + w01 * p[r0 + b] + w10 * p[r1 + a] + w11 * p[r1 + b];
+          if (v > 0.5f && keep_score[k] > best) {
+            best = keep_score[k];
+            bk = k;
+          }
+        }
+        if (bk >= 0) ids[(size_t)oy * orig_w + ox] = k2id[bk];
+      }
+    }
+    for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
+    return finish(ids, seg_class, seg_score, Q, K, "postprocessed");
+  }
+
+  if (cls_i < 0 || msk_i < 0) {
+    std::string found;
+    for (size_t i = 0; i < n_out; ++i) {
+      if (i) found += "; ";
+      found += out_names_str[i] + " [";
+      for (size_t k = 0; k < outs[i].nd; ++k) {
+        if (k) found += ", ";
+        found += std::to_string((long long)outs[i].dims[k]);
+      }
+      found += "] " + onnx_type_name(outs[i].type);
+    }
+    for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
+    Rcpp::stop("Unsupported panoptic outputs: expected [1,Q,C+1] class logits + "
+               "[1,Q,h,w] mask logits, a single dense [1,C,H,W] tensor, or "
+               "classes/scores/binary masks. Found: %s.", found.c_str());
+  }
+
+  // ---- query contract: [1,Q,C+1] logits + [1,Q,h,w] mask logits -------------
+  const OutDesc& cdo = outs[cls_i];
+  const OutDesc& mdo = outs[msk_i];
+  const int Q = (int)cdo.dims[1];
+  const int C1 = (int)cdo.dims[2];          // classes + "no object"
+  const int mh = (int)mdo.dims[2];
+  const int mw = (int)mdo.dims[3];
   const size_t mplane = (size_t)mh * mw;
+  // float outputs are read in place (no copy of the [Q, h, w] mask tensor); the
+  // outputs stay alive until the kept queries are copied below.
+  std::vector<float> cls_buf, msk_buf;
+  if (cdo.type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) cls_buf = as_float(cdo);
+  if (mdo.type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) msk_buf = as_float(mdo);
+  const float* cls_data = (cdo.type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+                            ? (const float*)cdo.data : cls_buf.data();
+  const float* msk_data = (mdo.type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+                            ? (const float*)mdo.data : msk_buf.data();
 
   // 1. Softmax + query filtering
   std::vector<int> keep_q, keep_label;
@@ -5129,20 +5621,10 @@ Rcpp::List run_panoptic_cpp(
     }
   }
   const int K = (int)keep_q.size();
-
-  Rcpp::IntegerMatrix pan(orig_w, orig_h);
-  auto empty_df = [&]() {
-    return Rcpp::DataFrame::create(
-      Rcpp::_["id"] = Rcpp::IntegerVector(0), Rcpp::_["class_id"] = Rcpp::IntegerVector(0),
-      Rcpp::_["is_thing"] = Rcpp::LogicalVector(0), Rcpp::_["score"] = Rcpp::NumericVector(0),
-      Rcpp::_["area"] = Rcpp::IntegerVector(0),
-      Rcpp::_["xmin"] = Rcpp::IntegerVector(0), Rcpp::_["ymin"] = Rcpp::IntegerVector(0),
-      Rcpp::_["xmax"] = Rcpp::IntegerVector(0), Rcpp::_["ymax"] = Rcpp::IntegerVector(0));
-  };
   if (K == 0) {
-    release_all();
-    return Rcpp::List::create(Rcpp::_["panoptic"] = pan, Rcpp::_["segments"] = empty_df(),
-                              Rcpp::_["n_queries"] = Q, Rcpp::_["n_kept"] = 0);
+    for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
+    std::vector<int> ids((size_t)orig_w * orig_h, 0);
+    return finish(ids, std::vector<int>(), std::vector<float>(), Q, 0, "queries");
   }
 
   // Contiguous copy of the kept mask logits [K, mh, mw]
@@ -5151,27 +5633,12 @@ Rcpp::List run_panoptic_cpp(
     std::memcpy(kmask.data() + (size_t)k * mplane, msk_data + (size_t)keep_q[k] * mplane,
                 mplane * sizeof(float));
   }
-  release_all();
+  for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
 
-  // Output pixel -> mask-grid coordinate (letterbox undone): the output image maps to
-  // [0, valid_w) x [0, valid_h) of the S x S input, which maps to the mh x mw grid.
-  auto build_axis = [](int n_out_px, int n_valid, int n_in, int n_grid,
-                       std::vector<int>& i0, std::vector<int>& i1, std::vector<float>& w) {
-    i0.resize(n_out_px); i1.resize(n_out_px); w.resize(n_out_px);
-    const double s = (double)n_valid / (double)n_out_px * (double)n_grid / (double)n_in;
-    for (int o = 0; o < n_out_px; ++o) {
-      double src = (o + 0.5) * s - 0.5;
-      if (src < 0) src = 0;
-      int a = (int)std::floor(src);
-      if (a > n_grid - 1) a = n_grid - 1;
-      int b = std::min(a + 1, n_grid - 1);
-      i0[o] = a; i1[o] = b; w[o] = (float)(src - a);
-    }
-  };
   std::vector<int> x0, x1, y0, y1;
   std::vector<float> wx, wy;
-  build_axis(orig_w, valid_w, in_size, mw, x0, x1, wx);
-  build_axis(orig_h, valid_h, in_size, mh, y0, y1, wy);
+  build_axis(orig_w, valid_w, in_w, mw, off_x, x0, x1, wx);
+  build_axis(orig_h, valid_h, in_h, mh, off_y, y0, y1, wy);
 
   // 2. Per-pixel argmax over kept queries + per-query "own" area (sigmoid >= thr)
   const double mt = std::min(std::max(mask_threshold, 1e-6), 1.0 - 1e-6);
@@ -5214,11 +5681,6 @@ Rcpp::List run_panoptic_cpp(
   }
 
   // 3-4. Segment validation and stuff fusion
-  std::vector<char> is_thing(C1, 0);
-  for (int i = 0; i < thing_ids.size(); ++i) {
-    int t = thing_ids[i];
-    if (t >= 0 && t < C1) is_thing[t] = 1;
-  }
   std::vector<int> k2id(K, 0);
   std::map<int, int> stuff_seg;               // class -> segment id
   std::vector<int> seg_class;
@@ -5227,7 +5689,7 @@ Rcpp::List run_panoptic_cpp(
     if (won_area[k] <= 0 || own_area[k] <= 0) continue;
     if ((double)won_area[k] / (double)own_area[k] <= overlap_threshold) continue;
     const int c = keep_label[k];
-    if (fuse_stuff && !is_thing[c]) {
+    if (fuse_stuff && !thing_flag(c)) {
       auto it = stuff_seg.find(c);
       if (it != stuff_seg.end()) {
         k2id[k] = it->second;
@@ -5238,57 +5700,12 @@ Rcpp::List run_panoptic_cpp(
     seg_class.push_back(c);
     seg_score.push_back(keep_score[k]);
     k2id[k] = (int)seg_class.size();
-    if (fuse_stuff && !is_thing[c]) stuff_seg[c] = k2id[k];
-  }
-  const int NS = (int)seg_class.size();
-
-  const int imax = std::numeric_limits<int>::max();
-  std::vector<int> area(NS, 0), bx0(NS, imax), by0(NS, imax), bx1(NS, -1), by1(NS, -1);
-  std::vector<double> sumx(NS, 0.0), sumy(NS, 0.0);
-  int* pan_ptr = INTEGER(pan);
-  for (int oy = 0; oy < orig_h; ++oy) {
-    for (int ox = 0; ox < orig_w; ++ox) {
-      const size_t i = (size_t)oy * orig_w + ox;
-      const int id = k2id[owner[i]];
-      pan_ptr[i] = id;
-      if (id > 0) {
-        const int s = id - 1;
-        area[s]++;
-        sumx[s] += ox;
-        sumy[s] += oy;
-        if (ox < bx0[s]) bx0[s] = ox;
-        if (ox > bx1[s]) bx1[s] = ox;
-        if (oy < by0[s]) by0[s] = oy;
-        if (oy > by1[s]) by1[s] = oy;
-      }
-    }
+    if (fuse_stuff && !thing_flag(c)) stuff_seg[c] = k2id[k];
   }
 
-  Rcpp::IntegerVector r_id(NS), r_cls(NS), r_area(NS), r_x0(NS), r_y0(NS), r_x1(NS), r_y1(NS);
-  Rcpp::LogicalVector r_thing(NS);
-  Rcpp::NumericVector r_score(NS), r_cx(NS), r_cy(NS);
-  for (int s = 0; s < NS; ++s) {
-    r_cx[s] = area[s] > 0 ? sumx[s] / area[s] + 1.0 : NA_REAL;
-    r_cy[s] = area[s] > 0 ? sumy[s] / area[s] + 1.0 : NA_REAL;
-    r_id[s] = s + 1;
-    r_cls[s] = seg_class[s];
-    r_thing[s] = is_thing[seg_class[s]] != 0;
-    r_score[s] = seg_score[s];
-    r_area[s] = area[s];
-    // 1-based pixel coordinates, as in the other pliman DL outputs
-    r_x0[s] = area[s] > 0 ? bx0[s] + 1 : NA_INTEGER;
-    r_y0[s] = area[s] > 0 ? by0[s] + 1 : NA_INTEGER;
-    r_x1[s] = area[s] > 0 ? bx1[s] + 1 : NA_INTEGER;
-    r_y1[s] = area[s] > 0 ? by1[s] + 1 : NA_INTEGER;
-  }
-  Rcpp::DataFrame segs = Rcpp::DataFrame::create(
-    Rcpp::_["id"] = r_id, Rcpp::_["class_id"] = r_cls, Rcpp::_["is_thing"] = r_thing,
-    Rcpp::_["score"] = r_score, Rcpp::_["area"] = r_area,
-    Rcpp::_["xmin"] = r_x0, Rcpp::_["ymin"] = r_y0, Rcpp::_["xmax"] = r_x1, Rcpp::_["ymax"] = r_y1,
-    Rcpp::_["cx"] = r_cx, Rcpp::_["cy"] = r_cy);
-
-  return Rcpp::List::create(Rcpp::_["panoptic"] = pan, Rcpp::_["segments"] = segs,
-                            Rcpp::_["n_queries"] = Q, Rcpp::_["n_kept"] = K);
+  std::vector<int> ids(npx, 0);
+  for (size_t i = 0; i < npx; ++i) ids[i] = k2id[owner[i]];
+  return finish(ids, seg_class, seg_score, Q, K, "queries");
 }
 
 // Color overlay of a label/panoptic id map on an RGB image (W x H x 3, x-first).
@@ -5482,6 +5899,66 @@ OrtValue* in_tensor = NULL;
     Rcpp::Named("embed_dim") = embed_dim,
     Rcpp::Named("wp") = wp,
     Rcpp::Named("hp") = hp
+  );
+}
+
+// Inventory of a panoptic model's inputs: which one is the image and which extra
+// tensors must be supplied (e.g. OneFormer `task_tokens`). Used by the R layer to
+// fail with a clear message instead of a raw ONNX Runtime "Missing Input" error.
+// [[Rcpp::export]]
+Rcpp::List get_onnx_model_inputs_cpp(std::string model_path, std::string lib_path = "",
+                                     int num_threads = 0, bool use_gpu = false,
+                                     int device_id = -1) {
+  const OrtApi* ort = get_ort_api(lib_path);
+  CachedSession cs = get_or_create_cached_session(ort, model_path, num_threads, use_gpu, device_id);
+  const SessionMeta* m = cs.meta;
+
+  std::vector<std::string> names;
+  std::vector<ONNXTensorElementDataType> types;
+  std::vector<std::vector<int64_t> > dims;
+  if (m != NULL) {
+    names = m->in_names_str;
+    types = m->in_types;
+    dims = m->in_dims;
+  } else {
+    std::vector<const char*> in_ptrs, out_ptrs;
+    std::vector<std::string> out_names_str;
+    get_session_io_names(ort, cs.session, names, in_ptrs, out_names_str, out_ptrs);
+  }
+  SessionMeta tmp;
+  if (m == NULL) tmp.in_names_str = names;
+  const int img_idx = panoptic_image_input_index(m != NULL ? *m : tmp, names);
+
+  Rcpp::List out_dims(names.size());
+  Rcpp::CharacterVector out_types((int)names.size());
+  Rcpp::CharacterVector out_extra;
+  Rcpp::IntegerVector img_dims;
+  std::string img_type = "";
+  for (size_t i = 0; i < names.size(); ++i) {
+    std::vector<int64_t> d;
+    if (i < dims.size()) d = dims[i];
+    Rcpp::IntegerVector dv((int)d.size());
+    for (size_t k = 0; k < d.size(); ++k) dv[(int)k] = (int)d[k];
+    out_dims[(int)i] = dv;
+    const std::string tp = onnx_type_name(i < types.size() ? types[i] : ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+    out_types[(int)i] = tp;
+    if ((int)i != img_idx) {
+      out_extra.push_back(names[i]);
+    } else {
+      img_dims = dv;
+      img_type = tp;
+    }
+  }
+
+  return Rcpp::List::create(
+    Rcpp::Named("names") = Rcpp::wrap(names),
+    Rcpp::Named("dims") = out_dims,
+    Rcpp::Named("types") = out_types,
+    Rcpp::Named("image_input") = names.empty() ? "" : names[img_idx],
+    Rcpp::Named("image_dims") = img_dims,
+    Rcpp::Named("image_type") = img_type,
+    Rcpp::Named("extra_inputs") = out_extra,
+    Rcpp::Named("n_inputs") = (int)names.size()
   );
 }
 

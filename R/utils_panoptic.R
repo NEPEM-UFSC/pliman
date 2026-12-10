@@ -35,6 +35,241 @@
   res
 }
 
+# Canonical CLIP token ids of the OneFormer task prompt "the task is <task>"
+# (tokenizer openai/clip-vit-large-patch14). Fed to models that declare a
+# `task_tokens` input such as the NVIDIA TAO OneFormer export.
+.clip_task_tokens <- function(task = c("panoptic", "semantic", "instance")) {
+  task <- match.arg(task)
+  ids <- switch(
+    task,
+    panoptic = c(49406, 518, 10549, 533, 1072, 24755, 49407),
+    semantic = c(49406, 518, 10549, 533, 29119, 1550, 49407),
+    instance = c(49406, 518, 10549, 533, 34572, 49407)
+  )
+  as.numeric(c(ids, rep(49407, 77 - length(ids))))
+}
+
+# Pure decision, kept separate from the filesystem probes so it can be unit-tested
+# on machines with either runtime (or none) installed.
+.onnx_engine_choice <- function(engine = c("gpu", "cpu"), gpu_available, cpu_available) {
+  engine <- match.arg(engine)
+  if (engine == "gpu") {
+    if (isTRUE(gpu_available)) return(list(engine = "gpu", fallback = FALSE))
+    if (isTRUE(cpu_available)) return(list(engine = "cpu", fallback = TRUE))
+  } else if (isTRUE(cpu_available)) {
+    return(list(engine = "cpu", fallback = FALSE))
+  }
+  cli::cli_abort(c(
+    "No ONNX Runtime library was found for engine {.val {engine}}.",
+    "i" = "Run {.code onnx_install()} (or {.code onnx_install(engine = 'cpu')}) first."
+  ))
+}
+
+# Resolve the requested engine to an installed library. A CPU runtime is enough for
+# `engine = "gpu"`: it falls back with a warning instead of failing later with an
+# opaque Rcpp "single string value" error when lib_path is NULL.
+.resolve_onnx_engine <- function(engine = c("gpu", "cpu"), verbose = TRUE) {
+  probe <- function(which) {
+    p <- tryCatch(pliman_onnx_library_path(engine = which), error = function(e) NULL)
+    if (is.null(p) || length(p) == 0L || is.na(p) || !nzchar(p) || !file.exists(p)) return(NULL)
+    p
+  }
+  gpu_lib <- probe("gpu")
+  cpu_lib <- probe("cpu")
+  choice <- .onnx_engine_choice(engine, !is.null(gpu_lib), !is.null(cpu_lib))
+  if (isTRUE(choice$fallback) && isTRUE(verbose)) {
+    cli::cli_alert_warning(c(
+      "ONNX Runtime GPU library not found: running the panoptic model on the CPU.",
+      "i" = "Install it with {.code onnx_install(engine = 'gpu')} to use the GPU."
+    ))
+  }
+  list(engine = choice$engine,
+       lib_path = if (choice$engine == "gpu") gpu_lib else cpu_lib)
+}
+
+# Input inventory of the model. Returns `list(io, error)`: `io` is NULL when the graph
+# cannot be inspected (no runtime, unreadable graph), and `error` keeps the reason so the
+# caller can explain it instead of letting the run fail with a bare ORT message.
+.panoptic_model_inputs <- function(model_file, lib_path, threads, use_gpu, device_id) {
+  err <- NULL
+  io <- tryCatch(
+    get_onnx_model_inputs_cpp(model_file, lib_path, as.integer(threads),
+                              isTRUE(use_gpu), as.integer(device_id)),
+    error = function(e) {
+      err <<- conditionMessage(e)
+      NULL
+    }
+  )
+  list(io = io, error = err)
+}
+
+# A graph that only TensorRT can run (TAO "deployable" artifacts embed nvidia::* plugin
+# ops) fails while the session is created. Detect it so the message points at the cause
+# instead of the op name, since no ONNX Runtime build can execute those nodes.
+.panoptic_plugin_error <- function(error) {
+  if (is.null(error) || !nzchar(error)) return(FALSE)
+  grepl("is not a registered function/op|nvidia:[A-Za-z_]|TensorRT|plugin", error,
+        ignore.case = TRUE)
+}
+
+# Build the `extra_inputs` list handed to run_panoptic_cpp(). Known multi-input
+# models (OneFormer `task_tokens`) are filled from `task`/`task_tokens`; any other
+# input must come from `extra_inputs`, otherwise a clear error is raised here
+# instead of ONNX Runtime's "Missing Input" after a full model load.
+.panoptic_extra_inputs <- function(io, task = NULL, task_tokens = NULL,
+                                   extra_inputs = NULL, verbose = TRUE) {
+  extra <- list()
+  if (!is.null(extra_inputs)) {
+    if (is.null(names(extra_inputs)) || any(!nzchar(names(extra_inputs)))) {
+      cli::cli_abort("{.arg extra_inputs} must be a named list: names are ONNX input names.")
+    }
+    extra <- lapply(extra_inputs, function(v) {
+      list(values = as.numeric(v),
+           dims = if (!is.null(dim(v))) as.integer(dim(v)) else NULL)
+    })
+  }
+  if (is.null(io) || is.null(io$names)) return(extra)
+
+  needed <- as.character(io$extra_inputs)
+  if (length(needed) == 0L) {
+    if ((!is.null(task) || !is.null(task_tokens) || length(extra) > 0L) && isTRUE(verbose)) {
+      cli::cli_alert_info("The model has a single input: {.arg task}/{.arg extra_inputs} were ignored.")
+    }
+    return(list())
+  }
+
+  unknown <- setdiff(names(extra), as.character(io$names))
+  if (length(unknown) > 0L) {
+    cli::cli_abort(c(
+      "Unknown name{?s} in {.arg extra_inputs}: {.val {unknown}}.",
+      "i" = "The model declares the input{?s} {.val {as.character(io$names)}}."
+    ))
+  }
+
+  if ("task_tokens" %in% needed) {
+    tt <- if (!is.null(task_tokens)) {
+      as.numeric(task_tokens)
+    } else if (!is.null(extra$task_tokens)) {
+      extra$task_tokens$values
+    } else {
+      .clip_task_tokens(task %||% "panoptic")
+    }
+    expected <- io$dims[[match("task_tokens", io$names)]]
+    dims <- if (length(expected) > 0L) as.integer(expected) else NULL
+    # Exported models often declare a dynamic batch dimension, e.g. (-1, 77).
+    if (!is.null(dims) && any(dims <= 0)) {
+      known <- prod(dims[dims > 0])
+      if (known > 0 && length(tt) %% known == 0) {
+        dims[dims <= 0] <- length(tt) / known
+        dims <- as.integer(dims)
+      } else {
+        dims <- NULL
+      }
+    }
+    n_expected <- if (!is.null(dims)) prod(dims) else NA_real_
+    if (!is.na(n_expected) && length(tt) != n_expected) {
+      cli::cli_abort(c(
+        "The model expects {n_expected} values in {.val task_tokens}, but {length(tt)} were built.",
+        "i" = "Pass {.arg task_tokens} with one CLIP token id per position (77 for OneFormer)."
+      ))
+    }
+    if (is.null(task_tokens) && is.null(task) && is.null(extra$task_tokens) && isTRUE(verbose)) {
+      cli::cli_alert_info("No {.arg task} given: using {.val panoptic} for the task token.")
+    }
+    extra$task_tokens <- list(values = tt, dims = dims)
+    needed <- setdiff(needed, "task_tokens")
+  }
+
+  missing <- setdiff(needed, names(extra))
+  if (length(missing) > 0L) {
+    cli::cli_abort(c(
+      "The panoptic model expects additional input{?s}: {.val {missing}}.",
+      "x" = "No values were supplied, so inference would fail with a raw ONNX Runtime error.",
+      "i" = "Pass {.code extra_inputs = list({missing[1]} = ...)} with one value per element."
+    ))
+  }
+  extra
+}
+
+# Canonical pixel statistics of the panoptic/mask-classification exports
+# (Mask2Former, MaskFormer, OneFormer, SegFormer): RGB, ImageNet mean/std, 0-1 range.
+.panoptic_preprocess <- function(preprocess = NULL) {
+  cfg <- list(mean = c(0.485, 0.456, 0.406),
+              std = c(0.229, 0.224, 0.225),
+              scale = NULL,
+              rgb = TRUE,
+              pad = getOption("pliman.panoptic_pad", "top-left"))
+  if (is.null(preprocess)) return(cfg)
+  if (!is.list(preprocess)) {
+    cli::cli_abort("{.arg preprocess} must be a list (see {.code ?image_panoptic_dl}).")
+  }
+  known <- c("mean", "std", "scale", "rgb", "pad")
+  unknown <- setdiff(names(preprocess), known)
+  if (length(unknown) > 0L) {
+    cli::cli_abort(c("Unknown field{?s} in {.arg preprocess}: {.val {unknown}}.",
+                     "i" = "Known fields: {.val {known}}."))
+  }
+  if (!is.null(preprocess$mean)) cfg$mean <- as.numeric(preprocess$mean)
+  if (!is.null(preprocess$std)) cfg$std <- as.numeric(preprocess$std)
+  if (!is.null(preprocess$scale)) cfg$scale <- as.numeric(preprocess$scale)
+  if (!is.null(preprocess$rgb)) cfg$rgb <- isTRUE(preprocess$rgb)
+  if (!is.null(preprocess$pad)) cfg$pad <- match.arg(preprocess$pad, c("top-left", "center"))
+  if (length(cfg$mean) != 3L || length(cfg$std) != 3L || any(!is.finite(cfg$mean)) ||
+      any(!is.finite(cfg$std)) || any(cfg$std <= 0)) {
+    cli::cli_abort("{.code preprocess$mean} and {.code preprocess$std} must be 3 finite values (std > 0).")
+  }
+  cfg
+}
+
+# Input geometry of the image tensor: the graph's fixed W/H win (a model exported at
+# 960x544 cannot receive 1024x1024), then an explicit `imgsz`, then the `imgsz`
+# metadata, then the graph's dynamic hint, then 1024.
+.panoptic_image_shape <- function(io = NULL, imgsz = NULL, model_file = NULL) {
+  graph <- if (!is.null(io) && length(io$image_dims) == 4L) as.integer(io$image_dims) else NULL
+  if (!is.null(imgsz)) {
+    if (!is.numeric(imgsz) || anyNA(imgsz) || length(imgsz) == 0L) {
+      cli::cli_abort("{.arg imgsz} must be a positive size, e.g. {code 1024} or {.code c(960, 544)}.")
+    }
+    w <- as.integer(imgsz[1])
+    h <- if (length(imgsz) >= 2L) as.integer(imgsz[2]) else w
+  } else {
+    # Graph dims are [N, C, H, W]; a fixed axis is authoritative, a dynamic one falls
+    # back to the `imgsz` metadata and then to the 1024 default.
+    sz <- if (!is.null(model_file)) .get_onnx_imgsz(model_file) else NULL
+    dflt <- as.integer(if (!is.null(sz)) sz else 1024L)
+    if (is.na(dflt) || dflt <= 0L) dflt <- 1024L
+    w <- if (!is.null(graph) && graph[4] > 0) graph[4] else dflt
+    h <- if (!is.null(graph) && graph[3] > 0) graph[3] else dflt
+  }
+  if (is.na(w) || is.na(h) || w <= 0L || h <= 0L) {
+    cli::cli_abort("{.arg imgsz} must be a positive size, e.g. {.code c(960, 544)}.")
+  }
+  c(w = w, h = h)
+}
+
+# Preflight of the image input, before any preprocessing: the runner builds a float32
+# tensor, so a uint8/float16/double image input must fail here with an actionable
+# message instead of an ONNX Runtime type error after the forward pass is set up.
+.panoptic_check_image_input <- function(io) {
+  if (is.null(io) || length(io$image_dims) != 4L) return(invisible(NULL))
+  d <- as.integer(io$image_dims)
+  tp <- as.character(io$image_type %||% "float")
+  if (tp != "float") {
+    cli::cli_abort(c(
+      "The panoptic model expects a {.val {tp}} image input, but pliman feeds {.field float32} tensors.",
+      "i" = "Re-export the model with a float32 image input (fp16/uint8 graphs are not converted on the fly).",
+      "i" = "0-255 values are still supported: keep the float32 input and pass {.code preprocess = list(scale = 1/255)}."
+    ))
+  }
+  if (d[2] > 0 && d[2] != 3L) {
+    cli::cli_abort(c(
+      "The panoptic model expects {d[2]} input channel{?s}, but images are RGB (3).",
+      "i" = "Panoptic exports take 3-channel RGB images; re-export the model with 3 input channels."
+    ))
+  }
+  invisible(NULL)
+}
+
 # Deterministic, well separated colors: golden-angle hues on an HCL wheel
 .panoptic_colors <- function(keys, chroma = 70, luminance = 65) {
   h <- (as.numeric(keys) * 137.508 + 15) %% 360
@@ -180,6 +415,22 @@
 #' the call is repeated on the CPU. The estimate can be changed with
 #' `options(pliman.panoptic_vram_mb = ...)`.
 #'
+#' @section Model contracts:
+#' The output contract is detected from the graph, so three families of exports run
+#' without conversion:
+#' * query logits: `[1, Q, C + 1]` class logits (last column = "no object") and
+#'   `[1, Q, h, w]` mask logits, as in Mask2Former, MaskFormer and OneFormer;
+#' * dense semantic logits: a single `[1, C, H, W]` tensor (e.g. SegFormer), argmaxed
+#'   per pixel;
+#' * post-processed results: integer classes `[1, Q]`, float scores `[1, Q]` and
+#'   binary masks `[1, Q, h, w]` (bool or 0/1), as in some TAO exports.
+#'
+#' The image input must be float32 (any canvas shape `[1, 3, H, W]`), and extra inputs
+#' are fed from `task`/`task_tokens`/`extra_inputs`. `score_threshold`,
+#' `overlap_threshold` and `mask_threshold` refine the query contract; the other two
+#' use `score_threshold` only. Models with NMS-packed outputs (e.g. YOLO-seg) or
+#' TensorRT `.engine` files are not supported.
+#'
 #' @param img An `Image` object, a 3D array, a path to an image file, or a list of these.
 #' @param model Model name or path to a panoptic ONNX file. Defaults to
 #'   `"mask2former-swin-t"` (COCO-Panoptic, 133 classes, ~193 MB).
@@ -211,14 +462,35 @@
 #' @param cex Text size of the labels. Default `0.7`.
 #' @param palette Optional named vector of colors to override class colors, e.g.
 #'   `c("grass-merged" = "forestgreen", cow = "orange")`.
-#' @param imgsz Optional input size. Only used for models exported with dynamic
-#'   shapes; by default the size stored in the model metadata is used.
+#' @param imgsz Optional input size, a single value (square) or `c(width, height)`.
+#'   The graph shape is used when it is fixed; `imgsz` overrides it, and the
+#'   `imgsz` metadata is the fallback for dynamic graphs (default 1024).
 #' @param threads Number of CPU threads (0 = auto).
-#' @param engine Execution engine: `"gpu"` (default) or `"cpu"`.
+#' @param engine Execution engine: `"gpu"` (default) or `"cpu"`. When the GPU
+#'   runtime is not installed, `"gpu"` falls back to the CPU runtime with a warning.
 #' @param device_id GPU device id (-1 = auto).
 #' @param verbose Logical. Show progress messages.
 #' @param plot Logical. Plot the overlay.
 #' @param dir Model directory (default [pliman_model_dir()]).
+#' @param task Task prompt for models that declare a `task_tokens` input (OneFormer):
+#'   `"panoptic"`, `"semantic"` or `"instance"`. Defaults to `"panoptic"` when the
+#'   input is present; ignored by single-input models.
+#' @param task_tokens Optional numeric vector with the CLIP token ids of the task
+#'   prompt (77 values for OneFormer), overriding `task`.
+#' @param extra_inputs Optional named list of tensors for any other input declared by
+#'   the model, e.g. `list(box_prompts = c(x0, y0, x1, y1))`. Names must match the
+#'   ONNX input names; values are converted to the element type the model expects.
+#' @param class_names Optional character vector of class names overriding the ONNX
+#'   `names` metadata. Without either, segments are labeled `class_<id>`.
+#' @param thing_ids Optional integer vector (0-based) with the class ids that are
+#'   countable objects, overriding the ONNX `thing_ids` metadata. Without either,
+#'   every class is treated as stuff and fused into one segment per class.
+#' @param preprocess Optional list overriding the input preprocessing. Fields:
+#'   `mean` and `std` (3 values, default ImageNet), `scale` (value multiplier that
+#'   replaces the automatic 0-1/0-255 detection: `1` feeds 0-255 pixels, as many TAO
+#'   graphs expect, and `1/255` normalizes 0-255 arrays), `rgb` (`FALSE` reverses the
+#'   channel order for BGR models, default `TRUE`) and `pad` (`"top-left"` or
+#'   `"center"`; default from `options(pliman.panoptic_pad)`).
 #' @param ... Further arguments passed to `plot()` of the image.
 #'
 #' @return An object of class `image_panoptic_dl`, a list with:
@@ -278,6 +550,12 @@ image_panoptic_dl <- function(img,
                               verbose = TRUE,
                               plot = TRUE,
                               dir = pliman_model_dir(),
+                              task = NULL,
+                              task_tokens = NULL,
+                              extra_inputs = NULL,
+                              class_names = NULL,
+                              thing_ids = NULL,
+                              preprocess = NULL,
                               ...) {
   type <- match.arg(type)
   engine <- match.arg(engine)
@@ -294,7 +572,10 @@ image_panoptic_dl <- function(img,
                         show_conf = show_conf, label_style = label_style, cex = cex,
                         palette = palette, imgsz = imgsz,
                         threads = threads, engine = engine, device_id = device_id,
-                        verbose = verbose, plot = FALSE, dir = dir, ...)
+                        verbose = verbose, plot = FALSE, dir = dir,
+                        task = task, task_tokens = task_tokens, extra_inputs = extra_inputs,
+                        class_names = class_names, thing_ids = thing_ids,
+                        preprocess = preprocess, ...)
     })
     return(res)
   }
@@ -326,34 +607,49 @@ image_panoptic_dl <- function(img,
     local_hit <- .find_local_model(m, dir = dir)
     if (!is.null(local_hit)) local_hit else pliman_download_model(model = m, dir = dir)
   }
-  lib_path <- pliman_onnx_library_path(engine = engine)
-  use_gpu <- engine == "gpu"
+  eng <- .resolve_onnx_engine(engine, verbose = verbose)
+  lib_path <- eng$lib_path
+  use_gpu <- eng$engine == "gpu"
 
-  class_names <- .get_onnx_classes(model_file)
+  class_names <- if (!is.null(class_names)) as.character(class_names) else .get_onnx_classes(model_file)
   n_cls_meta <- length(class_names)
-  thing_ids <- .get_onnx_thing_ids(model_file, n_classes = n_cls_meta)
+  thing_ids <- if (!is.null(thing_ids)) as.integer(thing_ids) else .get_onnx_thing_ids(model_file, n_classes = n_cls_meta)
+  if (length(class_names) == 0L) {
+    cli::cli_alert_warning("The ONNX model has no {.code names} metadata: segments will be labeled {.val class_<id>}.")
+    cli::cli_bullets(c("i" = "Pass {.arg class_names} to name them, or embed the metadata in the .onnx file."))
+  }
+  if (length(thing_ids) == 0L) {
+    cli::cli_alert_warning("The ONNX model has no {.code thing_ids} metadata: every class will be treated as {.emph stuff} and fused into one segment.")
+    cli::cli_bullets(c("i" = "Pass {.arg thing_ids} (0-based class ids) so countable objects keep one segment each."))
+  }
 
+  # Provisional size for the video-memory estimate; refined below from the graph.
   in_size <- if (!is.null(imgsz)) {
     as.integer(imgsz[1])
   } else {
     sz <- .get_onnx_imgsz(model_file)
-    if (is.null(sz)) {
-      io <- tryCatch(
+    if (!is.null(sz)) {
+      as.integer(sz)
+    } else {
+      io0 <- tryCatch(
         get_onnx_model_io_shape_cpp(model_file, lib_path, as.integer(threads), use_gpu, as.integer(device_id)),
         error = function(e) NULL
       )
-      if (!is.null(io) && isTRUE(io$expected_w > 0)) as.integer(io$expected_w) else 1024L
-    } else {
-      as.integer(sz)
+      if (!is.null(io0) && isTRUE(io0$expected_w > 0)) as.integer(io0$expected_w) else 1024L
     }
   }
+
+  pre <- .panoptic_preprocess(preprocess)
 
   # ---- GPU memory ---------------------------------------------------------
   # Mask2Former at 1024 px takes ~2.9 GB of video memory. On small GPUs, building it
   # next to other cached sessions overcommits the memory and Windows resets the
   # device (DXGI 887A0005/6), freezing the screen. Release the other GPU sessions
   # first, and run on the CPU if the model still does not fit.
-  if (use_gpu && .gpu_lost()) use_gpu <- FALSE
+  if (use_gpu && .gpu_lost()) {
+    use_gpu <- FALSE
+    lib_path <- .resolve_onnx_engine("cpu", verbose = FALSE)$lib_path
+  }
   if (use_gpu) {
     need_mb <- getOption("pliman.panoptic_vram_mb", 2900) * (in_size / 1024)^2
     vr <- tryCatch(onnx_reserve_vram_cpp(model_file, need_mb, as.integer(device_id)),
@@ -364,6 +660,7 @@ image_panoptic_dl <- function(img,
     if (!is.null(vr) && !isTRUE(vr$keep_cached) && is.finite(vr$budget_mb) &&
         vr$budget_mb - vr$usage_mb < need_mb) {
       use_gpu <- FALSE
+      lib_path <- .resolve_onnx_engine("cpu", verbose = FALSE)$lib_path
       cli::cli_alert_warning(c(
         "Not enough GPU memory for the panoptic model ",
         "({round(vr$budget_mb - vr$usage_mb)} MB free, ~{round(need_mb)} MB needed): running on CPU ",
@@ -374,23 +671,56 @@ image_panoptic_dl <- function(img,
   }
   run_engine <- if (use_gpu) "GPU" else "CPU"
 
+  # ---- model inputs -------------------------------------------------------
+  # Inspect the graph before preprocessing: a model with extra inputs (e.g. the
+  # OneFormer `task_tokens`) otherwise fails after the whole forward setup with a raw
+  # ONNX Runtime "Missing Input" error. This runs after the GPU budget check so the
+  # session built here is the very one the inference reuses (same lib/engine/threads).
+  inspect <- .panoptic_model_inputs(model_file, lib_path, threads, use_gpu, device_id)
+  io <- inspect$io
+  if (is.null(io) && !is.null(inspect$error)) {
+    if (.panoptic_plugin_error(inspect$error)) {
+      cli::cli_abort(c(
+        "The ONNX graph uses operators that ONNX Runtime cannot run ({.field nvidia::*} TensorRT plugins).",
+        "i" = "This file is a TensorRT deployment artifact (TAO {.val deployable}); export a plain ONNX with {.code tao export} (or {.code torch.onnx.export}) to run it in pliman.",
+        "x" = inspect$error
+      ))
+    }
+    if (isTRUE(verbose)) {
+      cli::cli_alert_warning("Could not inspect the ONNX graph: {inspect$error}")
+    }
+  }
+  extra <- .panoptic_extra_inputs(io, task = task, task_tokens = task_tokens,
+                                  extra_inputs = extra_inputs, verbose = verbose)
+  .panoptic_check_image_input(io)
+
+  in_sz <- .panoptic_image_shape(io, imgsz = imgsz, model_file = model_file)
+  in_w <- in_sz[["w"]]
+  in_h <- in_sz[["h"]]
+
   # ---- inference ----------------------------------------------------------
   if (isTRUE(verbose)) {
+    shape_txt <- paste0(in_w, "x", in_h)
     cli::cli_progress_step(
-      msg = "Running panoptic segmentation ({.file {basename(model_file)}}, {in_size}x{in_size}) [{run_engine}]...",
+      msg = "Running panoptic segmentation ({.file {basename(model_file)}}, {shape_txt}) [{run_engine}]...",
       msg_done = "Panoptic segmentation complete [{run_engine}]",
       msg_failed = "Panoptic segmentation failed [{run_engine}]"
     )
   }
   tensor <- .preprocess_nchw(
     mat,
-    target_size = in_size,
-    mean = c(0.485, 0.456, 0.406),
-    std = c(0.229, 0.224, 0.225),
-    letterbox = TRUE
+    target_size = c(in_w, in_h),
+    mean = pre$mean,
+    std = pre$std,
+    letterbox = TRUE,
+    pad = pre$pad,
+    rgb = pre$rgb,
+    scale = pre$scale
   )
   lb <- attr(tensor, "letterbox_dims")
-  if (is.null(lb)) lb <- c(in_size, in_size)
+  if (is.null(lb)) lb <- c(in_w, in_h)
+  po <- attr(tensor, "pad_offset")
+  if (is.null(po)) po <- c(0L, 0L)
 
   pan_env <- environment()
   raw <- .with_gpu_fallback(function(gpu) {
@@ -419,7 +749,12 @@ image_panoptic_dl <- function(img,
       fuse_stuff = isTRUE(fuse_stuff),
       num_threads = as.integer(threads),
       use_gpu = gpu,
-      device_id = as.integer(device_id)
+      device_id = as.integer(device_id),
+      extra_inputs = extra,
+      in_w = as.integer(in_w),
+      in_h = as.integer(in_h),
+      off_x = as.integer(po[1]),
+      off_y = as.integer(po[2])
     )
   }, use_gpu = use_gpu, what = "Panoptic segmentation",
   on_fallback = if (isTRUE(verbose)) function() {
@@ -496,7 +831,8 @@ image_panoptic_dl <- function(img,
     model = model_file,
     params = list(score_threshold = score_threshold, overlap_threshold = overlap_threshold,
                   mask_threshold = mask_threshold, fuse_stuff = fuse_stuff, imgsz = in_size,
-                  type = type,
+                  input_width = in_w, input_height = in_h,
+                  pad = pre$pad, output_mode = raw$mode, type = type,
                   n_queries = raw$n_queries, n_kept = raw$n_kept)
   )
   class(out) <- c("image_panoptic_dl", "list")
