@@ -2908,24 +2908,46 @@ setup_onnx <- function(models = c("u2netp", "yolo26s", "dinov2"),
                              target_size = 320,
                              mean = c(0.485, 0.456, 0.406),
                              std = c(0.229, 0.224, 0.225),
-                             letterbox = FALSE) {
+                             letterbox = FALSE,
+                             pad = c("top-left", "center"),
+                             rgb = TRUE,
+                             scale = NULL) {
+  pad <- match.arg(pad)
   dims <- dim(mat)
   orig_w <- dims[1]
   orig_h <- dims[2]
   nch <- if (length(dims) >= 3) dims[3] else 1
 
+  # `target_size` may be a single size (square) or c(width, height).
+  tw <- as.integer(target_size[1])
+  th <- if (length(target_size) >= 2L) as.integer(target_size[2]) else tw
+
+  # BGR models expect the planes as B, G, R. pliman arrays are RGB, so the first and
+  # third channels are swapped (G stays in the middle).
+  if (isFALSE(rgb) && nch >= 3) {
+    mat <- mat[, , c(3, 2, 1), drop = FALSE]
+  }
+  # Explicit value scale: overrides the automatic 0-1 / 0-255 detection, so a model
+  # that expects 0-255 pixels can be fed with `scale = 1` (see preprocess_nchw_cpp()).
+  vs <- if (!is.null(scale) && is.numeric(scale) && length(scale) == 1L &&
+            is.finite(scale) && scale > 0) as.numeric(scale) else 0
+
   # Fast path: single C++ pass (same numerics as the R code below, without the ~10
   # full-resolution double copies). The R implementation is kept as a fallback.
   if ((nch == 1 || nch >= 3) && (is.raw(mat) || is.double(mat) || is.integer(mat))) {
     fast <- tryCatch(
-      preprocess_nchw_cpp(mat, as.integer(target_size), as.numeric(mean), as.numeric(std), isTRUE(letterbox)),
+      preprocess_nchw_cpp(mat, as.integer(tw), as.numeric(mean), as.numeric(std),
+                          isTRUE(letterbox), as.integer(tw), as.integer(th), pad, vs),
       error = function(e) NULL
     )
     if (!is.null(fast)) return(fast)
   }
+  target_size <- tw
 
-  # Extract R, G, B normalized [0, 1]
-  if (is.raw(mat)) {
+  # Extract R, G, B normalized [0, 1] (explicit `scale` wins over the detection)
+  if (vs > 0) {
+    val_scale <- vs
+  } else if (is.raw(mat)) {
     val_scale <- 1 / 255.0
   } else {
     max_val <- max(mat[1:min(1000, length(mat))], na.rm = TRUE)
@@ -2942,22 +2964,24 @@ setup_onnx <- function(models = c("u2netp", "yolo26s", "dinov2"),
   dim(R) <- dim(G) <- dim(B) <- c(orig_w, orig_h)
 
   if (isTRUE(letterbox)) {
-    scale <- target_size / max(orig_w, orig_h)
-    new_w <- max(1L, round(orig_w * scale))
-    new_h <- max(1L, round(orig_h * scale))
+    sc <- min(tw / orig_w, th / orig_h)
+    new_w <- max(1L, min(tw, round(orig_w * sc)))
+    new_h <- max(1L, min(th, round(orig_h * sc)))
 
     R_res <- .bilinear_resize_2d(R, new_w, new_h)
     G_res <- .bilinear_resize_2d(G, new_w, new_h)
     B_res <- .bilinear_resize_2d(B, new_w, new_h)
 
-    # Pad at top-left of canvas target_size x target_size [width, height]
-    R_pad <- matrix(0.0, nrow = target_size, ncol = target_size)
-    G_pad <- matrix(0.0, nrow = target_size, ncol = target_size)
-    B_pad <- matrix(0.0, nrow = target_size, ncol = target_size)
+    # Pad on a target_width x target_height canvas [width, height]
+    off_x <- if (pad == "center") (tw - new_w) %/% 2L else 0L
+    off_y <- if (pad == "center") (th - new_h) %/% 2L else 0L
+    R_pad <- matrix(0.0, nrow = tw, ncol = th)
+    G_pad <- matrix(0.0, nrow = tw, ncol = th)
+    B_pad <- matrix(0.0, nrow = tw, ncol = th)
 
-    R_pad[1:new_w, 1:new_h] <- R_res
-    G_pad[1:new_w, 1:new_h] <- G_res
-    B_pad[1:new_w, 1:new_h] <- B_res
+    R_pad[off_x + 1:new_w, off_y + 1:new_h] <- R_res
+    G_pad[off_x + 1:new_w, off_y + 1:new_h] <- G_res
+    B_pad[off_x + 1:new_w, off_y + 1:new_h] <- B_res
 
     R_norm <- (R_pad - mean[1]) / std[1]
     G_norm <- (G_pad - mean[2]) / std[2]
@@ -2968,15 +2992,16 @@ setup_onnx <- function(models = c("u2netp", "yolo26s", "dinov2"),
     vec_B <- as.numeric(B_norm)
 
     flat_tensor <- c(vec_R, vec_G, vec_B)
-    attr(flat_tensor, "dims") <- as.integer(c(1, 3, target_size, target_size))
+    attr(flat_tensor, "dims") <- as.integer(c(1, 3, th, tw))
     attr(flat_tensor, "letterbox_dims") <- c(new_w, new_h)
+    attr(flat_tensor, "pad_offset") <- c(off_x, off_y)
     return(flat_tensor)
   }
 
-  # Resize each channel to target_size x target_size
-  R_res <- .bilinear_resize_2d(R, target_size, target_size)
-  G_res <- .bilinear_resize_2d(G, target_size, target_size)
-  B_res <- .bilinear_resize_2d(B, target_size, target_size)
+  # Resize each channel to the target canvas
+  R_res <- .bilinear_resize_2d(R, tw, th)
+  G_res <- .bilinear_resize_2d(G, tw, th)
+  B_res <- .bilinear_resize_2d(B, tw, th)
 
   # Normalize
   R_norm <- (R_res - mean[1]) / std[1]
@@ -2990,9 +3015,9 @@ setup_onnx <- function(models = c("u2netp", "yolo26s", "dinov2"),
   vec_G <- as.numeric(G_norm)
   vec_B <- as.numeric(B_norm)
 
-  # Combined NCHW flat vector [1, 3, target_size, target_size]
+  # Combined NCHW flat vector [1, 3, th, tw]
   flat_tensor <- c(vec_R, vec_G, vec_B)
-  attr(flat_tensor, "dims") <- as.integer(c(1, 3, target_size, target_size))
+  attr(flat_tensor, "dims") <- as.integer(c(1, 3, th, tw))
 
   return(flat_tensor)
 }
