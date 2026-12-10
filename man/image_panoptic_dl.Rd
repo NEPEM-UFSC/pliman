@@ -30,6 +30,11 @@ image_panoptic_dl(
   verbose = TRUE,
   plot = TRUE,
   dir = pliman_model_dir(),
+  task = NULL,
+  task_tokens = NULL,
+  extra_inputs = NULL,
+  class_names = NULL,
+  thing_ids = NULL,
   ...
 )
 }
@@ -88,7 +93,8 @@ shapes; by default the size stored in the model metadata is used.}
 
 \item{threads}{Number of CPU threads (0 = auto).}
 
-\item{engine}{Execution engine: \code{"gpu"} (default) or \code{"cpu"}.}
+\item{engine}{Execution engine: \code{"gpu"} (default) or \code{"cpu"}. When the GPU
+runtime is not installed, \code{"gpu"} falls back to the CPU runtime with a warning.}
 
 \item{device_id}{GPU device id (-1 = auto).}
 
@@ -97,6 +103,24 @@ shapes; by default the size stored in the model metadata is used.}
 \item{plot}{Logical. Plot the overlay.}
 
 \item{dir}{Model directory (default \code{\link[=pliman_model_dir]{pliman_model_dir()}}).}
+
+\item{task}{Task prompt for models that declare a \code{task_tokens} input (OneFormer):
+\code{"panoptic"}, \code{"semantic"} or \code{"instance"}. Defaults to \code{"panoptic"} when the
+input is present; ignored by single-input models.}
+
+\item{task_tokens}{Optional numeric vector with the CLIP token ids of the task
+prompt (77 values for OneFormer), overriding \code{task}.}
+
+\item{extra_inputs}{Optional named list of tensors for any other input declared by
+the model, e.g. \code{list(box_prompts = c(x0, y0, x1, y1))}. Names must match the
+ONNX input names; values are converted to the element type the model expects.}
+
+\item{class_names}{Optional character vector of class names overriding the ONNX
+\code{names} metadata. Without either, segments are labeled \verb{class_<id>}.}
+
+\item{thing_ids}{Optional integer vector (0-based) with the class ids that are
+countable objects, overriding the ONNX \code{thing_ids} metadata. Without either,
+every class is treated as stuff and fused into one segment per class.}
 
 \item{...}{Further arguments passed to \code{plot()} of the image.}
 }

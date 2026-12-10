@@ -4976,6 +4976,53 @@ Rcpp::IntegerMatrix run_yolo_sem_cpp(
   return sem_mat;
 }
 
+// Human-readable shape, used in the error messages of the extra-input checks.
+static std::string shape_to_string(const std::vector<int64_t>& d) {
+  std::string s = "(";
+  for (size_t i = 0; i < d.size(); ++i) {
+    if (i) s += ", ";
+    s += std::to_string((long long)d[i]);
+  }
+  return s + ")";
+}
+
+static std::string onnx_type_name(ONNXTensorElementDataType t) {
+  switch (t) {
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT: return "float";
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16: return "float16";
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE: return "double";
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64: return "int64";
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32: return "int32";
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8: return "uint8";
+    default: return "other";
+  }
+}
+
+// Index of the image input of a panoptic graph: models are not required to list it
+// first (the TAO OneFormer export puts `task_tokens` next to `images`, and Mask2Former
+// exports name it `pixel_values`). Canonical names win; otherwise the only 4-D input
+// with 3 (or dynamic) channels is the image.
+static int panoptic_image_input_index(const SessionMeta& m,
+                                      const std::vector<std::string>& names) {
+  static const char* preferred[] = {
+    "images", "image", "pixel_values", "pixels", "input", "input.1", "input_1", "x"
+  };
+  const size_t n_pref = sizeof(preferred) / sizeof(preferred[0]);
+  for (size_t k = 0; k < n_pref; ++k) {
+    for (size_t i = 0; i < names.size(); ++i) {
+      if (names[i] == preferred[k]) return (int)i;
+    }
+  }
+  for (size_t i = 0; i < m.in_dims.size(); ++i) {
+    const std::vector<int64_t>& d = m.in_dims[i];
+    if (d.size() == 4 && (d[1] == 3 || d[1] <= 0)) return (int)i;
+  }
+  for (size_t i = 0; i < m.in_dims.size(); ++i) {
+    if (m.in_dims[i].size() == 4) return (int)i;
+  }
+  return 0;
+}
+
 // ---------------------------------------------------------------------------
 // Panoptic segmentation (Mask2Former / MaskFormer-style "mask classification")
 //
@@ -5014,7 +5061,8 @@ Rcpp::List run_panoptic_cpp(
     bool fuse_stuff = true,
     int num_threads = 0,
     bool use_gpu = false,
-    int device_id = -1
+    int device_id = -1,
+    SEXP extra_inputs = R_NilValue
 ) {
   if (in_size <= 0 || orig_w <= 0 || orig_h <= 0) Rcpp::stop("run_panoptic_cpp: invalid sizes.");
   valid_w = std::max(1, std::min(valid_w, in_size));
@@ -5052,12 +5100,98 @@ Rcpp::List run_panoptic_cpp(
     }
   }
 
-  int64_t in_shape[4] = {1, 3, (int64_t)in_size, (int64_t)in_size};
-  OrtValue* in_tensor = NULL;
-  (void)ort->CreateTensorWithDataAsOrtValue(
-    memory_info, input_vals.data(), total_floats * sizeof(float),
-    in_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_tensor
-  );
+  // ---- inputs -------------------------------------------------------------
+  // Most panoptic exports take a single image tensor. Some (e.g. the NVIDIA TAO
+  // OneFormer) declare a second input such as `task_tokens`; those come from R in
+  // `extra_inputs` (name -> list(values, dims)) and must be fed in session order.
+  const SessionMeta* meta = cs.meta;
+  const int n_in = (int)in_names.size();
+  const int img_idx = (meta != NULL) ? panoptic_image_input_index(*meta, in_names_str) : 0;
+  Rcpp::List extra_lst = Rf_isNull(extra_inputs) ? Rcpp::List::create() : Rcpp::List(extra_inputs);
+
+  std::vector<std::vector<float> > f_buf(n_in);
+  std::vector<std::vector<int64_t> > i64_buf(n_in);
+  std::vector<std::vector<int32_t> > i32_buf(n_in);
+  std::vector<OrtValue*> in_tensors(n_in, NULL);
+
+  for (int i = 0; i < n_in; ++i) {
+    if (i == img_idx) {
+      int64_t in_shape[4] = {1, 3, (int64_t)in_size, (int64_t)in_size};
+      (void)ort->CreateTensorWithDataAsOrtValue(
+        memory_info, input_vals.data(), total_floats * sizeof(float),
+        in_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_tensors[i]
+      );
+      if (in_tensors[i] == NULL) Rcpp::stop("Could not create the panoptic image tensor.");
+      continue;
+    }
+
+    const std::string nm = in_names_str[i];
+    if (!extra_lst.containsElementNamed(nm.c_str())) {
+      Rcpp::stop("The panoptic model expects input '%s', which was not provided. "
+                 "Models with extra inputs (e.g. OneFormer `task_tokens`) need "
+                 "`extra_inputs = list(%s = ...)`; `task = \"panoptic\"` builds the "
+                 "OneFormer task token automatically.", nm, nm);
+    }
+    Rcpp::List spec = Rcpp::as<Rcpp::List>(extra_lst[nm.c_str()]);
+    Rcpp::NumericVector vals = spec["values"];
+    std::vector<int64_t> dims;
+    if (spec.containsElementNamed("dims") && !Rf_isNull(spec["dims"])) {
+      Rcpp::IntegerVector d = spec["dims"];
+      dims.assign(d.begin(), d.end());
+    }
+    if (dims.empty() && meta != NULL && i < (int)meta->in_dims.size()) {
+      dims = meta->in_dims[i];
+    }
+    bool dynamic = dims.empty();
+    size_t known = 1;
+    int n_dyn = 0;
+    for (size_t k = 0; k < dims.size(); ++k) {
+      if (dims[k] <= 0) { dynamic = true; n_dyn++; }
+      else known *= (size_t)dims[k];
+    }
+    // Resolve a single dynamic dimension (typically the batch axis, e.g. (-1, 77))
+    // from the number of values supplied.
+    if (dynamic && n_dyn == 1 && known > 0 && (size_t)vals.size() % known == 0) {
+      for (size_t k = 0; k < dims.size(); ++k) {
+        if (dims[k] <= 0) dims[k] = (int64_t)((size_t)vals.size() / known);
+      }
+      dynamic = false;
+    }
+    size_t expected = 1;
+    for (size_t k = 0; k < dims.size(); ++k) expected *= (size_t)std::max<int64_t>(dims[k], 1);
+    if (dynamic || expected != (size_t)vals.size()) {
+      Rcpp::stop("Extra input '%s' has %d values but the model expects shape %s. "
+                 "Pass `extra_inputs = list(%s = as.numeric(...))` with one value per "
+                 "element, or `array(values, dim = c(...))` to also set the shape.",
+                 nm, (int)vals.size(), shape_to_string(dims).c_str(), nm);
+    }
+
+    ONNXTensorElementDataType et = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
+    if (meta != NULL && i < (int)meta->in_types.size()) et = meta->in_types[i];
+    if (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+      f_buf[i].assign(vals.begin(), vals.end());
+      (void)ort->CreateTensorWithDataAsOrtValue(
+        memory_info, f_buf[i].data(), f_buf[i].size() * sizeof(float),
+        dims.data(), dims.size(), et, &in_tensors[i]);
+    } else if (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64) {
+      i64_buf[i].assign(vals.begin(), vals.end());
+      (void)ort->CreateTensorWithDataAsOrtValue(
+        memory_info, i64_buf[i].data(), i64_buf[i].size() * sizeof(int64_t),
+        dims.data(), dims.size(), et, &in_tensors[i]);
+    } else if (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32) {
+      i32_buf[i].assign(vals.begin(), vals.end());
+      (void)ort->CreateTensorWithDataAsOrtValue(
+        memory_info, i32_buf[i].data(), i32_buf[i].size() * sizeof(int32_t),
+        dims.data(), dims.size(), et, &in_tensors[i]);
+    } else {
+      Rcpp::stop("Extra input '%s' has unsupported ONNX element type %s "
+                 "(float, int32 and int64 are supported).", nm, onnx_type_name(et));
+    }
+    if (in_tensors[i] == NULL) Rcpp::stop("Could not create the tensor for input '%s'.", nm);
+  }
+
+  std::vector<const OrtValue*> in_const(n_in, NULL);
+  for (int i = 0; i < n_in; ++i) in_const[i] = in_tensors[i];
 
   OrtRunOptions* run_options = NULL;
   (void)ort->CreateRunOptions(&run_options);
@@ -5066,14 +5200,14 @@ Rcpp::List run_panoptic_cpp(
   const size_t n_out = out_names.size();
   std::vector<OrtValue*> out_tensors(n_out, NULL);
   OrtStatus* status = ort->Run(
-    session, run_options, in_names.data(), (const OrtValue* const*)&in_tensor,
-    1, out_names.data(), n_out, out_tensors.data()
+    session, run_options, in_names.data(), in_const.data(),
+    (size_t)n_in, out_names.data(), n_out, out_tensors.data()
   );
   if (status != NULL) {
     std::string msg = ort->GetErrorMessage(status);
     ort->ReleaseStatus(status);
     ort->ReleaseRunOptions(run_options);
-    ort->ReleaseValue(in_tensor);
+    for (OrtValue* v : in_tensors) if (v) ort->ReleaseValue(v);
     for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
     Rcpp::stop("Panoptic segmentation run failed: " + msg);
   }
@@ -5097,7 +5231,7 @@ Rcpp::List run_panoptic_cpp(
   }
   auto release_all = [&]() {
     for (OrtValue* v : out_tensors) if (v) ort->ReleaseValue(v);
-    ort->ReleaseValue(in_tensor);
+    for (OrtValue* v : in_tensors) if (v) ort->ReleaseValue(v);
     ort->ReleaseRunOptions(run_options);
   };
   if (cls_data == NULL || msk_data == NULL || cls_shape[1] != msk_shape[1]) {
@@ -5482,6 +5616,56 @@ OrtValue* in_tensor = NULL;
     Rcpp::Named("embed_dim") = embed_dim,
     Rcpp::Named("wp") = wp,
     Rcpp::Named("hp") = hp
+  );
+}
+
+// Inventory of a panoptic model's inputs: which one is the image and which extra
+// tensors must be supplied (e.g. OneFormer `task_tokens`). Used by the R layer to
+// fail with a clear message instead of a raw ONNX Runtime "Missing Input" error.
+// [[Rcpp::export]]
+Rcpp::List get_onnx_model_inputs_cpp(std::string model_path, std::string lib_path = "",
+                                     int num_threads = 0, bool use_gpu = false,
+                                     int device_id = -1) {
+  const OrtApi* ort = get_ort_api(lib_path);
+  CachedSession cs = get_or_create_cached_session(ort, model_path, num_threads, use_gpu, device_id);
+  const SessionMeta* m = cs.meta;
+
+  std::vector<std::string> names;
+  std::vector<ONNXTensorElementDataType> types;
+  std::vector<std::vector<int64_t> > dims;
+  if (m != NULL) {
+    names = m->in_names_str;
+    types = m->in_types;
+    dims = m->in_dims;
+  } else {
+    std::vector<const char*> in_ptrs, out_ptrs;
+    std::vector<std::string> out_names_str;
+    get_session_io_names(ort, cs.session, names, in_ptrs, out_names_str, out_ptrs);
+  }
+  SessionMeta tmp;
+  if (m == NULL) tmp.in_names_str = names;
+  const int img_idx = panoptic_image_input_index(m != NULL ? *m : tmp, names);
+
+  Rcpp::List out_dims(names.size());
+  Rcpp::CharacterVector out_types((int)names.size());
+  Rcpp::CharacterVector out_extra;
+  for (size_t i = 0; i < names.size(); ++i) {
+    std::vector<int64_t> d;
+    if (i < dims.size()) d = dims[i];
+    Rcpp::IntegerVector dv((int)d.size());
+    for (size_t k = 0; k < d.size(); ++k) dv[(int)k] = (int)d[k];
+    out_dims[(int)i] = dv;
+    out_types[(int)i] = onnx_type_name(i < types.size() ? types[i] : ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+    if ((int)i != img_idx) out_extra.push_back(names[i]);
+  }
+
+  return Rcpp::List::create(
+    Rcpp::Named("names") = Rcpp::wrap(names),
+    Rcpp::Named("dims") = out_dims,
+    Rcpp::Named("types") = out_types,
+    Rcpp::Named("image_input") = names.empty() ? "" : names[img_idx],
+    Rcpp::Named("extra_inputs") = out_extra,
+    Rcpp::Named("n_inputs") = (int)names.size()
   );
 }
 
