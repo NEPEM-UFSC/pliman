@@ -349,19 +349,29 @@
 #'   also raises the chance of false positives on images that differ from those it was
 #'   learned on.
 #' @param negative_prototypes Logical. If `TRUE` (default), PerSAM prototypes describe
-#'   only the object (`model = "persam"`). The positive prototype of each clicked
-#'   exemplar is taken from the interior of its mask (the mask eroded by one cell of the
-#'   64 x 64 embedding grid), so the cells on its rim, which mix object and background,
-#'   are left out. In addition, the background around each exemplar is stored as a
-#'   negative prototype in a separate memory of the same size (`max_prototypes`). A cell
-#'   that is more similar to a stored background than to the object has its similarity
-#'   lowered by four times the difference, so a background seen before does not produce detections
-#'   even if it resembles the object, while cells that look more like the object than
-#'   like any background are unaffected. Cells around an exemplar that are about as
-#'   similar to it as its own mask (and at least `sim_threshold`) are not used as
-#'   background, so neighbouring instances of the class are not learned as negatives. Set to `FALSE`
-#'   for the previous behaviour (positive prototypes only, still taken from the mask
-#'   interior).
+#'   only the object (`model = "persam"`) and the background is learned separately.
+#'   * The positive prototype of each clicked exemplar is taken from the interior of its
+#'     mask (the mask eroded by one cell of the 64 x 64 embedding grid), so the cells on
+#'     its rim, which mix object and background, are left out.
+#'   * When an image is accepted, its background is stored as negative prototypes, in a
+#'     separate memory of the same size (`max_prototypes`): one for each proposal removed
+#'     in the review (`r`), i.e. each confirmed false positive, and up to three for the
+#'     background around the accepted objects (each object box padded by its own size),
+#'     grouped by appearance (e.g. paper, shadow, soil). Only cells that do not touch any
+#'     accepted object, of any class, are used, so neighbouring instances never become
+#'     background. In the non-interactive mode the detections of the first image stand in
+#'     for the objects.
+#'   * During matching, a cell that is more similar to a stored background than to the
+#'     object has its similarity lowered by four times the difference, so a background
+#'     seen before (or a region removed before) is not proposed again even if it
+#'     resembles the object, while cells that look more like the object than like any
+#'     background are unaffected. On the image being labeled, the background around the
+#'     clicked exemplars is used as well (cells about as similar to the exemplar as its
+#'     own mask are skipped); it is not stored, because at that point the other objects
+#'     on the image are not known yet.
+#'   * A negative nearly identical to a positive prototype (cosine >= 0.95) is dropped.
+#'
+#'   Set to `FALSE` for positive prototypes only (still taken from the mask interior).
 #' @param ... Additional arguments passed directly to [analyze_objects()] when
 #'   `model = NULL` and `annotations = "auto"` (e.g. `index = "B"`, `watershed = TRUE`, `tolerance = 1`).
 #'
@@ -943,6 +953,8 @@ yolo_dataset_export <- function(img,
           curr_min_dist <- min_dist
           first_proposal <- TRUE
           force_prompt <- FALSE
+          # Proposals removed with `r` on this image (for this class), across resamples.
+          img_removed_boxes <- NULL
           if (cl_idx == 1L) {
             img_eff$prototypes_before <- if (is.null(accumulated_prototypes_list[[cl_idx]])) 0L else
               length(accumulated_prototypes_list[[cl_idx]]$semantic)
@@ -1167,6 +1179,9 @@ yolo_dataset_export <- function(img,
               img_eff$threshold_changes <- img_eff$threshold_changes + as.integer(rev$stats$threshold_changes)
               img_eff$infer_sec <- img_eff$infer_sec + as.numeric(rev$stats$infer_sec)
             }
+            if (!is.null(rev$removed_boxes) && NROW(rev$removed_boxes) > 0L) {
+              img_removed_boxes <- rbind(img_removed_boxes, rev$removed_boxes)
+            }
             if (identical(rev$action, "resample")) {
               # Resampling asks for new exemplar clicks on this image but keeps the
               # prototype memory: the new prototypes are added to it, so what was
@@ -1192,6 +1207,17 @@ yolo_dataset_export <- function(img,
               accepted <- TRUE
               new_protos <- if (!is.null(rev$prototypes)) rev$prototypes else if (!is.null(p_res$prototypes)) p_res$prototypes else NULL
               if (!is.null(new_protos)) {
+                new_protos$negative <- .persam_reviewed_negatives(
+                  enabled = negative_prototypes,
+                  mat = c_num_arr,
+                  object_boxes = img_boxes_list,  # already holds rev$boxes and the other classes
+                  removed_boxes = img_removed_boxes,
+                  positives = new_protos$semantic,
+                  carried = accumulated_prototypes_list[[cl_idx]]$negative,
+                  fallback = new_protos$negative,
+                  engine = engine, sam_device = sam_device, device_id = device_id,
+                  verbose = verbose, class_name = curr_cl_name
+                )
                 new_protos <- .compact_prototypes(new_protos, max_protos = max_prototypes)
                 accumulated_prototypes_list[[cl_idx]] <- new_protos
                 if (isTRUE(verbose)) {
@@ -1232,7 +1258,20 @@ yolo_dataset_export <- function(img,
               mask = (task == "segment")
             )
             if (!is.null(p_res$prototypes)) {
-              accumulated_prototypes_list[[cl_idx]] <- .compact_prototypes(p_res$prototypes, max_protos = max_prototypes)
+              first_protos <- p_res$prototypes
+              # No review in this mode: the detections stand in for the objects.
+              first_protos$negative <- .persam_reviewed_negatives(
+                enabled = negative_prototypes,
+                mat = c_num_arr,
+                object_boxes = list(p_res$boxes),
+                removed_boxes = NULL,
+                positives = first_protos$semantic,
+                carried = NULL,
+                fallback = first_protos$negative,
+                engine = engine, sam_device = sam_device, device_id = device_id,
+                verbose = FALSE, class_name = curr_cl_name
+              )
+              accumulated_prototypes_list[[cl_idx]] <- .compact_prototypes(first_protos, max_protos = max_prototypes)
             }
           } else {
             p_res <- .run_persam(
@@ -10450,4 +10489,38 @@ yolo_checkpoint_recover <- function(path = NULL,
     metrics = latest_metrics,
     onnx = exported_onnx_path
   ))
+}
+
+# Background memory stored after an image is accepted in yolo_dataset_export(): the
+# negatives of the reviewed image (removed proposals and the object-free ring around the
+# accepted objects, see .persam_background_prototypes()) followed by the negatives that
+# were in memory before this image. The ring computed from the clicks during matching only
+# knows the clicked masks, so it is used on that image and not stored. When the reviewed
+# negatives cannot be computed (no objects and nothing removed, or no SAM runtime), the
+# negatives returned by the matching run (`fallback`) are kept as before.
+.persam_reviewed_negatives <- function(enabled, mat, object_boxes, removed_boxes, positives,
+                                       carried, fallback, engine, sam_device, device_id,
+                                       verbose = FALSE, class_name = "object") {
+  if (!isTRUE(enabled)) return(fallback)
+  keep_cols <- function(b) {
+    if (is.null(b) || NROW(b) == 0L || !all(c("xmin", "ymin", "xmax", "ymax") %in% names(b))) return(NULL)
+    data.frame(xmin = as.numeric(b$xmin), ymin = as.numeric(b$ymin),
+               xmax = as.numeric(b$xmax), ymax = as.numeric(b$ymax))
+  }
+  objs <- do.call(rbind, lapply(object_boxes, keep_cols))
+  rems <- keep_cols(removed_boxes)
+  bg <- tryCatch(
+    .persam_background_prototypes(
+      mat = mat, object_boxes = objs, removed_boxes = rems, positives = positives,
+      engine = engine, sam_device = sam_device, device_id = device_id
+    ),
+    error = function(e) NULL
+  )
+  if (is.null(bg) || length(bg$negative) == 0L) return(fallback)
+  if (isTRUE(verbose)) {
+    cli::cli_alert_success(
+      "Background memory for {.val {class_name}}: {bg$n_removed} removed proposal{?s} and {bg$n_ring_clusters} background group{?s} from {bg$n_ring_cells} object-free cell{?s} around the objects."
+    )
+  }
+  c(bg$negative, carried)
 }

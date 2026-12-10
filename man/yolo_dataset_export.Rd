@@ -269,19 +269,31 @@ also raises the chance of false positives on images that differ from those it wa
 learned on.}
 
 \item{negative_prototypes}{Logical. If \code{TRUE} (default), PerSAM prototypes describe
-only the object (\code{model = "persam"}). The positive prototype of each clicked
-exemplar is taken from the interior of its mask (the mask eroded by one cell of the
-64 x 64 embedding grid), so the cells on its rim, which mix object and background,
-are left out. In addition, the background around each exemplar is stored as a
-negative prototype in a separate memory of the same size (\code{max_prototypes}). A cell
-that is more similar to a stored background than to the object has its similarity
-lowered by four times the difference, so a background seen before does not produce detections
-even if it resembles the object, while cells that look more like the object than
-like any background are unaffected. Cells around an exemplar that are about as
-similar to it as its own mask (and at least \code{sim_threshold}) are not used as
-background, so neighbouring instances of the class are not learned as negatives. Set to \code{FALSE}
-for the previous behaviour (positive prototypes only, still taken from the mask
-interior).}
+only the object (\code{model = "persam"}) and the background is learned separately.
+\itemize{
+\item The positive prototype of each clicked exemplar is taken from the interior of its
+mask (the mask eroded by one cell of the 64 x 64 embedding grid), so the cells on
+its rim, which mix object and background, are left out.
+\item When an image is accepted, its background is stored as negative prototypes, in a
+separate memory of the same size (\code{max_prototypes}): one for each proposal removed
+in the review (\code{r}), i.e. each confirmed false positive, and up to three for the
+background around the accepted objects (each object box padded by its own size),
+grouped by appearance (e.g. paper, shadow, soil). Only cells that do not touch any
+accepted object, of any class, are used, so neighbouring instances never become
+background. In the non-interactive mode the detections of the first image stand in
+for the objects.
+\item During matching, a cell that is more similar to a stored background than to the
+object has its similarity lowered by four times the difference, so a background
+seen before (or a region removed before) is not proposed again even if it
+resembles the object, while cells that look more like the object than like any
+background are unaffected. On the image being labeled, the background around the
+clicked exemplars is used as well (cells about as similar to the exemplar as its
+own mask are skipped); it is not stored, because at that point the other objects
+on the image are not known yet.
+\item A negative nearly identical to a positive prototype (cosine >= 0.95) is dropped.
+}
+
+Set to \code{FALSE} for positive prototypes only (still taken from the mask interior).}
 
 \item{...}{Additional arguments passed directly to \code{\link[=analyze_objects]{analyze_objects()}} when
 \code{model = NULL} and \code{annotations = "auto"} (e.g. \code{index = "B"}, \code{watershed = TRUE}, \code{tolerance = 1}).}

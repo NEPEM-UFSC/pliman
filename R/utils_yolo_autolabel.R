@@ -227,6 +227,11 @@
   # yolo_dataset_export()): instances removed, boxes drawn, threshold changes
   # and seconds spent re-running SAM 2.1 inside this review.
   rv_stats <- list(removed = 0L, added = 0L, threshold_changes = 0L, infer_sec = 0)
+  # Boxes of the proposals removed with `r` (image pixels). They are confirmed false
+  # positives, returned so the caller can learn them as background (negative PerSAM
+  # prototypes in yolo_dataset_export()).
+  removed_boxes <- data.frame(xmin = numeric(0), ymin = numeric(0),
+                              xmax = numeric(0), ymax = numeric(0))
   # Boxes drawn with `a` in this review; they survive a threshold change (`t`).
   drawn_boxes <- NULL
   drawn_polys <- list()
@@ -275,6 +280,7 @@
         points = curr_points,
         conf = curr_conf,
         prototypes = pre_proto,
+        removed_boxes = removed_boxes,
         stats = rv_stats
       ))
     }
@@ -291,12 +297,13 @@
         points = NULL,
         conf = curr_conf,
         prototypes = pre_proto,
+        removed_boxes = removed_boxes,
         stats = rv_stats
       ))
     }
 
     if (ans %in% c("s", "sample", "resample", "retry")) {
-      return(list(action = "resample", stats = rv_stats))
+      return(list(action = "resample", removed_boxes = removed_boxes, stats = rv_stats))
     }
 
     if (ans %in% c("q", "quit", "stop", "abort")) {
@@ -307,6 +314,7 @@
         points = curr_points,
         conf = curr_conf,
         prototypes = pre_proto,
+        removed_boxes = removed_boxes,
         stats = rv_stats
       ))
     }
@@ -383,6 +391,10 @@
                   (r_boxes$xmin[ri] + r_boxes$xmax[ri]) / 2,
                   (r_boxes$ymin[ri] + r_boxes$ymax[ri]) / 2
                 )
+                removed_boxes <- rbind(removed_boxes, data.frame(
+                  xmin = as.numeric(r_boxes$xmin[ri]), ymin = as.numeric(r_boxes$ymin[ri]),
+                  xmax = as.numeric(r_boxes$xmax[ri]), ymax = as.numeric(r_boxes$ymax[ri])
+                ))
               }
             }
             r_boxes <- r_boxes[-remove_idx, , drop = FALSE]

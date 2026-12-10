@@ -2624,6 +2624,29 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// persam_background_prototypes_cpp
+Rcpp::List persam_background_prototypes_cpp(Rcpp::NumericVector tensor_vec, double orig_w, double orig_h, std::string encoder_path, std::string lib_path, Rcpp::NumericMatrix object_boxes, Rcpp::NumericMatrix removed_boxes, Rcpp::List positives, int gap, int max_clusters, int num_threads, bool use_gpu, int device_id);
+RcppExport SEXP _pliman_persam_background_prototypes_cpp(SEXP tensor_vecSEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP encoder_pathSEXP, SEXP lib_pathSEXP, SEXP object_boxesSEXP, SEXP removed_boxesSEXP, SEXP positivesSEXP, SEXP gapSEXP, SEXP max_clustersSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type tensor_vec(tensor_vecSEXP);
+    Rcpp::traits::input_parameter< double >::type orig_w(orig_wSEXP);
+    Rcpp::traits::input_parameter< double >::type orig_h(orig_hSEXP);
+    Rcpp::traits::input_parameter< std::string >::type encoder_path(encoder_pathSEXP);
+    Rcpp::traits::input_parameter< std::string >::type lib_path(lib_pathSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type object_boxes(object_boxesSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type removed_boxes(removed_boxesSEXP);
+    Rcpp::traits::input_parameter< Rcpp::List >::type positives(positivesSEXP);
+    Rcpp::traits::input_parameter< int >::type gap(gapSEXP);
+    Rcpp::traits::input_parameter< int >::type max_clusters(max_clustersSEXP);
+    Rcpp::traits::input_parameter< int >::type num_threads(num_threadsSEXP);
+    Rcpp::traits::input_parameter< bool >::type use_gpu(use_gpuSEXP);
+    Rcpp::traits::input_parameter< int >::type device_id(device_idSEXP);
+    rcpp_result_gen = Rcpp::wrap(persam_background_prototypes_cpp(tensor_vec, orig_w, orig_h, encoder_path, lib_path, object_boxes, removed_boxes, positives, gap, max_clusters, num_threads, use_gpu, device_id));
+    return rcpp_result_gen;
+END_RCPP
+}
 // inspect_onnx_model_cpp
 Rcpp::List inspect_onnx_model_cpp(std::string model_path, std::string lib_path);
 RcppExport SEXP _pliman_inspect_onnx_model_cpp(SEXP model_pathSEXP, SEXP lib_pathSEXP) {
@@ -4354,6 +4377,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_run_grounding_dino_cpp", (DL_FUNC) &_pliman_run_grounding_dino_cpp, 12},
     {"_pliman_run_sam2_instances_cpp", (DL_FUNC) &_pliman_run_sam2_instances_cpp, 11},
     {"_pliman_run_sam2_persam_cpp", (DL_FUNC) &_pliman_run_sam2_persam_cpp, 20},
+    {"_pliman_persam_background_prototypes_cpp", (DL_FUNC) &_pliman_persam_background_prototypes_cpp, 13},
     {"_pliman_inspect_onnx_model_cpp", (DL_FUNC) &_pliman_inspect_onnx_model_cpp, 2},
     {"_pliman_run_depth_anything_cpp", (DL_FUNC) &_pliman_run_depth_anything_cpp, 10},
     {"_pliman_run_depth_anything_v3_cpp", (DL_FUNC) &_pliman_run_depth_anything_v3_cpp, 11},

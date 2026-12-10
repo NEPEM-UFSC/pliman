@@ -77,3 +77,45 @@ test_that("PerSAM returns a negative bank only when negatives are enabled", {
                                 verbose = FALSE, mask = FALSE)
   expect_true(length(again$prototypes$negative) >= length(with_neg$prototypes$negative))
 })
+
+test_that(".persam_reviewed_negatives keeps the matching negatives when it cannot build any", {
+  fb <- list(unit_vec(40))
+  # disabled: the negatives of the matching run are returned untouched
+  expect_identical(
+    pliman:::.persam_reviewed_negatives(FALSE, mat = NULL, object_boxes = list(), removed_boxes = NULL,
+                                        positives = list(), carried = NULL, fallback = fb,
+                                        engine = "cpu", sam_device = "cpu", device_id = -1),
+    fb
+  )
+  # nothing accepted and nothing removed: no background to learn
+  expect_identical(
+    pliman:::.persam_reviewed_negatives(TRUE, mat = NULL, object_boxes = list(NULL), removed_boxes = NULL,
+                                        positives = list(), carried = NULL, fallback = fb,
+                                        engine = "cpu", sam_device = "cpu", device_id = -1),
+    fb
+  )
+})
+
+test_that("reviewed negatives skip removed proposals and objects as expected", {
+  skip_if_no_sam()
+  img <- image_pliman("soybean_touch.jpg")
+  m <- image_data(img)
+  w <- dim(m)[1]
+  h <- dim(m)[2]
+  ex <- cbind(x = w * 0.5, y = h * 0.5)
+  res <- pliman:::.run_persam(mat = m, exemplar_points = ex, engine = "cpu",
+                              sam_device = "cpu", verbose = FALSE, mask = FALSE)
+  skip_if(nrow(res$boxes) < 2L, "too few detections to test the ring")
+  objs <- res$boxes[-1, c("xmin", "ymin", "xmax", "ymax")]
+  removed <- res$boxes[1, c("xmin", "ymin", "xmax", "ymax")]
+  bg <- pliman:::.persam_background_prototypes(
+    mat = m, object_boxes = objs, removed_boxes = removed,
+    positives = res$prototypes$semantic, engine = "cpu", sam_device = "cpu"
+  )
+  expect_false(is.null(bg))
+  expect_true(bg$n_ring_cells > 0L)
+  expect_lte(bg$n_ring_clusters, 3L)
+  expect_true(all(vapply(bg$negative, length, integer(1)) == 256L))
+  # no objects and nothing removed: nothing to compute
+  expect_null(pliman:::.persam_background_prototypes(mat = m, engine = "cpu", sam_device = "cpu"))
+})

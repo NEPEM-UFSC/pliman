@@ -4565,6 +4565,266 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
   );
 }
 
+// Negative (background) PerSAM prototypes from a reviewed image, built once every object
+// on it is known. Boxes are in original image pixels (columns xmin, ymin, xmax, ymax);
+// the SAM 2.1 input is the image stretched to 1024 x 1024, so a pixel maps to the 64 x 64
+// embedding grid by x / orig_w * 64 (column) and y / orig_h * 64 (row).
+//
+// * `removed_boxes` are proposals the user deleted in the review: confirmed false
+//   positives, i.e. the background the model actually confused with the object. Each
+//   gives one negative, averaged over its cells that do not touch an object.
+// * The ring is the background around the objects: every object box is padded by its
+//   own size (at least 2 cells) and only cells that do not touch any object box (boxes
+//   grown by `gap` cells) and are not inside a removed box are kept. The ring cells of
+//   the whole image are pooled and grouped by spherical k-means into at most
+//   `max_clusters` negatives, so a background made of several materials (paper, shadow,
+//   soil, a ruler) keeps one prototype per material instead of one blurred average.
+//
+// A negative whose cosine with any positive prototype is >= 0.95 is dropped: it is
+// indistinguishable from the object and would only suppress true instances. The
+// encoder output comes from the shared feature cache, so on an image that PerSAM has
+// just processed this costs no backbone run.
+// [[Rcpp::export]]
+Rcpp::List persam_background_prototypes_cpp(Rcpp::NumericVector tensor_vec,
+                                            double orig_w,
+                                            double orig_h,
+                                            std::string encoder_path,
+                                            std::string lib_path,
+                                            Rcpp::NumericMatrix object_boxes,
+                                            Rcpp::NumericMatrix removed_boxes,
+                                            Rcpp::List positives,
+                                            int gap = 1,
+                                            int max_clusters = 3,
+                                            int num_threads = 0,
+                                            bool use_gpu = false,
+                                            int device_id = -1) {
+  const OrtApi* ort = get_ort_api(lib_path);
+  CachedSession cs_enc = get_or_create_cached_session(ort, encoder_path, num_threads, use_gpu, device_id);
+
+  size_t total_img_floats = 1 * 3 * 1024 * 1024;
+  std::vector<float> img_values;
+  sexp_to_float(tensor_vec, img_values, total_img_floats);
+
+  OrtRunOptions* run_options = NULL;
+  (void)ort->CreateRunOptions(&run_options);
+  (void)ort->RunOptionsSetRunLogSeverityLevel(run_options, ORT_LOGGING_LEVEL_ERROR);
+  OrtValue* enc_outputs[3] = { NULL, NULL, NULL };
+  OrtValue* input_img_tensor = NULL;
+  std::string enc_err;
+  if (!sam2_encode_cached(ort, cs_enc.session, cs_enc.mem_info, run_options, encoder_path,
+                          img_values, enc_outputs, &input_img_tensor, &enc_err)) {
+    ort->ReleaseRunOptions(run_options);
+    if (input_img_tensor) ort->ReleaseValue(input_img_tensor);
+    Rcpp::stop("SAM 2.1 Encoder Run failed: " + enc_err);
+  }
+  float* embed_data = NULL;
+  (void)ort->GetTensorMutableData(enc_outputs[2], (void**)&embed_data);
+
+  // Copy what is needed and release the ONNX values right away, so that no R error
+  // raised below can leak them.
+  std::vector<float> embed(embed_data, embed_data + (size_t)256 * 4096);
+  ort->ReleaseRunOptions(run_options);
+  if (input_img_tensor) ort->ReleaseValue(input_img_tensor);
+  for (int i = 0; i < 3; ++i) if (enc_outputs[i]) ort->ReleaseValue(enc_outputs[i]);
+
+  std::vector<float> inv_norm(4096, 0.0f);
+  for (int cell = 0; cell < 4096; ++cell) {
+    float sq = 0.0f;
+    for (int c = 0; c < 256; ++c) {
+      float v = embed[(size_t)c * 4096 + cell];
+      sq += v * v;
+    }
+    inv_norm[cell] = (sq > 1e-16f) ? 1.0f / std::sqrt(sq) : 0.0f;
+  }
+
+  std::vector<std::vector<float>> pos;
+  for (int i = 0; i < positives.size(); ++i) {
+    if (Rf_isNull(positives[i])) continue;
+    Rcpp::NumericVector pv = positives[i];
+    if (pv.size() != 256) continue;
+    std::vector<float> v(pv.begin(), pv.end());
+    float sq = 0.0f;
+    for (float x : v) sq += x * x;
+    if (sq <= 1e-16f) continue;
+    const float inv = 1.0f / std::sqrt(sq);
+    for (float& x : v) x *= inv;
+    pos.push_back(v);
+  }
+
+  // Box -> inclusive cell range on the 64 x 64 grid (row = y, column = x).
+  struct CellBox { int r0, r1, k0, k1; };
+  auto to_cells = [&](double xmin, double ymin, double xmax, double ymax, CellBox& cb) -> bool {
+    if (!(xmax > xmin) || !(ymax > ymin) || orig_w <= 0 || orig_h <= 0) return false;
+    cb.k0 = std::max(0, std::min(63, (int)std::floor(xmin / orig_w * 64.0)));
+    cb.k1 = std::max(0, std::min(63, (int)std::ceil(xmax / orig_w * 64.0) - 1));
+    cb.r0 = std::max(0, std::min(63, (int)std::floor(ymin / orig_h * 64.0)));
+    cb.r1 = std::max(0, std::min(63, (int)std::ceil(ymax / orig_h * 64.0) - 1));
+    if (cb.k1 < cb.k0) cb.k1 = cb.k0;
+    if (cb.r1 < cb.r0) cb.r1 = cb.r0;
+    return true;
+  };
+  auto read_boxes = [&](const Rcpp::NumericMatrix& m) {
+    std::vector<CellBox> out;
+    if (m.ncol() < 4) return out;
+    for (int i = 0; i < m.nrow(); ++i) {
+      CellBox cb;
+      if (to_cells(m(i, 0), m(i, 1), m(i, 2), m(i, 3), cb)) out.push_back(cb);
+    }
+    return out;
+  };
+  const std::vector<CellBox> objs = read_boxes(object_boxes);
+  const std::vector<CellBox> rems = read_boxes(removed_boxes);
+  const int g = std::max(0, gap);
+
+  // Cells that touch an object: every object box grown by `gap` cells.
+  std::vector<unsigned char> touch(4096, 0);
+  for (const CellBox& b : objs) {
+    for (int r = std::max(0, b.r0 - g); r <= std::min(63, b.r1 + g); ++r)
+      for (int k = std::max(0, b.k0 - g); k <= std::min(63, b.k1 + g); ++k)
+        touch[(size_t)r * 64 + k] = 1;
+  }
+  std::vector<unsigned char> in_removed(4096, 0);
+  for (const CellBox& b : rems) {
+    for (int r = b.r0; r <= b.r1; ++r)
+      for (int k = b.k0; k <= b.k1; ++k)
+        in_removed[(size_t)r * 64 + k] = 1;
+  }
+
+  auto mean_unit = [&](const std::vector<int>& cells, std::vector<float>& out) -> bool {
+    out.assign(256, 0.0f);
+    if (cells.empty()) return false;
+    for (int cell : cells) {
+      const float s = inv_norm[cell];
+      for (int c = 0; c < 256; ++c) out[c] += s * embed[(size_t)c * 4096 + cell];
+    }
+    float sq = 0.0f;
+    for (float x : out) sq += x * x;
+    if (sq <= 1e-16f) return false;
+    const float inv = 1.0f / std::sqrt(sq);
+    for (float& x : out) x *= inv;
+    return true;
+  };
+  auto like_object = [&](const std::vector<float>& v) -> bool {
+    for (const auto& p : pos) {
+      float d = 0.0f;
+      for (int c = 0; c < 256; ++c) d += p[c] * v[c];
+      if (d >= 0.95f) return true;
+    }
+    return false;
+  };
+
+  std::vector<std::vector<float>> negatives;
+  int n_removed_used = 0;
+  int n_removed_cells = 0;
+  for (const CellBox& b : rems) {
+    std::vector<int> cells;
+    for (int r = b.r0; r <= b.r1; ++r)
+      for (int k = b.k0; k <= b.k1; ++k) {
+        const int cell = r * 64 + k;
+        if (!touch[cell] && inv_norm[cell] > 0.0f) cells.push_back(cell);
+      }
+    std::vector<float> v;
+    if (!mean_unit(cells, v) || like_object(v)) continue;
+    negatives.push_back(v);
+    ++n_removed_used;
+    n_removed_cells += (int)cells.size();
+  }
+
+  // Ring around the objects, padded by each object's own size.
+  std::vector<unsigned char> in_ring(4096, 0);
+  for (const CellBox& b : objs) {
+    const int extent = std::max(b.r1 - b.r0 + 1, b.k1 - b.k0 + 1);
+    const int pad = std::max(2, extent);
+    for (int r = std::max(0, b.r0 - pad); r <= std::min(63, b.r1 + pad); ++r)
+      for (int k = std::max(0, b.k0 - pad); k <= std::min(63, b.k1 + pad); ++k)
+        in_ring[(size_t)r * 64 + k] = 1;
+  }
+  std::vector<int> ring;
+  for (int cell = 0; cell < 4096; ++cell) {
+    if (in_ring[cell] && !touch[cell] && !in_removed[cell] && inv_norm[cell] > 0.0f) ring.push_back(cell);
+  }
+
+  int n_clusters = 0;
+  const int min_cells = 4;
+  int k_req = std::min(std::max(1, max_clusters), (int)ring.size() / (2 * min_cells));
+  if ((int)ring.size() >= min_cells && k_req < 1) k_req = 1;
+  if (k_req >= 1) {
+    const int n = (int)ring.size();
+    auto cell_dot = [&](const std::vector<float>& cen, int cell) -> float {
+      float d = 0.0f;
+      for (int c = 0; c < 256; ++c) d += cen[c] * embed[(size_t)c * 4096 + cell];
+      return d * inv_norm[cell];
+    };
+    // Farthest-point initialisation (deterministic), then spherical k-means.
+    std::vector<std::vector<float>> cen;
+    std::vector<int> first(1, ring[0]);
+    std::vector<float> c0;
+    mean_unit(first, c0);
+    cen.push_back(c0);
+    std::vector<float> best(n, -2.0f);
+    while ((int)cen.size() < k_req) {
+      int far_i = -1;
+      float far_v = 2.0f;
+      for (int i = 0; i < n; ++i) {
+        best[i] = std::max(best[i], cell_dot(cen.back(), ring[i]));
+        if (best[i] < far_v) { far_v = best[i]; far_i = i; }
+      }
+      if (far_i < 0) break;
+      std::vector<int> one(1, ring[far_i]);
+      std::vector<float> ci;
+      if (!mean_unit(one, ci)) break;
+      cen.push_back(ci);
+    }
+    std::vector<int> assign(n, 0);
+    for (int it = 0; it < 15; ++it) {
+      bool changed = false;
+      for (int i = 0; i < n; ++i) {
+        int bi = 0;
+        float bv = -2.0f;
+        for (int j = 0; j < (int)cen.size(); ++j) {
+          const float d = cell_dot(cen[j], ring[i]);
+          if (d > bv) { bv = d; bi = j; }
+        }
+        if (assign[i] != bi) { changed = true; assign[i] = bi; }
+      }
+      for (int j = 0; j < (int)cen.size(); ++j) {
+        std::vector<int> members;
+        for (int i = 0; i < n; ++i) if (assign[i] == j) members.push_back(ring[i]);
+        std::vector<float> cj;
+        if (mean_unit(members, cj)) cen[j] = cj;
+      }
+      if (!changed && it > 0) break;
+    }
+    for (int j = 0; j < (int)cen.size(); ++j) {
+      std::vector<int> members;
+      for (int i = 0; i < n; ++i) if (assign[i] == j) members.push_back(ring[i]);
+      if ((int)members.size() < min_cells) continue;
+      std::vector<float> v;
+      if (!mean_unit(members, v) || like_object(v)) continue;
+      // k-means splits a uniform background into near-identical groups; keep one.
+      bool dup = false;
+      for (size_t q = negatives.size() - (size_t)n_clusters; q < negatives.size() && !dup; ++q) {
+        float d = 0.0f;
+        for (int c = 0; c < 256; ++c) d += negatives[q][c] * v[c];
+        dup = (d >= 0.95f);
+      }
+      if (dup) continue;
+      negatives.push_back(v);
+      ++n_clusters;
+    }
+  }
+
+  Rcpp::List neg_ret(negatives.size());
+  for (size_t i = 0; i < negatives.size(); ++i) neg_ret[i] = Rcpp::wrap(negatives[i]);
+  return Rcpp::List::create(
+    Rcpp::Named("negative") = neg_ret,
+    Rcpp::Named("n_removed") = n_removed_used,
+    Rcpp::Named("n_removed_cells") = n_removed_cells,
+    Rcpp::Named("n_ring_cells") = (int)ring.size(),
+    Rcpp::Named("n_ring_clusters") = n_clusters
+  );
+}
+
 // [[Rcpp::export]]
 Rcpp::List inspect_onnx_model_cpp(std::string model_path, std::string lib_path) {
   const OrtApi* ort = get_ort_api(lib_path);
