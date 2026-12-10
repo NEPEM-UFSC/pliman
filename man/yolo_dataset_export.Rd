@@ -66,7 +66,8 @@ yolo_dataset_export(
   as_job = FALSE,
   verbose = TRUE,
   annotation_log = FALSE,
-  max_prototypes = 48L,
+  max_prototypes = 8L,
+  negative_prototypes = TRUE,
   ...
 )
 }
@@ -262,7 +263,25 @@ and prevents prototypes learned on one background from producing false positives
 another. This lets one session cover photographs taken on different backgrounds
 (e.g., soil, white and blue paper): after resampling once on each background, later
 images of any of them are labeled from memory. Resampling (\code{s}) asks for new
-exemplar clicks and keeps the existing memory. Defaults to \code{48}.}
+exemplar clicks and keeps the existing memory. Defaults to \code{8}: a larger memory
+keeps more appearances, but every prototype is a candidate for matching, so it
+also raises the chance of false positives on images that differ from those it was
+learned on.}
+
+\item{negative_prototypes}{Logical. If \code{TRUE} (default), PerSAM prototypes describe
+only the object (\code{model = "persam"}). The positive prototype of each clicked
+exemplar is taken from the interior of its mask (the mask eroded by one cell of the
+64 x 64 embedding grid), so the cells on its rim, which mix object and background,
+are left out. In addition, the background around each exemplar is stored as a
+negative prototype in a separate memory of the same size (\code{max_prototypes}). A cell
+that is more similar to a stored background than to the object has its similarity
+lowered by four times the difference, so a background seen before does not produce detections
+even if it resembles the object, while cells that look more like the object than
+like any background are unaffected. Cells around an exemplar that are about as
+similar to it as its own mask (and at least \code{sim_threshold}) are not used as
+background, so neighbouring instances of the class are not learned as negatives. Set to \code{FALSE}
+for the previous behaviour (positive prototypes only, still taken from the mask
+interior).}
 
 \item{...}{Additional arguments passed directly to \code{\link[=analyze_objects]{analyze_objects()}} when
 \code{model = NULL} and \code{annotations = "auto"} (e.g. \code{index = "B"}, \code{watershed = TRUE}, \code{tolerance = 1}).}

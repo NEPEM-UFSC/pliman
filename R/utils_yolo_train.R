@@ -344,7 +344,24 @@
 #'   another. This lets one session cover photographs taken on different backgrounds
 #'   (e.g., soil, white and blue paper): after resampling once on each background, later
 #'   images of any of them are labeled from memory. Resampling (`s`) asks for new
-#'   exemplar clicks and keeps the existing memory. Defaults to `48`.
+#'   exemplar clicks and keeps the existing memory. Defaults to `8`: a larger memory
+#'   keeps more appearances, but every prototype is a candidate for matching, so it
+#'   also raises the chance of false positives on images that differ from those it was
+#'   learned on.
+#' @param negative_prototypes Logical. If `TRUE` (default), PerSAM prototypes describe
+#'   only the object (`model = "persam"`). The positive prototype of each clicked
+#'   exemplar is taken from the interior of its mask (the mask eroded by one cell of the
+#'   64 x 64 embedding grid), so the cells on its rim, which mix object and background,
+#'   are left out. In addition, the background around each exemplar is stored as a
+#'   negative prototype in a separate memory of the same size (`max_prototypes`). A cell
+#'   that is more similar to a stored background than to the object has its similarity
+#'   lowered by four times the difference, so a background seen before does not produce detections
+#'   even if it resembles the object, while cells that look more like the object than
+#'   like any background are unaffected. Cells around an exemplar that are about as
+#'   similar to it as its own mask (and at least `sim_threshold`) are not used as
+#'   background, so neighbouring instances of the class are not learned as negatives. Set to `FALSE`
+#'   for the previous behaviour (positive prototypes only, still taken from the mask
+#'   interior).
 #' @param ... Additional arguments passed directly to [analyze_objects()] when
 #'   `model = NULL` and `annotations = "auto"` (e.g. `index = "B"`, `watershed = TRUE`, `tolerance = 1`).
 #'
@@ -450,11 +467,16 @@ yolo_dataset_export <- function(img,
                                 as_job = FALSE,
                                 verbose = TRUE,
                                 annotation_log = FALSE,
-                                max_prototypes = 48L,
+                                max_prototypes = 8L,
+                                negative_prototypes = TRUE,
                                 ...) {
   dots <- list(...)
   if ("as_job" %in% names(dots)) as_job <- isTRUE(dots$as_job)
   max_prototypes <- max(1L, as.integer(max_prototypes[1]))
+  # PerSAM reads this option in every call made from here, including the ones made by
+  # the interactive review step, so the setting reaches all of them.
+  old_neg_opt <- options(pliman.persam_negatives = isTRUE(negative_prototypes))
+  on.exit(options(old_neg_opt), add = TRUE)
 
   is_fewshot_obj <- function(x) {
     inherits(x, "yolo_fewshot_model") ||
@@ -1209,7 +1231,9 @@ yolo_dataset_export <- function(img,
               verbose = FALSE,
               mask = (task == "segment")
             )
-            if (!is.null(p_res$prototypes)) accumulated_prototypes_list[[cl_idx]] <- p_res$prototypes
+            if (!is.null(p_res$prototypes)) {
+              accumulated_prototypes_list[[cl_idx]] <- .compact_prototypes(p_res$prototypes, max_protos = max_prototypes)
+            }
           } else {
             p_res <- .run_persam(
               mat = c_num_arr,

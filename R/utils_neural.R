@@ -4936,10 +4936,43 @@ image_remove_bg_dl <- function(img,
   )
 }
 
+# Farthest-point sampling by cosine distance over a list of numeric vectors: indices of
+# up to `k` vectors, starting from the first (the newest), each next one being the
+# farthest from those already picked. Falls back to the first `k` on malformed input.
+.fps_indices <- function(vec_list, k) {
+  n <- length(vec_list)
+  k <- min(n, as.integer(k))
+  if (k < 1L) return(integer(0))
+  if (n <= k) return(seq_len(n))
+  tryCatch({
+    mat <- do.call(cbind, vec_list)
+    if (!is.matrix(mat) || ncol(mat) != n) return(seq_len(k))
+    norms <- sqrt(colSums(mat^2))
+    norms[norms == 0] <- 1
+    dist_mat <- 1 - crossprod(sweep(mat, 2, norms, "/"))
+    selected <- integer(k)
+    selected[1] <- 1L
+    min_dists <- dist_mat[1, ]
+    if (k > 1L) {
+      for (i in 2:k) {
+        next_idx <- which.max(min_dists)
+        selected[i] <- next_idx
+        min_dists <- pmin(min_dists, dist_mat[next_idx, ])
+      }
+    }
+    selected
+  }, error = function(e) seq_len(k))
+}
+
 # Compact/prune visual prototypes using Farthest-Point Sampling (FPS) by cosine similarity
 .compact_prototypes <- function(proto, max_protos = 8L) {
   if (is.null(proto) || is.null(proto$semantic)) {
     return(proto)
+  }
+  # Negative (background) prototypes are a separate bank with its own size limit; they
+  # are not aligned with the positive ones, so they are compacted on their own.
+  if (!is.null(proto$negative) && length(proto$negative) > max_protos) {
+    proto$negative <- proto$negative[.fps_indices(proto$negative, max_protos)]
   }
   sem_list <- proto$semantic
   n <- length(sem_list)
@@ -4997,6 +5030,7 @@ image_remove_bg_dl <- function(img,
                         precomputed_prototypes = NULL,
                         max_prototypes = 48L,
                         max_active = 8L,
+                        negative_prototypes = getOption("pliman.persam_negatives", FALSE),
                         sim_threshold = 0.70,
                         min_dist = 16,
                         iou_threshold = 0.5,
@@ -5167,7 +5201,8 @@ image_remove_bg_dl <- function(img,
       device_id = as.integer(device_id),
       precomputed_prototypes = precomputed_prototypes,
       max_prototypes = as.integer(max_prototypes),
-      max_active = as.integer(max_active)
+      max_active = as.integer(max_active),
+      use_negatives = isTRUE(negative_prototypes)
     )
   }, error = function(e) {
     if (isTRUE(use_gpu)) {
@@ -5193,7 +5228,8 @@ image_remove_bg_dl <- function(img,
         device_id = -1L,
         precomputed_prototypes = precomputed_prototypes,
         max_prototypes = as.integer(max_prototypes),
-        max_active = as.integer(max_active)
+        max_active = as.integer(max_active),
+        use_negatives = isTRUE(negative_prototypes)
       )
     } else {
       stop(e)
