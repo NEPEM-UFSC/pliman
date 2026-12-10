@@ -1774,8 +1774,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // preprocess_nchw_cpp
-Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size, Rcpp::NumericVector mean, Rcpp::NumericVector std_, bool letterbox, int target_w, int target_h, std::string pad);
-RcppExport SEXP _pliman_preprocess_nchw_cpp(SEXP matSEXP, SEXP target_sizeSEXP, SEXP meanSEXP, SEXP std_SEXP, SEXP letterboxSEXP, SEXP target_wSEXP, SEXP target_hSEXP, SEXP padSEXP) {
+Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size, Rcpp::NumericVector mean, Rcpp::NumericVector std_, bool letterbox, int target_w, int target_h, std::string pad, double value_scale);
+RcppExport SEXP _pliman_preprocess_nchw_cpp(SEXP matSEXP, SEXP target_sizeSEXP, SEXP meanSEXP, SEXP std_SEXP, SEXP letterboxSEXP, SEXP target_wSEXP, SEXP target_hSEXP, SEXP padSEXP, SEXP value_scaleSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -1787,7 +1787,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type target_w(target_wSEXP);
     Rcpp::traits::input_parameter< int >::type target_h(target_hSEXP);
     Rcpp::traits::input_parameter< std::string >::type pad(padSEXP);
-    rcpp_result_gen = Rcpp::wrap(preprocess_nchw_cpp(mat, target_size, mean, std_, letterbox, target_w, target_h, pad));
+    Rcpp::traits::input_parameter< double >::type value_scale(value_scaleSEXP);
+    rcpp_result_gen = Rcpp::wrap(preprocess_nchw_cpp(mat, target_size, mean, std_, letterbox, target_w, target_h, pad, value_scale));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -4248,7 +4249,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_image_vreflect_cpp", (DL_FUNC) &_pliman_image_vreflect_cpp, 1},
     {"_pliman_image_resize_cpp", (DL_FUNC) &_pliman_image_resize_cpp, 4},
     {"_pliman_resize_roi_bilinear_cpp", (DL_FUNC) &_pliman_resize_roi_bilinear_cpp, 7},
-    {"_pliman_preprocess_nchw_cpp", (DL_FUNC) &_pliman_preprocess_nchw_cpp, 8},
+    {"_pliman_preprocess_nchw_cpp", (DL_FUNC) &_pliman_preprocess_nchw_cpp, 9},
     {"_pliman_image_rotate_cpp", (DL_FUNC) &_pliman_image_rotate_cpp, 3},
     {"_pliman_stitch_pair_cpp", (DL_FUNC) &_pliman_stitch_pair_cpp, 5},
     {"_pliman_compute_index_means_cpp", (DL_FUNC) &_pliman_compute_index_means_cpp, 3},

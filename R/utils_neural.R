@@ -2897,25 +2897,27 @@ setup_onnx <- function(models = c("u2netp", "yolo26s", "dinov2"),
   if (isFALSE(rgb) && nch >= 3) {
     mat <- mat[, , c(3, 2, 1), drop = FALSE]
   }
-  # Explicit value scale: skip the automatic 0-1 / 0-255 detection.
-  if (!is.null(scale) && is.numeric(scale) && length(scale) == 1L && is.finite(scale)) {
-    if (!is.raw(mat)) mat <- mat * as.numeric(scale)
-  }
+  # Explicit value scale: overrides the automatic 0-1 / 0-255 detection, so a model
+  # that expects 0-255 pixels can be fed with `scale = 1` (see preprocess_nchw_cpp()).
+  vs <- if (!is.null(scale) && is.numeric(scale) && length(scale) == 1L &&
+            is.finite(scale) && scale > 0) as.numeric(scale) else 0
 
   # Fast path: single C++ pass (same numerics as the R code below, without the ~10
   # full-resolution double copies). The R implementation is kept as a fallback.
   if ((nch == 1 || nch >= 3) && (is.raw(mat) || is.double(mat) || is.integer(mat))) {
     fast <- tryCatch(
       preprocess_nchw_cpp(mat, as.integer(tw), as.numeric(mean), as.numeric(std),
-                          isTRUE(letterbox), as.integer(tw), as.integer(th), pad),
+                          isTRUE(letterbox), as.integer(tw), as.integer(th), pad, vs),
       error = function(e) NULL
     )
     if (!is.null(fast)) return(fast)
   }
   target_size <- tw
 
-  # Extract R, G, B normalized [0, 1]
-  if (is.raw(mat)) {
+  # Extract R, G, B normalized [0, 1] (explicit `scale` wins over the detection)
+  if (vs > 0) {
+    val_scale <- vs
+  } else if (is.raw(mat)) {
     val_scale <- 1 / 255.0
   } else {
     max_val <- max(mat[1:min(1000, length(mat))], na.rm = TRUE)

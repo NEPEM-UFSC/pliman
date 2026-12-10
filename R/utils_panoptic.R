@@ -486,10 +486,11 @@
 #'   countable objects, overriding the ONNX `thing_ids` metadata. Without either,
 #'   every class is treated as stuff and fused into one segment per class.
 #' @param preprocess Optional list overriding the input preprocessing. Fields:
-#'   `mean` and `std` (3 values, default ImageNet), `scale` (multiplier applied to
-#'   numeric images before normalisation, e.g. `1/255` for 0-255 arrays), `rgb`
-#'   (`FALSE` reverses the channel order for BGR models, default `TRUE`) and `pad`
-#'   (`"top-left"` or `"center"`; default from `options(pliman.panoptic_pad)`).
+#'   `mean` and `std` (3 values, default ImageNet), `scale` (value multiplier that
+#'   replaces the automatic 0-1/0-255 detection: `1` feeds 0-255 pixels, as many TAO
+#'   graphs expect, and `1/255` normalizes 0-255 arrays), `rgb` (`FALSE` reverses the
+#'   channel order for BGR models, default `TRUE`) and `pad` (`"top-left"` or
+#'   `"center"`; default from `options(pliman.panoptic_pad)`).
 #' @param ... Further arguments passed to `plot()` of the image.
 #'
 #' @return An object of class `image_panoptic_dl`, a list with:

@@ -241,6 +241,18 @@ test_that("channel order, value scale and pad mode are honoured", {
                                       std = rep(1, 3), scale = 1 / 255)
   expect_equal(scaled[1:16], rep(1, 16))
 
+  # models that take 0-255 pixels (many TAO graphs normalize inside the graph)
+  raw <- array(as.raw(0), dim = c(4, 4, 3))
+  class(raw) <- c("image", "array")
+  raw[, , 1] <- as.raw(255)
+  px255 <- pliman:::.preprocess_nchw(raw, target_size = 4, mean = rep(0, 3),
+                                     std = rep(1, 3), scale = 1)
+  expect_equal(px255[1:16], rep(255, 16))
+  expect_equal(px255[17:32], rep(0, 16))
+  auto <- pliman:::.preprocess_nchw(raw, target_size = 4, mean = rep(0, 3),
+                                    std = rep(1, 3))
+  expect_equal(auto[1:16], rep(1, 16))
+
   # a 8x4 image letterboxed on a 8x8 canvas: top-left by default, centred on request
   wide <- array(0.5, dim = c(8, 4, 3))
   class(wide) <- c("image", "array")

@@ -125,10 +125,11 @@ countable objects, overriding the ONNX \code{thing_ids} metadata. Without either
 every class is treated as stuff and fused into one segment per class.}
 
 \item{preprocess}{Optional list overriding the input preprocessing. Fields:
-\code{mean} and \code{std} (3 values, default ImageNet), \code{scale} (multiplier applied to
-numeric images before normalisation, e.g. \code{1/255} for 0-255 arrays), \code{rgb}
-(\code{FALSE} reverses the channel order for BGR models, default \code{TRUE}) and \code{pad}
-(\code{"top-left"} or \code{"center"}; default from \code{options(pliman.panoptic_pad)}).}
+\code{mean} and \code{std} (3 values, default ImageNet), \code{scale} (value multiplier that
+replaces the automatic 0-1/0-255 detection: \code{1} feeds 0-255 pixels, as many TAO
+graphs expect, and \code{1/255} normalizes 0-255 arrays), \code{rgb} (\code{FALSE} reverses the
+channel order for BGR models, default \code{TRUE}) and \code{pad} (\code{"top-left"} or
+\code{"center"}; default from \code{options(pliman.panoptic_pad)}).}
 
 \item{...}{Further arguments passed to \code{plot()} of the image.}
 }

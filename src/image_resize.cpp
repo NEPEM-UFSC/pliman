@@ -341,7 +341,8 @@ Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size,
                                         Rcpp::NumericVector mean, Rcpp::NumericVector std_,
                                         bool letterbox = false,
                                         int target_w = 0, int target_h = 0,
-                                        std::string pad = "top-left") {
+                                        std::string pad = "top-left",
+                                        double value_scale = 0.0) {
   SEXP dim_attr = Rf_getAttrib(mat, R_DimSymbol);
   if (dim_attr == R_NilValue || Rf_length(dim_attr) < 2) Rcpp::stop("preprocess_nchw_cpp: mat must be a matrix or array.");
   const int* d = INTEGER(dim_attr);
@@ -357,7 +358,10 @@ Rcpp::NumericVector preprocess_nchw_cpp(SEXP mat, int target_size,
 
   const size_t plane = (size_t)W * H;
   double val_scale = 1.0;
-  if (is_raw) {
+  if (value_scale > 0.0) {
+    // explicit override: models that take 0-255 pixels pass 1, 0-1 arrays 1/255, ...
+    val_scale = value_scale;
+  } else if (is_raw) {
     val_scale = 1.0 / 255.0;
   } else {
     size_t nchk = std::min((size_t)1000, (size_t)Rf_xlength(mat));

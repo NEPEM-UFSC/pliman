@@ -733,8 +733,8 @@ resize_roi_bilinear_cpp <- function(mat, out_w, out_h, x0, y0, rw, rh) {
     .Call(`_pliman_resize_roi_bilinear_cpp`, mat, out_w, out_h, x0, y0, rw, rh)
 }
 
-preprocess_nchw_cpp <- function(mat, target_size, mean, std_, letterbox = FALSE, target_w = 0L, target_h = 0L, pad = "top-left") {
-    .Call(`_pliman_preprocess_nchw_cpp`, mat, target_size, mean, std_, letterbox, target_w, target_h, pad)
+preprocess_nchw_cpp <- function(mat, target_size, mean, std_, letterbox = FALSE, target_w = 0L, target_h = 0L, pad = "top-left", value_scale = 0.0) {
+    .Call(`_pliman_preprocess_nchw_cpp`, mat, target_size, mean, std_, letterbox, target_w, target_h, pad, value_scale)
 }
 
 image_rotate_cpp <- function(img_sexp, angle_deg, bg_color) {
