@@ -1149,6 +1149,7 @@ plot_index_shp <- function(object,
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[[1]], vieweropt)]
   if(vieweropt == "mapview"){
+    check_mapview("mapview")
     quant_var <- get_measures(object)$summary
     quant_var <- quant_var[, c(1, 4:ncol(quant_var))]
     quant_var$img <- gsub("obj", "shp", quant_var$img)

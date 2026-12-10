@@ -1264,6 +1264,31 @@ video_tracker_control <- function(motion = NULL,
 #'   which speeds up the filter roughly by that factor. Values of 2-5 suit videos in
 #'   which the camera moves slowly relative to the frame rate; with fast motion the
 #'   boxes drift away from the reused depth map. Defaults to `1` (every inferred frame).
+#' @param first_plane_hold Integer. With `first_plane`, the number of consecutive inferred
+#'   frames in which the filter stays on after the separation between the planes drops
+#'   below the threshold (e.g. a frame in which the depth model blurs the gap between
+#'   the stacks). Meanwhile, only objects at least as near as the front plane of the last
+#'   well-separated frame are kept, so objects behind do not reappear for a few frames.
+#'   Higher values bridge longer drops, at the risk of holding the filter while the
+#'   camera has already moved to a single face, where objects nearer the camera are
+#'   still kept. `0` switches the filter off as soon as the separation drops. Defaults
+#'   to `10`.
+#' @param depth_view Logical. If `TRUE`, the displayed and saved frames show the Depth
+#'   Anything V2 disparity map (near = last colour of `depth_palette`) instead of the RGB
+#'   frame, with the detections, tracks, ROI and HUD drawn over it. With `first_plane`,
+#'   the map is the one the filter used, so the video shows why each object was kept or
+#'   discarded; without it, the depth model is run only for the view (and also works with
+#'   `detect = FALSE`). The map is refreshed every `first_plane_every * infer_every`
+#'   frames. With `roi` in `roi_mode = "crop"`, the depth covers the crop and the rest of
+#'   the frame is shown darkened. Colours follow the 2nd-98th percentiles of each map,
+#'   smoothed over time to avoid flicker. Running the depth model in every frame costs
+#'   about as much as a second network, depending on the hardware (GPU gains require a
+#'   supported device). Recorded detections are not affected. Defaults to `FALSE`.
+#' @param depth_alpha Numeric in (0, 1]. Opacity of the depth map in `depth_view`: `1`
+#'   (default) shows only the depth; lower values blend it over the RGB frame.
+#' @param depth_palette Palette of `depth_view`: a name accepted by
+#'   [grDevices::hcl.colors()] (e.g. `"Inferno"` (default), `"Viridis"`, `"Mako"`,
+#'   `"Spectral"`) or a vector of colours, from far to near.
 #' @param return_data Logical. Whether to compute and return the detection dataset and ecological summary statistics (default `TRUE`). If `FALSE`, returns `invisible(NULL)`.
 #' @param track Logical. Whether to enable multi-object tracking and assign persistent IDs (`#1`, `#2`, etc.) across frames. Defaults to `FALSE`.
 #' @param min_frames Minimum number of frames an object must persist to be retained. When
@@ -1630,6 +1655,10 @@ video_detect_dl <- function(video = 0,
                             bitrate = NULL,
                             first_plane = FALSE,
                             first_plane_every = 1L,
+                            first_plane_hold = 10L,
+                            depth_view = FALSE,
+                            depth_alpha = 1,
+                            depth_palette = "Inferno",
                             ...) {
   tracker_given <- !missing(tracker) || !missing(tracker_control)
   if (!is.null(bitrate) && (!is.numeric(bitrate) || length(bitrate) != 1L || !is.finite(bitrate) || bitrate <= 0)) {
@@ -1639,7 +1668,18 @@ video_detect_dl <- function(video = 0,
   if (!is.numeric(first_plane_every) || length(first_plane_every) != 1L || !is.finite(first_plane_every) || first_plane_every < 1) {
     cli::cli_abort("{.arg first_plane_every} must be a whole number >= 1.")
   }
+  if (!is.numeric(first_plane_hold) || length(first_plane_hold) != 1L || !is.finite(first_plane_hold) || first_plane_hold < 0) {
+    cli::cli_abort("{.arg first_plane_hold} must be a whole number >= 0.")
+  }
   fp_separation <- .first_plane_separation(first_plane)
+  if (!is.logical(depth_view) || length(depth_view) != 1L || is.na(depth_view)) {
+    cli::cli_abort("{.arg depth_view} must be {.code TRUE} or {.code FALSE}.")
+  }
+  if (!is.numeric(depth_alpha) || length(depth_alpha) != 1L || !is.finite(depth_alpha) ||
+      depth_alpha <= 0 || depth_alpha > 1) {
+    cli::cli_abort("{.arg depth_alpha} must be a number in (0, 1].")
+  }
+  depth_lut <- if (isTRUE(depth_view)) .depth_view_lut(depth_palette) else NULL
   tracker <- match.arg(tracker)
   if (isTRUE(as_job)) {
     if (requireNamespace("rstudioapi", quietly = TRUE) && rstudioapi::isAvailable() && rstudioapi::hasFun("jobRunScript")) {
@@ -2357,14 +2397,23 @@ video_detect_dl <- function(video = 0,
   }
 
   fp_ctx <- NULL
-  if (detect && is.finite(fp_separation)) {
+  fp_filter <- detect && is.finite(fp_separation)
+  if (fp_filter || isTRUE(depth_view)) {
     fp_ctx <- .first_plane_ctx(dir = dir, threads = threads, use_gpu = use_gpu,
                                device_id = device_id, lib_path = lib_path,
-                               every = first_plane_every)
-    if (isTRUE(verbose)) {
+                               every = first_plane_every, hold = first_plane_hold)
+    if (isTRUE(verbose) && fp_filter) {
       cli::cli_alert_info("First-plane filter active (Depth Anything V2, separation {fp_separation}): detections behind the front plane are discarded. The depth model runs on {if (first_plane_every > 1) paste('one inferred frame out of', first_plane_every) else 'every inferred frame'}.")
     }
+    if (isTRUE(depth_view)) {
+      fp_ctx$lut <- depth_lut
+      if (isTRUE(verbose)) {
+        cli::cli_alert_info("Depth view: frames are rendered as the Depth Anything V2 disparity map (near = bright){if (depth_alpha < 1) paste0(', blended over the RGB frame (alpha ', depth_alpha, ')') else ''}; the map is refreshed every {first_plane_every * infer_every} frame{?s}.")
+      }
+    }
   }
+  # frames between two depth maps in the depth view (as often as the filter estimates one)
+  depth_refresh <- as.integer(first_plane_every) * as.integer(infer_every)
 
   .filter_nested_mat <- function(boxes, scores, class_ids, stats = NULL,
                                  containment_thresh = 0.85, max_area_ratio = 0.70, conf_floor = 0.50) {
@@ -3042,7 +3091,7 @@ video_detect_dl <- function(video = 0,
               raw_res$keypoints <- raw_res$keypoints[keep_roi, , drop = FALSE]
             }
           }
-          if (!is.null(fp_ctx) && nrow(raw_res$boxes) >= 8L) {
+          if (fp_filter && nrow(raw_res$boxes) >= 8L) {
             # With a cropped ROI, depth is estimated on the same crop the detector saw: the
             # depth model then spends its whole input resolution on the region of interest,
             # and its relative scale is not set by distant scenery outside it, which can
@@ -3447,6 +3496,15 @@ video_detect_dl <- function(video = 0,
             if (!is.null(tid_d)) tid_d <- c(as.integer(tid_d), as.integer(df_d$id[sb$n_real + seq_len(n_g)]))
             if (!is.null(fl_d) && length(fl_d) == sb$n_real) fl_d <- c(as.integer(fl_d), rep(0L, n_g))
           }
+        }
+        if (isTRUE(depth_view) && !is.null(fp_ctx)) {
+          .first_plane_paint(
+            bm, orig_w, orig_h, fp_ctx,
+            region = if (detect && should_infer) {
+              if (use_crop) crop_coords else c(0L, 0L, orig_w, orig_h)
+            } else if (!detect) c(0L, 0L, orig_w, orig_h) else NULL,
+            frame = frame_count, refresh = depth_refresh, alpha = depth_alpha
+          )
         }
         if ((detect && nrow(df_d) > 0) || nzchar(hud_msg) || !is.null(roi_coords) || !is.null(line_coords)) {
           t_gui_start <- Sys.time()
@@ -3954,7 +4012,7 @@ video_detect_dl <- function(video = 0,
               raw_res$keypoints <- raw_res$keypoints[keep_roi, , drop = FALSE]
             }
           }
-          if (!is.null(fp_ctx) && nrow(raw_res$boxes) >= 8L) {
+          if (fp_filter && nrow(raw_res$boxes) >= 8L) {
             # With a cropped ROI, depth is estimated on the same crop the detector saw: the
             # depth model then spends its whole input resolution on the region of interest,
             # and its relative scale is not set by distant scenery outside it, which can
@@ -4409,6 +4467,15 @@ video_detect_dl <- function(video = 0,
               if (!is.null(tid_d)) tid_d <- c(as.integer(tid_d), as.integer(df_d$id[sb$n_real + seq_len(n_g)]))
               if (!is.null(fl_d) && length(fl_d) == sb$n_real) fl_d <- c(as.integer(fl_d), rep(0L, n_g))
             }
+          }
+          if (isTRUE(depth_view) && !is.null(fp_ctx)) {
+            .first_plane_paint(
+              bm, src_w, src_h, fp_ctx,
+              region = if (detect && should_infer) {
+                if (use_crop) crop_coords else c(0L, 0L, src_w, src_h)
+              } else if (!detect) c(0L, 0L, src_w, src_h) else NULL,
+              frame = i, refresh = depth_refresh, alpha = depth_alpha
+            )
           }
           t_gui_start <- Sys.time()
           draw_yolo_detections_bgr_cpp(

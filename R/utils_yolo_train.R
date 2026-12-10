@@ -11,7 +11,7 @@
                                   task = "detect",
                                   class_name = "object",
                                   show_similarity = FALSE,
-                                  sim_threshold = 0.5,
+                                  sim_threshold = 0.70,
                                   img_idx = 1L,
                                   total_imgs = 1L) {
   n_boxes <- if (!is.null(boxes) && is.data.frame(boxes)) nrow(boxes) else 0L
@@ -249,7 +249,7 @@
 #' @param interactive Logical. If `TRUE`, activates the interactive visual labeling workflow in the plot window,
 #'   allowing the user to click exemplars, review instant detections with confidence tags, and confirm or adjust.
 #'   Defaults to `TRUE` if `model = "persam"`, `prompt = NULL`, and R is running interactively.
-#' @param sim_threshold Numeric cosine similarity threshold in `[0, 1]` for `model = "persam"`. Defaults to `0.50`.
+#' @param sim_threshold Numeric cosine similarity threshold in `[0, 1]` for `model = "persam"`. Defaults to `0.70` (raise it towards `0.80` if similar background textures are proposed, lower it towards `0.60` to recover shadowed or atypical instances).
 #' @param min_dist Minimum distance (in pixels) between detected objects/peaks for PerSAM exemplar segmentation. Defaults to `20`.
 #' @param box_threshold Bounding box confidence threshold for Grounded-SAM or YOLO models. Defaults to `0.25`.
 #' @param text_threshold Text confidence threshold for Grounded-SAM. Defaults to `0.25`.
@@ -318,6 +318,33 @@
 #' @param overwrite Logical. If `TRUE` (default), overwrites existing dataset files in `dir`.
 #' @param as_job Logical. If `TRUE` and running inside RStudio, runs the dataset export as an RStudio Background Job in the Jobs tab, keeping the current R session free. Defaults to `FALSE`.
 #' @param verbose Logical. If `TRUE` (default), displays live progress information.
+#' @param annotation_log Logical. If `TRUE`, records the labeling effort of every image
+#'   and appends it, one row per image as soon as the image is accepted, to
+#'   `annotation_log.csv` in `dir` (so an interrupted session keeps the rows already
+#'   written). Columns: `session` (time stamp of the call), `order` (position of the image
+#'   in the call), `image`, `split`, `mode`, `seconds` (wall time from the image being
+#'   loaded to its labels being accepted, including the user's clicks and the model
+#'   inference), `infer_sec` (seconds spent running the model, so that
+#'   `seconds - infer_sec` approximates the human time), `prototypes_before` (PerSAM
+#'   prototypes in memory when the image was opened; 0 means the image was labeled
+#'   from clicked exemplars), `exemplar_clicks`, `resamples`, `proposed` (instances
+#'   proposed before any correction), `removed` and `added` (instances removed and
+#'   boxes drawn in the review), `threshold_changes` and `final` (objects written to the
+#'   label file). The review counters are filled for the interactive PerSAM mode; the
+#'   other modes record `seconds`, `infer_sec` (non-interactive modes) and `final`.
+#'   Defaults to `FALSE`.
+#' @param max_prototypes Integer. Size of the PerSAM prototype memory (`model = "persam"`).
+#'   Every exemplar clicked, every box added in the review (`a`) and every resample (`s`)
+#'   adds prototypes to this memory, which is carried from image to image; when it is
+#'   full, the most redundant prototypes are dropped (farthest-point sampling by cosine
+#'   similarity), so the memory keeps one prototype per distinct appearance. On each
+#'   image only the 8 prototypes most similar to that image (plus any exemplars clicked
+#'   on it) are used for matching, which keeps the cost of `feat_res` above 256 bounded
+#'   and prevents prototypes learned on one background from producing false positives on
+#'   another. This lets one session cover photographs taken on different backgrounds
+#'   (e.g., soil, white and blue paper): after resampling once on each background, later
+#'   images of any of them are labeled from memory. Resampling (`s`) asks for new
+#'   exemplar clicks and keeps the existing memory. Defaults to `48`.
 #' @param ... Additional arguments passed directly to [analyze_objects()] when
 #'   `model = NULL` and `annotations = "auto"` (e.g. `index = "B"`, `watershed = TRUE`, `tolerance = 1`).
 #'
@@ -329,6 +356,8 @@
 #'   * `test_images`: Vector of paths to test images (if test split was generated).
 #'   * `review_dir`: Path to the review directory containing visual previews (if `review = TRUE`).
 #'   * `n_objects`: Total number of annotated objects across the dataset.
+#'   * `annotation_log`: (If `annotation_log = TRUE`) a `data.frame` with the rows written
+#'     to `annotation_log.csv` in this call.
 #' @export
 #' @examplesIf interactive()
 #' library(pliman)
@@ -371,7 +400,7 @@ yolo_dataset_export <- function(img,
                                 prompt = NULL,
                                 prompt_mode = c("first", "each"),
                                 interactive = is.null(prompt) && !is.null(model) && is.character(model) && identical(tolower(model[1]), "persam") && base::interactive(),
-                                sim_threshold = 0.50,
+                                sim_threshold = 0.70,
                                 min_dist = 20,
                                 box_threshold = 0.25,
                                 text_threshold = 0.25,
@@ -420,9 +449,12 @@ yolo_dataset_export <- function(img,
                                 overwrite = TRUE,
                                 as_job = FALSE,
                                 verbose = TRUE,
+                                annotation_log = FALSE,
+                                max_prototypes = 48L,
                                 ...) {
   dots <- list(...)
   if ("as_job" %in% names(dots)) as_job <- isTRUE(dots$as_job)
+  max_prototypes <- max(1L, as.integer(max_prototypes[1]))
 
   is_fewshot_obj <- function(x) {
     inherits(x, "yolo_fewshot_model") ||
@@ -818,6 +850,15 @@ yolo_dataset_export <- function(img,
     }
   }
   stop_early <- FALSE
+  # Annotation effort log (annotation_log = TRUE): one row per image, appended to
+  # annotation_log.csv as soon as the image's labels are written.
+  annotation_log <- isTRUE(annotation_log)
+  ann_log_rows <- list()
+  ann_log_file <- file.path(dir, "annotation_log.csv")
+  ann_session <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  ann_mode <- if (is_manual) "manual" else if (is_persam) {
+    if (isTRUE(interactive)) "persam-interactive" else "persam"
+  } else if (is_grounded_sam) "grounded-sam" else if (is_yolo) "yolo" else if (is_salient) "salient" else "classical"
   show_pb <- isTRUE(verbose) && !is_manual && !(is_persam && isTRUE(interactive))
   pb <- if (show_pb) {
     cli::cli_progress_bar(
@@ -829,6 +870,10 @@ yolo_dataset_export <- function(img,
   for (i in seq_len(num_imgs)) {
     curr_item <- img_list[[i]]
     curr_img <- if (is.character(curr_item)) image_import(curr_item) else curr_item
+    t_img0 <- Sys.time()
+    img_eff <- list(infer_sec = 0, prototypes_before = NA_integer_, exemplar_clicks = 0L,
+                    resamples = 0L, proposed = NA_integer_, removed = 0L, added = 0L,
+                    threshold_changes = 0L)
     base_name <- img_names[i]
     split_name <- split_assign[i]
     dest_img_dir <- file.path(dir, "images", split_name)
@@ -874,10 +919,18 @@ yolo_dataset_export <- function(img,
           accepted <- FALSE
           curr_sim_thresh <- sim_threshold
           curr_min_dist <- min_dist
+          first_proposal <- TRUE
+          force_prompt <- FALSE
+          if (cl_idx == 1L) {
+            img_eff$prototypes_before <- if (is.null(accumulated_prototypes_list[[cl_idx]])) 0L else
+              length(accumulated_prototypes_list[[cl_idx]]$semantic)
+          }
           while (!accepted) {
             # Prompt for exemplars on image 1 OR if prompt_mode == "each" OR if no prototypes yet
-            need_prompt <- (is.null(accumulated_prototypes_list[[cl_idx]]) && is.null(cached_pts)) ||
+            need_prompt <- isTRUE(force_prompt) ||
+                           (is.null(accumulated_prototypes_list[[cl_idx]]) && is.null(cached_pts)) ||
                            (identical(prompt_mode, "each") && !accepted)
+            force_prompt <- FALSE
             curr_pts <- NULL
             if (need_prompt) {
               if (isTRUE(verbose)) {
@@ -955,6 +1008,7 @@ yolo_dataset_export <- function(img,
               } else {
                 graphics::points(pts$x, pts$y, col = "#000000", pch = 1, cex = 1.3, lwd = 1.5)
                 curr_pts <- cbind(x = pts$x, y = pts$y)
+                img_eff$exemplar_clicks <- img_eff$exemplar_clicks + nrow(curr_pts)
               }
             } else if (!is.null(cached_pts) && i == 1L) {
               curr_pts <- cached_pts
@@ -976,11 +1030,13 @@ yolo_dataset_export <- function(img,
             # memory: type = "numeric" materialised a full-resolution integer copy of every
             # image (~145 MB for 12 MP) on each class and each review iteration.
             c_num_arr <- image_data(curr_img)
+            t_inf <- Sys.time()
             p_res <- tryCatch({
               .run_persam(
                 mat = c_num_arr,
                 exemplar_points = curr_pts,
                 precomputed_prototypes = accumulated_prototypes_list[[cl_idx]],
+                max_prototypes = max_prototypes,
                 sim_threshold = curr_sim_thresh,
                 min_dist = curr_min_dist,
                 iou_threshold = iou_threshold,
@@ -997,6 +1053,7 @@ yolo_dataset_export <- function(img,
               cli::cli_alert_warning("Exemplar matching error on image {i} for class '{curr_cl_name}': {e$message}")
               NULL
             })
+            img_eff$infer_sec <- img_eff$infer_sec + as.numeric(difftime(Sys.time(), t_inf, units = "secs"))
             if (isTRUE(verbose)) {
               cli::cli_progress_done()
             }
@@ -1040,6 +1097,10 @@ yolo_dataset_export <- function(img,
                 }
               }
             }
+            if (first_proposal) {
+              img_eff$proposed <- sum(img_eff$proposed, nrow(r_boxes), na.rm = TRUE)
+              first_proposal <- FALSE
+            }
             prev_bxs <- if (length(img_boxes_list) > 0L) do.call(rbind, img_boxes_list) else NULL
             prev_pls <- if (length(img_polys_list) > 0L) unlist(img_polys_list, recursive = FALSE) else NULL
             next_cl_name <- if (cl_idx < length(class_names)) class_names[cl_idx + 1L] else NULL
@@ -1075,12 +1136,23 @@ yolo_dataset_export <- function(img,
               total_classes = length(class_names),
               next_class_name = next_cl_name,
               prior_boxes = prev_bxs,
-              prior_polygons = prev_pls
+              prior_polygons = prev_pls,
+              max_prototypes = max_prototypes
             )
+            if (!is.null(rev$stats)) {
+              img_eff$removed <- img_eff$removed + as.integer(rev$stats$removed)
+              img_eff$added <- img_eff$added + as.integer(rev$stats$added)
+              img_eff$threshold_changes <- img_eff$threshold_changes + as.integer(rev$stats$threshold_changes)
+              img_eff$infer_sec <- img_eff$infer_sec + as.numeric(rev$stats$infer_sec)
+            }
             if (identical(rev$action, "resample")) {
-              accumulated_prototypes_list[cl_idx] <- list(NULL)
+              # Resampling asks for new exemplar clicks on this image but keeps the
+              # prototype memory: the new prototypes are added to it, so what was
+              # learned on other backgrounds is still there when they come back.
+              img_eff$resamples <- img_eff$resamples + 1L
               cached_pts_list[cl_idx] <- list(NULL)
               curr_pts <- NULL
+              force_prompt <- TRUE
               next
             } else if (identical(rev$action, "stop")) {
               if (nrow(rev$boxes) > 0L) {
@@ -1098,7 +1170,7 @@ yolo_dataset_export <- function(img,
               accepted <- TRUE
               new_protos <- if (!is.null(rev$prototypes)) rev$prototypes else if (!is.null(p_res$prototypes)) p_res$prototypes else NULL
               if (!is.null(new_protos)) {
-                new_protos <- .compact_prototypes(new_protos, max_protos = 8L)
+                new_protos <- .compact_prototypes(new_protos, max_protos = max_prototypes)
                 accumulated_prototypes_list[[cl_idx]] <- new_protos
                 if (isTRUE(verbose)) {
                   cli::cli_alert_success("Visual prototype memory for {.val {curr_cl_name}}: {length(accumulated_prototypes_list[[cl_idx]]$semantic)} prototype{?s} active.")
@@ -1124,6 +1196,7 @@ yolo_dataset_export <- function(img,
             p_res <- .run_persam(
               mat = c_num_arr,
               exemplar_points = cached_pts,
+              max_prototypes = max_prototypes,
               sim_threshold = sim_threshold,
               min_dist = min_dist,
               iou_threshold = iou_threshold,
@@ -1142,6 +1215,7 @@ yolo_dataset_export <- function(img,
               mat = c_num_arr,
               exemplar_points = NULL,
               precomputed_prototypes = accumulated_prototypes_list[[cl_idx]],
+              max_prototypes = max_prototypes,
               sim_threshold = sim_threshold,
               min_dist = min_dist,
               iou_threshold = iou_threshold,
@@ -1728,6 +1802,35 @@ yolo_dataset_export <- function(img,
         }
       }
     }
+    if (annotation_log) {
+      img_sec <- as.numeric(difftime(Sys.time(), t_img0, units = "secs"))
+      is_human <- is_manual || (is_persam && isTRUE(interactive))
+      log_row <- data.frame(
+        session = ann_session,
+        order = i,
+        image = base_name,
+        split = split_name,
+        mode = ann_mode,
+        seconds = round(img_sec, 2),
+        infer_sec = round(if (is_human) img_eff$infer_sec else img_sec, 2),
+        prototypes_before = img_eff$prototypes_before,
+        exemplar_clicks = if (is_persam) img_eff$exemplar_clicks else NA_integer_,
+        resamples = if (is_persam) img_eff$resamples else NA_integer_,
+        proposed = if (is_persam && !isTRUE(interactive)) length(txt_lines) else if (is_persam) img_eff$proposed else NA_integer_,
+        removed = if (is_persam) img_eff$removed else NA_integer_,
+        added = if (is_persam) img_eff$added else NA_integer_,
+        threshold_changes = if (is_persam) img_eff$threshold_changes else NA_integer_,
+        final = length(txt_lines),
+        stringsAsFactors = FALSE
+      )
+      ann_log_rows[[length(ann_log_rows) + 1L]] <- log_row
+      tryCatch(
+        utils::write.table(log_row, ann_log_file, sep = ",", row.names = FALSE,
+                           col.names = !file.exists(ann_log_file),
+                           append = file.exists(ann_log_file), qmethod = "double"),
+        error = function(e) cli::cli_alert_warning("Could not write {.file annotation_log.csv}: {conditionMessage(e)}")
+      )
+    }
     orig_src <- if (length(img_src_files) >= i) img_src_files[i] else NA_character_
     logged_orig_paths <- c(logged_orig_paths, orig_src)
     logged_dest_imgs <- c(logged_dest_imgs, dest_img_path)
@@ -1990,6 +2093,15 @@ yolo_dataset_export <- function(img,
     review_dir = if (do_review) review_dir else NULL,
     n_objects = total_objects_annotated
   )
+  if (annotation_log && length(ann_log_rows) > 0L) {
+    out$annotation_log <- do.call(rbind, ann_log_rows)
+    if (isTRUE(verbose)) {
+      lg <- out$annotation_log
+      cli::cli_alert_info(
+        "Annotation log: {nrow(lg)} image{?s}, {sum(lg$final)} object{?s} in {round(sum(lg$seconds) / 60, 1)} min ({round(sum(lg$seconds) / max(1, sum(lg$final)), 2)} s/object). Written to {.path {ann_log_file}}."
+      )
+    }
+  }
   class(out) <- "yolo_dataset"
   invisible(out)
 }
@@ -2280,7 +2392,7 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
     only_augmented <- is_aug_context && is.null(which) && is.null(pattern)
   }
   if (isTRUE(only_augmented)) {
-    aug_patt <- "(_aug[0-9]+|^synth_bg_|^bg_|^scramble_)"
+    aug_patt <- "(_aug[0-9]+|^(ds[0-9]+_)*(synth_bg_|bg_|scramble_))"
     aug_matches <- grepl(aug_patt, basename(img_files), ignore.case = TRUE)
     if (any(aug_matches)) {
       img_files <- img_files[aug_matches]
@@ -2289,7 +2401,7 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
     }
   } else if (isTRUE(only_original)) {
     # Exclude offline augmented variants, synthetic/external backgrounds, and scrambles
-    synth_patt <- "(_aug[0-9]+|^synth_bg_|^bg_|^scramble_)"
+    synth_patt <- "(_aug[0-9]+|^(ds[0-9]+_)*(synth_bg_|bg_|scramble_))"
     orig_matches <- !grepl(synth_patt, basename(img_files), ignore.case = TRUE)
     if (any(orig_matches)) {
       img_files <- img_files[orig_matches]
@@ -2420,6 +2532,9 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
       sample_files <- img_files[seq_len(n_samples)]
     }
   }
+  # Internal: selection only (used by yolo_dataset_image()), without plotting or the
+  # 16-panel cap below
+  if (isTRUE(dots$.select_only)) return(invisible(as.list(sample_files)))
   if (n_samples > 1L) {
     if (is.null(mfrow)) {
       if (n_samples > 16L) {
@@ -2700,7 +2815,7 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #'   and review preview(s) from the dataset. Can also be triggered interactively by typing `rm`. Defaults to `FALSE`. Supported alias: `rm`.
 #' @param box_threshold Numeric. Confidence threshold for bounding box detection (default: `0.25`).
 #' @param text_threshold Numeric. Text threshold for Grounded-SAM (default: `0.25`).
-#' @param sim_threshold Numeric. Cosine similarity threshold for PerSAM exemplar matching (default: `0.50`).
+#' @param sim_threshold Numeric. Cosine similarity threshold for PerSAM exemplar matching (default: `0.70`).
 #' @param min_dist Numeric. Minimum pixel distance between object centers for PerSAM (default: `20`).
 #' @param iou_threshold Numeric. NMS IoU threshold for overlapping detections (default: `0.50`).
 #' @param min_area Numeric. Minimum pixel area to keep an object (default: `15`).
@@ -2772,7 +2887,7 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
                               delete_image = FALSE,
                               box_threshold = 0.25,
                               text_threshold = 0.25,
-                              sim_threshold = 0.50,
+                              sim_threshold = 0.70,
                               min_dist = 20,
                               iou_threshold = 0.50,
                               min_area = 15,
@@ -4978,11 +5093,12 @@ yolo_dataset_add_background_undo <- function(data = ".",
   patt_regex <- if (!is.null(pattern) && is.character(pattern) && nzchar(pattern[1])) {
     pattern[1]
   } else if (identical(tolower(prefix[1]), "all")) {
-    "^(bg_|synth_bg_)"
+    "^(ds[0-9]+_)*(bg_|synth_bg_)"
   } else if (length(prefix) > 1L) {
-    paste0("^(", paste(prefix, collapse = "|"), ")")
+    # (ds[0-9]+_)*: prefix added to file names by yolo_dataset_merge()
+    paste0("^(ds[0-9]+_)*(", paste(prefix, collapse = "|"), ")")
   } else {
-    paste0("^", prefix[1])
+    paste0("^(ds[0-9]+_)*", prefix[1])
   }
 
   img_ext_patt <- "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$"
@@ -6021,9 +6137,10 @@ yolo_background_synth_clean <- function(data,
   patt_regex <- if (!is.null(pattern) && is.character(pattern) && nzchar(pattern[1])) {
     pattern[1]
   } else if (identical(tolower(prefix[1]), "all")) {
-    "^(synth_bg_|bg_)"
+    "^(ds[0-9]+_)*(synth_bg_|bg_)"
   } else {
-    paste0("^", prefix[1])
+    # (ds[0-9]+_)*: prefix added to file names by yolo_dataset_merge()
+    paste0("^(ds[0-9]+_)*", prefix[1])
   }
   img_ext_patt <- "\\.(jpg|jpeg|png|bmp|webp|tif|tiff)$"
   n_removed_img <- 0L

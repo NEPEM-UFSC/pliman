@@ -25,7 +25,7 @@ yolo_dataset_review(
   delete_image = FALSE,
   box_threshold = 0.25,
   text_threshold = 0.25,
-  sim_threshold = 0.5,
+  sim_threshold = 0.7,
   min_dist = 20,
   iou_threshold = 0.5,
   min_area = 15,
@@ -64,7 +64,7 @@ yolo_dataset_edit(
   delete_image = FALSE,
   box_threshold = 0.25,
   text_threshold = 0.25,
-  sim_threshold = 0.5,
+  sim_threshold = 0.7,
   min_dist = 20,
   iou_threshold = 0.5,
   min_area = 15,
@@ -103,7 +103,7 @@ yolo_image_review(
   delete_image = FALSE,
   box_threshold = 0.25,
   text_threshold = 0.25,
-  sim_threshold = 0.5,
+  sim_threshold = 0.7,
   min_dist = 20,
   iou_threshold = 0.5,
   min_area = 15,
@@ -142,7 +142,7 @@ yolo_image_edit(
   delete_image = FALSE,
   box_threshold = 0.25,
   text_threshold = 0.25,
-  sim_threshold = 0.5,
+  sim_threshold = 0.7,
   min_dist = 20,
   iou_threshold = 0.5,
   min_area = 15,
@@ -220,7 +220,7 @@ and review preview(s) from the dataset. Can also be triggered interactively by t
 
 \item{text_threshold}{Numeric. Text threshold for Grounded-SAM (default: \code{0.25}).}
 
-\item{sim_threshold}{Numeric. Cosine similarity threshold for PerSAM exemplar matching (default: \code{0.50}).}
+\item{sim_threshold}{Numeric. Cosine similarity threshold for PerSAM exemplar matching (default: \code{0.70}).}
 
 \item{min_dist}{Numeric. Minimum pixel distance between object centers for PerSAM (default: \code{20}).}
 

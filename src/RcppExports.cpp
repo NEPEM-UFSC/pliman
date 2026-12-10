@@ -1173,6 +1173,26 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// depth_paint_rgb_cpp
+void depth_paint_rgb_cpp(Rcpp::RawVector bm, Rcpp::NumericMatrix depth, int x0, int y0, int rw, int rh, Rcpp::RawVector lut, double lo, double hi, double alpha, double dim_outside);
+RcppExport SEXP _pliman_depth_paint_rgb_cpp(SEXP bmSEXP, SEXP depthSEXP, SEXP x0SEXP, SEXP y0SEXP, SEXP rwSEXP, SEXP rhSEXP, SEXP lutSEXP, SEXP loSEXP, SEXP hiSEXP, SEXP alphaSEXP, SEXP dim_outsideSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type bm(bmSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type depth(depthSEXP);
+    Rcpp::traits::input_parameter< int >::type x0(x0SEXP);
+    Rcpp::traits::input_parameter< int >::type y0(y0SEXP);
+    Rcpp::traits::input_parameter< int >::type rw(rwSEXP);
+    Rcpp::traits::input_parameter< int >::type rh(rhSEXP);
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type lut(lutSEXP);
+    Rcpp::traits::input_parameter< double >::type lo(loSEXP);
+    Rcpp::traits::input_parameter< double >::type hi(hiSEXP);
+    Rcpp::traits::input_parameter< double >::type alpha(alphaSEXP);
+    Rcpp::traits::input_parameter< double >::type dim_outside(dim_outsideSEXP);
+    depth_paint_rgb_cpp(bm, depth, x0, y0, rw, rh, lut, lo, hi, alpha, dim_outside);
+    return R_NilValue;
+END_RCPP
+}
 // gaussian_blur_cpp
 SEXP gaussian_blur_cpp(SEXP img_sexp, double sigma);
 RcppExport SEXP _pliman_gaussian_blur_cpp(SEXP img_sexpSEXP, SEXP sigmaSEXP) {
@@ -2571,8 +2591,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // run_sam2_persam_cpp
-Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec, Rcpp::NumericVector exemplar_x, Rcpp::NumericVector exemplar_y, double orig_w, double orig_h, std::string encoder_path, std::string decoder_path, std::string lib_path, double sim_threshold, double min_dist, double iou_threshold, int max_objects, int feat_res, int num_threads, bool use_gpu, int device_id, Rcpp::Nullable<Rcpp::List> precomputed_prototypes);
-RcppExport SEXP _pliman_run_sam2_persam_cpp(SEXP tensor_vecSEXP, SEXP exemplar_xSEXP, SEXP exemplar_ySEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP encoder_pathSEXP, SEXP decoder_pathSEXP, SEXP lib_pathSEXP, SEXP sim_thresholdSEXP, SEXP min_distSEXP, SEXP iou_thresholdSEXP, SEXP max_objectsSEXP, SEXP feat_resSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP, SEXP precomputed_prototypesSEXP) {
+Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec, Rcpp::NumericVector exemplar_x, Rcpp::NumericVector exemplar_y, double orig_w, double orig_h, std::string encoder_path, std::string decoder_path, std::string lib_path, double sim_threshold, double min_dist, double iou_threshold, int max_objects, int feat_res, int num_threads, bool use_gpu, int device_id, Rcpp::Nullable<Rcpp::List> precomputed_prototypes, int max_prototypes, int max_active);
+RcppExport SEXP _pliman_run_sam2_persam_cpp(SEXP tensor_vecSEXP, SEXP exemplar_xSEXP, SEXP exemplar_ySEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP encoder_pathSEXP, SEXP decoder_pathSEXP, SEXP lib_pathSEXP, SEXP sim_thresholdSEXP, SEXP min_distSEXP, SEXP iou_thresholdSEXP, SEXP max_objectsSEXP, SEXP feat_resSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP, SEXP precomputed_prototypesSEXP, SEXP max_prototypesSEXP, SEXP max_activeSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -2593,7 +2613,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< bool >::type use_gpu(use_gpuSEXP);
     Rcpp::traits::input_parameter< int >::type device_id(device_idSEXP);
     Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::List> >::type precomputed_prototypes(precomputed_prototypesSEXP);
-    rcpp_result_gen = Rcpp::wrap(run_sam2_persam_cpp(tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold, min_dist, iou_threshold, max_objects, feat_res, num_threads, use_gpu, device_id, precomputed_prototypes));
+    Rcpp::traits::input_parameter< int >::type max_prototypes(max_prototypesSEXP);
+    Rcpp::traits::input_parameter< int >::type max_active(max_activeSEXP);
+    rcpp_result_gen = Rcpp::wrap(run_sam2_persam_cpp(tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold, min_dist, iou_threshold, max_objects, feat_res, num_threads, use_gpu, device_id, precomputed_prototypes, max_prototypes, max_active));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -3225,6 +3247,24 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< double >::type rad_fac(rad_facSEXP);
     Rcpp::traits::input_parameter< bool >::type dissolve_cycles(dissolve_cyclesSEXP);
     rcpp_result_gen = Rcpp::wrap(analyze_root_system_cpp(binary_mat, pixel_size, prune_length_px, cluster_radius_px, crown_x_in, crown_y_in, num_classes, diameter_bins, n_depth_slices, max_order, gravitropic_alpha, closing_rad, fill_size, rad_fac, dissolve_cycles));
+    return rcpp_result_gen;
+END_RCPP
+}
+// sahi_greedy_cpp
+Rcpp::List sahi_greedy_cpp(Rcpp::NumericVector x1, Rcpp::NumericVector y1, Rcpp::NumericVector x2, Rcpp::NumericVector y2, Rcpp::NumericVector conf, bool ios_metric, double thr, bool nmm);
+RcppExport SEXP _pliman_sahi_greedy_cpp(SEXP x1SEXP, SEXP y1SEXP, SEXP x2SEXP, SEXP y2SEXP, SEXP confSEXP, SEXP ios_metricSEXP, SEXP thrSEXP, SEXP nmmSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type x1(x1SEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type y1(y1SEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type x2(x2SEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type y2(y2SEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type conf(confSEXP);
+    Rcpp::traits::input_parameter< bool >::type ios_metric(ios_metricSEXP);
+    Rcpp::traits::input_parameter< double >::type thr(thrSEXP);
+    Rcpp::traits::input_parameter< bool >::type nmm(nmmSEXP);
+    rcpp_result_gen = Rcpp::wrap(sahi_greedy_cpp(x1, y1, x2, y2, conf, ios_metric, thr, nmm));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -4186,6 +4226,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_rgb_buffer_to_native_raster_cpp", (DL_FUNC) &_pliman_rgb_buffer_to_native_raster_cpp, 3},
     {"_pliman_frame_nchw_cpp", (DL_FUNC) &_pliman_frame_nchw_cpp, 5},
     {"_pliman_box_center_median_cpp", (DL_FUNC) &_pliman_box_center_median_cpp, 4},
+    {"_pliman_depth_paint_rgb_cpp", (DL_FUNC) &_pliman_depth_paint_rgb_cpp, 11},
     {"_pliman_gaussian_blur_cpp", (DL_FUNC) &_pliman_gaussian_blur_cpp, 2},
     {"_pliman_image_brightness_cpp", (DL_FUNC) &_pliman_image_brightness_cpp, 3},
     {"_pliman_image_noise_cpp", (DL_FUNC) &_pliman_image_noise_cpp, 6},
@@ -4287,7 +4328,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_run_sam2_inference_cpp", (DL_FUNC) &_pliman_run_sam2_inference_cpp, 10},
     {"_pliman_run_grounding_dino_cpp", (DL_FUNC) &_pliman_run_grounding_dino_cpp, 12},
     {"_pliman_run_sam2_instances_cpp", (DL_FUNC) &_pliman_run_sam2_instances_cpp, 11},
-    {"_pliman_run_sam2_persam_cpp", (DL_FUNC) &_pliman_run_sam2_persam_cpp, 17},
+    {"_pliman_run_sam2_persam_cpp", (DL_FUNC) &_pliman_run_sam2_persam_cpp, 19},
     {"_pliman_inspect_onnx_model_cpp", (DL_FUNC) &_pliman_inspect_onnx_model_cpp, 2},
     {"_pliman_run_depth_anything_cpp", (DL_FUNC) &_pliman_run_depth_anything_cpp, 10},
     {"_pliman_run_depth_anything_v3_cpp", (DL_FUNC) &_pliman_run_depth_anything_v3_cpp, 11},
@@ -4322,6 +4363,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_canny_edge_detector", (DL_FUNC) &_pliman_canny_edge_detector, 7},
     {"_pliman_skeleton_mat_cpp", (DL_FUNC) &_pliman_skeleton_mat_cpp, 7},
     {"_pliman_analyze_root_system_cpp", (DL_FUNC) &_pliman_analyze_root_system_cpp, 15},
+    {"_pliman_sahi_greedy_cpp", (DL_FUNC) &_pliman_sahi_greedy_cpp, 8},
     {"_pliman_has_sdl_window_cpp", (DL_FUNC) &_pliman_has_sdl_window_cpp, 0},
     {"_pliman_sdl_window_create_cpp", (DL_FUNC) &_pliman_sdl_window_create_cpp, 4},
     {"_pliman_sdl_window_show_cpp", (DL_FUNC) &_pliman_sdl_window_show_cpp, 3},

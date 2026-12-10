@@ -40,7 +40,7 @@ image_ocr_dl(
 )
 }
 \arguments{
-\item{img}{An \code{Image} object or character string path to an image file.}
+\item{img}{An \code{Image} object, a 2D/3D numeric array, or the path (or URL) of an image file.}
 
 \item{det_model}{Text detection backbone model. Options are:
 \itemize{

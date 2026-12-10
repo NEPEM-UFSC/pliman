@@ -20,7 +20,8 @@ image_superres_dl(
 )
 }
 \arguments{
-\item{img}{An \code{Image} object, a 2D/3D numeric array, a path to an image file, or a list of images.}
+\item{img}{An \code{Image} object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+list of images. A character vector of paths is processed in batch, as a list.}
 
 \item{model}{Super-resolution model name or path to a custom ONNX file. Built-in options:
 \itemize{

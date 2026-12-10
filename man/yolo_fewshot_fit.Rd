@@ -10,7 +10,7 @@ yolo_fewshot_fit(
   sample = NULL,
   label = "object",
   task = c("segment", "detect"),
-  conf_threshold = 0.5,
+  conf_threshold = 0.7,
   radius = NULL,
   min_dist = 12,
   min_area = NULL,
@@ -43,7 +43,7 @@ or uses the respective elements from \code{points} if a list is provided.}
 \item{task}{Target task: \code{"segment"} (instance segmentation polygons and masks) or
 \code{"detect"} (bounding boxes). Defaults to \code{"segment"}.}
 
-\item{conf_threshold}{Numeric scalar between 0 and 1 specifying detection confidence/similarity threshold. Defaults to \code{0.50} (or \code{0.25} for adaptive).}
+\item{conf_threshold}{Numeric scalar between 0 and 1 specifying detection confidence/similarity threshold. Defaults to \code{0.70} for SAM/PerSAM (values above 0.4 become \code{0.25} for \code{method = "adaptive"}).}
 
 \item{radius}{Optional estimated radius in pixels for target objects. If \code{NULL} (default),
 automatically detected from exemplar edge gradients.}

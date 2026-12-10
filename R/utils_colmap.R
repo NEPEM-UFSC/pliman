@@ -305,6 +305,14 @@ install_colmap <- function(force = FALSE, version = "4.2.1") {
 #'   Defaults to `15`.
 #' @param multiple_models Logical. If `TRUE` (default), allows reconstructing multiple sub-models if the scene
 #'   is disconnected, automatically selecting the primary model with the largest point cloud.
+#' @param mapper Sparse reconstruction method: `"incremental"` (default, COLMAP
+#'   `mapper`) registers the images one by one, with repeated bundle adjustments;
+#'   `"global"` (COLMAP `global_mapper`, i.e. GLOMAP) estimates all camera rotations and
+#'   positions at once from the matched pairs and runs a single bundle adjustment. Global
+#'   mapping is usually several times faster on hundreds of images with similar
+#'   accuracy, and less prone to drift on captures around an object; it needs COLMAP
+#'   3.13 or later (see [install_colmap()]). `extract_colors` applies to the incremental
+#'   mapper only (the global mapper always stores point colours).
 #' @param extract_colors Logical. If `TRUE` (default), extracts true RGB colors from images for each 3D tie point.
 #' @param ba_refine_focal_length Logical. Refine camera focal length during bundle adjustment. Defaults to `TRUE`.
 #' @param ba_refine_principal_point Logical. Refine principal point during bundle adjustment. Defaults to `FALSE`.
@@ -358,6 +366,7 @@ colmap_sfm <- function(images,
                        guided_matching = FALSE,
                        min_num_matches = 15,
                        multiple_models = TRUE,
+                       mapper = c("incremental", "global"),
                        extract_colors = TRUE,
                        ba_refine_focal_length = TRUE,
                        ba_refine_principal_point = FALSE,
@@ -583,23 +592,44 @@ colmap_sfm <- function(images,
   # --------------------------------------------------------------------------
   # Step 3: Sparse Reconstruction & Mapping
   # --------------------------------------------------------------------------
-  map_args <- c(
-    "mapper",
-    "--database_path", database_path,
-    "--image_path", img_dir,
-    "--output_path", sparse_dir,
-    "--Mapper.min_num_matches", as.character(min_num_matches),
-    "--Mapper.multiple_models", if (isTRUE(multiple_models)) "1" else "0",
-    "--Mapper.extract_colors", if (isTRUE(extract_colors)) "1" else "0",
-    "--Mapper.ba_refine_focal_length", if (isTRUE(ba_refine_focal_length)) "1" else "0",
-    "--Mapper.ba_refine_principal_point", if (isTRUE(ba_refine_principal_point)) "1" else "0",
-    "--Mapper.ba_refine_extra_params", if (isTRUE(ba_refine_extra_params)) "1" else "0"
-  )
-  if (num_threads > 0) {
-    map_args <- c(map_args, "--Mapper.num_threads", as.character(num_threads))
+  mapper <- match.arg(mapper)
+  if (identical(mapper, "global")) {
+    # Global SfM (GLOMAP, built into COLMAP >= 3.13): all rotations, then all positions,
+    # are estimated at once from the matched pairs, followed by one bundle adjustment,
+    # instead of registering the images one by one.
+    map_args <- c(
+      "global_mapper",
+      "--database_path", database_path,
+      "--image_path", img_dir,
+      "--output_path", sparse_dir,
+      "--GlobalMapper.min_num_matches", as.character(min_num_matches),
+      "--GlobalMapper.multiple_models", if (isTRUE(multiple_models)) "1" else "0",
+      "--GlobalMapper.ba_refine_focal_length", if (isTRUE(ba_refine_focal_length)) "1" else "0",
+      "--GlobalMapper.ba_refine_principal_point", if (isTRUE(ba_refine_principal_point)) "1" else "0",
+      "--GlobalMapper.ba_refine_extra_params", if (isTRUE(ba_refine_extra_params)) "1" else "0"
+    )
+    if (num_threads > 0) {
+      map_args <- c(map_args, "--GlobalMapper.num_threads", as.character(num_threads))
+    }
+  } else {
+    map_args <- c(
+      "mapper",
+      "--database_path", database_path,
+      "--image_path", img_dir,
+      "--output_path", sparse_dir,
+      "--Mapper.min_num_matches", as.character(min_num_matches),
+      "--Mapper.multiple_models", if (isTRUE(multiple_models)) "1" else "0",
+      "--Mapper.extract_colors", if (isTRUE(extract_colors)) "1" else "0",
+      "--Mapper.ba_refine_focal_length", if (isTRUE(ba_refine_focal_length)) "1" else "0",
+      "--Mapper.ba_refine_principal_point", if (isTRUE(ba_refine_principal_point)) "1" else "0",
+      "--Mapper.ba_refine_extra_params", if (isTRUE(ba_refine_extra_params)) "1" else "0"
+    )
+    if (num_threads > 0) {
+      map_args <- c(map_args, "--Mapper.num_threads", as.character(num_threads))
+    }
   }
 
-  exec_colmap_step("Step 3/4: Estimating camera poses and sparse tie points (Mapper)...", map_args)
+  exec_colmap_step(paste0("Step 3/4: Estimating camera poses and sparse tie points (", mapper, " mapper)..."), map_args)
 
   sub_dirs <- list.dirs(sparse_dir, recursive = FALSE, full.names = TRUE)
   if (length(sub_dirs) == 0) {

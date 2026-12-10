@@ -691,6 +691,7 @@ mosaic_analyze <- function(mosaic,
   usepickmask <- segment_pick & (segment_individuals[[1]] | segment_plot[[1]])
   if(usepickmask){
     if(build_shapefile & is.null(shapefile)){
+      check_mapview(c("mapview", "mapedit"))
       mapview::mapview() |> mapedit::editMap()
     }
     mask <- suppressWarnings(
@@ -1427,6 +1428,7 @@ mosaic_analyze <- function(mosaic,
   }
 
   if(isTRUE(plot)){
+    check_mapview("mapview")
     downsample <- find_aggrfact(mosaiccr, max_pixels = max_pixels)
     if(downsample > 0){
       mosaiccr <- mosaic_aggregate(mosaiccr, pct = round(100 / downsample))
@@ -1707,6 +1709,7 @@ mosaic_analyze_iter <- function(mosaic,
 
 
   if(isTRUE(plot)){
+    check_mapview("mapview")
     if(is.null(basemap)){
       if(terra::nlyr(mosaic) < 3){
         basemap <-
@@ -1870,10 +1873,7 @@ mosaic_view <- function(mosaic,
                         axes = FALSE,
                         ...){
   terra::terraOptions(progress = 0)
-  on.exit(terra::terraOptions(progress = 1))
-  # check_mapview()
-  mapview::mapviewOptions(layers.control.pos = "topright", raster.size = 64 * 1024 * 1024)
-  on.exit(mapview::mapviewOptions(default = TRUE))
+  on.exit(terra::terraOptions(progress = 1), add = TRUE)
   viewopt <- c("rgb", "index")
   viewopt <- viewopt[pmatch(show[[1]], viewopt)]
   vieweropt <- c("base", "mapview")
@@ -1885,6 +1885,11 @@ mosaic_view <- function(mosaic,
   if(viewopt == "rgb" & vieweropt == "base" & terra::nlyr(mosaic) > 1){
     cli::cli_warn("{.arg viewer = 'base'} can only be used with {.arg show = 'index'}. Defaulting to {.arg viewer = 'mapview'}")
     vieweropt <- "mapview"
+  }
+  if (vieweropt == "mapview") {
+    check_mapview(c("mapview", if (isTRUE(edit)) "mapedit"))
+    mapview::mapviewOptions(layers.control.pos = "topright", raster.size = 64 * 1024 * 1024)
+    on.exit(mapview::mapviewOptions(default = TRUE), add = TRUE)
   }
   if(terra::crs(mosaic) == ""){
     terra::crs(mosaic) <- terra::crs("+proj=utm +zone=05 +datum=WGS84 +units=m")
@@ -3152,6 +3157,7 @@ mosaic_segment_pick <- function(mosaic,
                                 downsample = NULL,
                                 quantiles = c(0, 1),
                                 return = c("mosaic", "mask")){
+  check_mapview(c("mapview", "mapedit"))
   if(!return[[1]] %in% c("mosaic", "mask")){
     cli::cli_abort(c(
       "!" = "{.arg return} must be one of:",
@@ -3508,6 +3514,7 @@ mosaic_draw <- function(mosaic,
   }
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[[1]], vieweropt)]
+  check_mapview("mapview", viewer = vieweropt)
 
   points <- mosaic_view(mosaic,
                         r = r,

@@ -22,7 +22,8 @@ image_classify_dl(
 )
 }
 \arguments{
-\item{img}{An \code{Image} object, a 2D/3D numeric array, a path to an image file, or a list of images.}
+\item{img}{An \code{Image} object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+list of images. A character vector of paths is processed in batch, as a list.}
 
 \item{candidates}{An optional character vector of candidate class names or natural language descriptions.
 When supplied, performs zero-shot open-vocabulary classification using CLIP. Defaults to \code{NULL}.}

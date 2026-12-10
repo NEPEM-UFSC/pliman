@@ -18,7 +18,9 @@ gs_from_depth(
   device_id = -1,
   dir = pliman_model_dir(),
   verbose = TRUE,
-  views_per_pass = NULL
+  views_per_pass = NULL,
+  cameras = NULL,
+  scene_radius = NULL
 )
 
 gs_from_da3(
@@ -34,7 +36,9 @@ gs_from_da3(
   device_id = -1,
   dir = pliman_model_dir(),
   verbose = TRUE,
-  views_per_pass = NULL
+  views_per_pass = NULL,
+  cameras = NULL,
+  scene_radius = NULL
 )
 }
 \arguments{
@@ -73,6 +77,30 @@ Defaults to \code{NULL} (automatic k-NN scale estimation).}
 Anything 3; more views are processed in overlapping passes aligned through their
 shared views. \code{NULL} (default) chooses it from the model and the engine. See
 \code{\link[=image_depth_dl]{image_depth_dl()}}.}
+
+\item{cameras}{Optional COLMAP reconstruction used as the camera rig: a
+\code{\link[=colmap_sfm]{colmap_sfm()}} result or a sparse model folder holding \code{cameras.txt},
+\code{images.txt} and \code{points3D.txt} (e.g. \code{sparse/0}). When given, the poses and
+intrinsics come from COLMAP and Depth Anything only estimates the depth of each
+registered photo, one view at a time. Each depth map is scaled to the COLMAP
+sparse points seen in that photo and back-projected with the COLMAP camera, so
+the cloud has no drift between passes and shares the COLMAP frame. Depth edges
+(flying pixels) are dropped, and a point is kept only when the depth maps of at
+least two other views, 10 to 60 degrees apart, agree with it within 3\%, which
+removes the monocular depth errors that do not repeat across views. \code{images} must
+then be the photo folder (or the photo paths) used by COLMAP. If \code{stride} is
+not given, it is chosen to keep about 3 million points. The result keeps the
+COLMAP cameras in \verb{$cameras} and a per-view scale table in \verb{$depth_scale}, so it
+can be refined with \code{gs_fit(images, cameras, splat = result)}.}
+
+\item{scene_radius}{Used only with \code{cameras}. Radius, in COLMAP units around the
+centre of the camera positions, beyond which points are dropped. \code{NULL}
+(default) detects captures where the cameras surround the object and look
+inwards; there the background seen by one camera would sit in front of the
+cameras on the opposite side, so the radius is set at the emptiest distance of
+the sparse points between 30\% and 85\% of the camera ring radius (the gap between
+the object and its surroundings). For other captures nothing is dropped. Use
+\code{Inf} to keep every point, or a number to set the radius.}
 }
 \value{
 A \code{gaussian_splat} object with \code{cameras} (\code{extrinsics}, \code{intrinsics})

@@ -16,7 +16,7 @@ yolo_dataset_export(
   prompt_mode = c("first", "each"),
   interactive = is.null(prompt) && !is.null(model) && is.character(model) &&
     identical(tolower(model[1]), "persam") && base::interactive(),
-  sim_threshold = 0.5,
+  sim_threshold = 0.7,
   min_dist = 20,
   box_threshold = 0.25,
   text_threshold = 0.25,
@@ -65,6 +65,8 @@ yolo_dataset_export(
   overwrite = TRUE,
   as_job = FALSE,
   verbose = TRUE,
+  annotation_log = FALSE,
+  max_prototypes = 48L,
   ...
 )
 }
@@ -120,7 +122,7 @@ Defaults to \code{class_names} if not supplied.
 allowing the user to click exemplars, review instant detections with confidence tags, and confirm or adjust.
 Defaults to \code{TRUE} if \code{model = "persam"}, \code{prompt = NULL}, and R is running interactively.}
 
-\item{sim_threshold}{Numeric cosine similarity threshold in \verb{[0, 1]} for \code{model = "persam"}. Defaults to \code{0.50}.}
+\item{sim_threshold}{Numeric cosine similarity threshold in \verb{[0, 1]} for \code{model = "persam"}. Defaults to \code{0.70} (raise it towards \code{0.80} if similar background textures are proposed, lower it towards \code{0.60} to recover shadowed or atypical instances).}
 
 \item{min_dist}{Minimum distance (in pixels) between detected objects/peaks for PerSAM exemplar segmentation. Defaults to \code{20}.}
 
@@ -233,6 +235,35 @@ to limit the number of review images generated.}
 
 \item{verbose}{Logical. If \code{TRUE} (default), displays live progress information.}
 
+\item{annotation_log}{Logical. If \code{TRUE}, records the labeling effort of every image
+and appends it, one row per image as soon as the image is accepted, to
+\code{annotation_log.csv} in \code{dir} (so an interrupted session keeps the rows already
+written). Columns: \code{session} (time stamp of the call), \code{order} (position of the image
+in the call), \code{image}, \code{split}, \code{mode}, \code{seconds} (wall time from the image being
+loaded to its labels being accepted, including the user's clicks and the model
+inference), \code{infer_sec} (seconds spent running the model, so that
+\code{seconds - infer_sec} approximates the human time), \code{prototypes_before} (PerSAM
+prototypes in memory when the image was opened; 0 means the image was labeled
+from clicked exemplars), \code{exemplar_clicks}, \code{resamples}, \code{proposed} (instances
+proposed before any correction), \code{removed} and \code{added} (instances removed and
+boxes drawn in the review), \code{threshold_changes} and \code{final} (objects written to the
+label file). The review counters are filled for the interactive PerSAM mode; the
+other modes record \code{seconds}, \code{infer_sec} (non-interactive modes) and \code{final}.
+Defaults to \code{FALSE}.}
+
+\item{max_prototypes}{Integer. Size of the PerSAM prototype memory (\code{model = "persam"}).
+Every exemplar clicked, every box added in the review (\code{a}) and every resample (\code{s})
+adds prototypes to this memory, which is carried from image to image; when it is
+full, the most redundant prototypes are dropped (farthest-point sampling by cosine
+similarity), so the memory keeps one prototype per distinct appearance. On each
+image only the 8 prototypes most similar to that image (plus any exemplars clicked
+on it) are used for matching, which keeps the cost of \code{feat_res} above 256 bounded
+and prevents prototypes learned on one background from producing false positives on
+another. This lets one session cover photographs taken on different backgrounds
+(e.g., soil, white and blue paper): after resampling once on each background, later
+images of any of them are labeled from memory. Resampling (\code{s}) asks for new
+exemplar clicks and keeps the existing memory. Defaults to \code{48}.}
+
 \item{...}{Additional arguments passed directly to \code{\link[=analyze_objects]{analyze_objects()}} when
 \code{model = NULL} and \code{annotations = "auto"} (e.g. \code{index = "B"}, \code{watershed = TRUE}, \code{tolerance = 1}).}
 }
@@ -246,6 +277,8 @@ An invisible list containing:
 \item \code{test_images}: Vector of paths to test images (if test split was generated).
 \item \code{review_dir}: Path to the review directory containing visual previews (if \code{review = TRUE}).
 \item \code{n_objects}: Total number of annotated objects across the dataset.
+\item \code{annotation_log}: (If \code{annotation_log = TRUE}) a \code{data.frame} with the rows written
+to \code{annotation_log.csv} in this call.
 }
 }
 \description{

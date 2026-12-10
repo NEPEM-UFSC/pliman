@@ -1080,6 +1080,96 @@ image_mosaic <- function(...,
 }
 
 # Internal helper function to read a single image file (Zero-dependency C++ engine)
+# EXIF orientation (tag 0x0112, values 1-8) of a JPEG file; 1 (as stored) when the file
+# is not a JPEG or has no such tag. Phones usually store portrait photos as landscape
+# pixels with orientation 6 or 8, which viewers apply when displaying them.
+.jpeg_exif_orientation <- function(file) {
+  b <- tryCatch(readBin(file, "raw", n = 262144L), error = function(e) raw(0))
+  nb <- length(b)
+  if (nb < 4L || b[1] != as.raw(0xFF) || b[2] != as.raw(0xD8)) return(1L)
+  i <- 3L
+  while (i + 3L <= nb) {
+    if (b[i] != as.raw(0xFF)) return(1L)
+    marker <- as.integer(b[i + 1L])
+    if (marker == 0xD9 || marker == 0xDA) return(1L)
+    len <- as.integer(b[i + 2L]) * 256L + as.integer(b[i + 3L])
+    if (marker == 0xE1 && i + 17L <= nb &&
+        identical(b[(i + 4L):(i + 7L)], as.raw(c(0x45, 0x78, 0x69, 0x66)))) {
+      t0 <- i + 10L                      # TIFF header, after "Exif\0\0"
+      le <- identical(b[t0:(t0 + 1L)], as.raw(c(0x49, 0x49)))
+      u16 <- function(p) {
+        if (p + 1L > nb) return(NA_integer_)
+        v <- as.integer(b[p:(p + 1L)])
+        if (le) v[1] + 256L * v[2] else 256L * v[1] + v[2]
+      }
+      u32 <- function(p) {
+        if (p + 3L > nb) return(NA_real_)
+        v <- as.numeric(as.integer(b[p:(p + 3L)]))
+        if (le) sum(v * 256^(0:3)) else sum(v * 256^(3:0))
+      }
+      off <- u32(t0 + 4L)
+      if (is.na(off)) return(1L)
+      ifd <- t0 + as.integer(off)
+      n <- u16(ifd)
+      if (is.na(n)) return(1L)
+      for (k in seq_len(n) - 1L) {
+        e <- ifd + 2L + 12L * k
+        tag <- u16(e)
+        if (is.na(tag)) break
+        if (tag == 0x0112) {
+          o <- u16(e + 8L)
+          return(if (!is.na(o) && o >= 1L && o <= 8L) o else 1L)
+        }
+      }
+      return(1L)
+    }
+    i <- i + 2L + len
+  }
+  1L
+}
+
+# Applies an EXIF orientation to a 2D or 3D array (EBImage convention: dim[1] = width,
+# dim[2] = height), so that it is upright as shown by image viewers.
+.orient_array <- function(a, orientation) {
+  if (is.na(orientation) || orientation <= 1L || orientation > 8L) return(a)
+  d <- dim(a)
+  is2d <- length(d) == 2L
+  if (is2d) dim(a) <- c(d, 1L)
+  W <- d[1]; H <- d[2]
+  tr <- function(x) aperm(x, c(2L, 1L, 3L))
+  a <- switch(orientation,
+              a,                                        # 1: as stored
+              a[W:1, , , drop = FALSE],                 # 2: mirrored horizontally
+              a[W:1, H:1, , drop = FALSE],              # 3: rotated 180
+              a[, H:1, , drop = FALSE],                 # 4: mirrored vertically
+              tr(a),                                    # 5: transposed
+              tr(a)[H:1, , , drop = FALSE],             # 6: rotate 90 clockwise
+              tr(a)[H:1, W:1, , drop = FALSE],          # 7: transverse
+              tr(a)[, W:1, , drop = FALSE])             # 8: rotate 90 counter-clockwise
+  if (is2d) dim(a) <- dim(a)[1:2]
+  a
+}
+
+# Inverse of .orient_array() for a 2D map (e.g. a depth map estimated on the upright
+# photo): returns it in the orientation of the stored pixels, of size W x H.
+.unorient_matrix <- function(m, orientation, W, H) {
+  if (is.na(orientation) || orientation <= 1L || orientation > 8L) return(m)
+  idx <- .orient_array(matrix(seq_len(W * H), W, H), orientation)
+  out <- matrix(NA_real_, W, H)
+  out[as.vector(idx)] <- as.vector(m)
+  out
+}
+
+# Applies an EXIF orientation to an image, keeping its colour mode.
+.apply_exif_orientation <- function(img, orientation) {
+  if (is.na(orientation) || orientation <= 1L || orientation > 8L) return(img)
+  cm <- attr(img, "colormode")
+  a <- image_data(img)
+  attributes(a) <- list(dim = dim(a))
+  a <- .orient_array(a, orientation)
+  if (is.null(cm)) as_image(a) else as_image(a, colormode = cm)
+}
+
 .read_image_file <- function(file, ...) {
   if (grepl("^https?://", file, ignore.case = TRUE)) {
     ext <- tools::file_ext(file)
@@ -1304,6 +1394,11 @@ image_mosaic <- function(...,
 #' @param plot Plots the image after importing? Defaults to `FALSE`.
 #' @param nrow,ncol Passed on to [image_combine()]. The number of rows and
 #'   columns to use in the composite image when `plot = TRUE`.
+#' @param auto_orient For `image_import()`: turn JPEG photos upright following their
+#'   EXIF orientation, as image viewers show them? Defaults to `TRUE`. Phones often
+#'   store portrait photos as landscape pixels with an orientation tag; without it,
+#'   such photos are imported lying on their side. Use `FALSE` to keep the pixels as
+#'   stored in the file (e.g. to match annotations made on the stored pixels).
 #' @param ...
 #'  * For `image_import()` alternative arguments passed to the corresponding
 #'  functions from the `jpeg`, `png`, and `tiff` packages.
@@ -1334,7 +1429,17 @@ image_import <- function(img,
                          resize = FALSE,
                          plot = FALSE,
                          nrow = NULL,
-                         ncol = NULL){
+                         ncol = NULL,
+                         auto_orient = TRUE){
+  # Reads one file and, for JPEGs, turns it upright following its EXIF orientation
+  read_one <- function(f) {
+    im <- .read_image_file(f, ...)
+    if (isTRUE(auto_orient) && !grepl("^https?://", f, ignore.case = TRUE) &&
+        tolower(tools::file_ext(f)) %in% c("jpg", "jpeg")) {
+      im <- .apply_exif_orientation(im, .jpeg_exif_orientation(f))
+    }
+    im
+  }
   valid_extens <- c("png", "jpeg", "jpg", "tiff", "tif", "webp", "bmp",
                     "PNG", "JPEG", "JPG", "TIFF", "TIF", "WEBP", "BMP", "gri", "grd")
   if(!is.null(pattern)){
@@ -1353,7 +1458,7 @@ image_import <- function(img,
     }
 
     imgs <- paste0(path, "/", imgs[all_valid])
-    list_img <- lapply(imgs, function(x) .read_image_file(x, ...))
+    list_img <- lapply(imgs, read_one)
     names(list_img) <- basename(imgs)
     if(isTRUE(plot)){
       image_combine(list_img, nrow = nrow, ncol = ncol)
@@ -1415,7 +1520,7 @@ image_import <- function(img,
     }
 
     if(length(img_name) > 1){
-      ls <- lapply(seq_along(img_name), function(x) .read_image_file(img_name[x], ...))
+      ls <- lapply(img_name, read_one)
       names(ls) <- basename(img_name)
       if(isTRUE(plot)){
         image_combine(ls, nrow = nrow, ncol = ncol)
@@ -1428,7 +1533,7 @@ image_import <- function(img,
       }
       return(ls)
     } else {
-      img_out <- .read_image_file(img_name, ...)
+      img_out <- read_one(img_name)
       if(isTRUE(plot)){
         plot(img_out)
       }
@@ -1795,6 +1900,46 @@ image_input <- function(img, ...){
   } else if(inherits(img, c("image", "Image"))) {
     as_image(img)
   }
+}
+
+#' List image files in a folder
+#'
+#' Lists the image files of a folder, returning paths that can be passed directly
+#' to functions that take image paths, such as [image_import()], [gs_from_depth()],
+#' [image_depth_dl()] or [image_detect_dl()].
+#'
+#' @param path Folder to search. Defaults to the working directory (`"."`).
+#' @param pattern Regular expression matched against the file names (case
+#'   insensitive). Defaults to the usual image extensions: jpg, jpeg, png, tif,
+#'   tiff, bmp and webp.
+#' @param full.names Return the paths including `path` (default `TRUE`)? With
+#'   `FALSE`, only the file names are returned, which other functions can find only
+#'   when `path` is the working directory.
+#' @param recursive Search the subfolders of `path` too? Defaults to `FALSE`.
+#'
+#' @return A character vector of image paths, sorted by name. Empty, with a warning,
+#'   when no image is found.
+#' @export
+#' @examples
+#' \donttest{
+#' library(pliman)
+#' folder <- system.file("tmp_images", package = "pliman")
+#' image_list(folder)
+#' }
+image_list <- function(path = ".",
+                       pattern = "\\.(jpe?g|png|tiff?|bmp|webp)$",
+                       full.names = TRUE,
+                       recursive = FALSE) {
+  if (!is.character(path) || length(path) != 1L || !dir.exists(path)) {
+    cli::cli_abort("Folder {.file {path}} not found.")
+  }
+  files <- list.files(path = path, pattern = pattern, full.names = full.names,
+                      recursive = recursive, ignore.case = TRUE)
+  files <- sort(files)
+  if (length(files) == 0L) {
+    cli::cli_alert_warning("No image files matching {.val {pattern}} found in {.file {path}}.")
+  }
+  files
 }
 
 #' @export

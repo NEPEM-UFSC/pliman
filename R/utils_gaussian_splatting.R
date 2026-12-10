@@ -1638,7 +1638,18 @@ gs_fit <- function(images,
     img_obj <- if (inherits(d$img_source, c("Image", "image"))) {
       d$img_source
     } else {
-      image_import(d$img_source)
+      # Structure-from-motion tools (COLMAP, Metashape) work on the stored pixels and
+      # ignore the EXIF orientation; cameras built on upright photos (e.g. by
+      # gs_from_depth() without COLMAP) need the upright image instead.
+      im_raw <- image_import(d$img_source, auto_orient = FALSE)
+      cw <- cam$width; ch <- cam$height
+      if (!is.null(cw) && !is.null(ch) &&
+          !(dim(im_raw)[1] == cw && dim(im_raw)[2] == ch) &&
+          dim(im_raw)[1] == ch && dim(im_raw)[2] == cw) {
+        image_import(d$img_source, auto_orient = TRUE)
+      } else {
+        im_raw
+      }
     }
 
     if (downsample > 1) {
@@ -2195,6 +2206,28 @@ gs_crop <- function(splat,
 #'   Anything 3; more views are processed in overlapping passes aligned through their
 #'   shared views. `NULL` (default) chooses it from the model and the engine. See
 #'   [image_depth_dl()].
+#' @param cameras Optional COLMAP reconstruction used as the camera rig: a
+#'   [colmap_sfm()] result or a sparse model folder holding `cameras.txt`,
+#'   `images.txt` and `points3D.txt` (e.g. `sparse/0`). When given, the poses and
+#'   intrinsics come from COLMAP and Depth Anything only estimates the depth of each
+#'   registered photo, one view at a time. Each depth map is scaled to the COLMAP
+#'   sparse points seen in that photo and back-projected with the COLMAP camera, so
+#'   the cloud has no drift between passes and shares the COLMAP frame. Depth edges
+#'   (flying pixels) are dropped, and a point is kept only when the depth maps of at
+#'   least two other views, 10 to 60 degrees apart, agree with it within 3%, which
+#'   removes the monocular depth errors that do not repeat across views. `images` must
+#'   then be the photo folder (or the photo paths) used by COLMAP. If `stride` is
+#'   not given, it is chosen to keep about 3 million points. The result keeps the
+#'   COLMAP cameras in `$cameras` and a per-view scale table in `$depth_scale`, so it
+#'   can be refined with `gs_fit(images, cameras, splat = result)`.
+#' @param scene_radius Used only with `cameras`. Radius, in COLMAP units around the
+#'   centre of the camera positions, beyond which points are dropped. `NULL`
+#'   (default) detects captures where the cameras surround the object and look
+#'   inwards; there the background seen by one camera would sit in front of the
+#'   cameras on the opposite side, so the radius is set at the emptiest distance of
+#'   the sparse points between 30% and 85% of the camera ring radius (the gap between
+#'   the object and its surroundings). For other captures nothing is dropped. Use
+#'   `Inf` to keep every point, or a number to set the radius.
 #' @return A `gaussian_splat` object with `cameras` (`extrinsics`, `intrinsics`)
 #'   attached.
 #' @export
@@ -2215,8 +2248,19 @@ gs_from_depth <- function(images,
                           device_id = -1,
                           dir = pliman_model_dir(),
                           verbose = TRUE,
-                          views_per_pass = NULL) {
+                          views_per_pass = NULL,
+                          cameras = NULL,
+                          scene_radius = NULL) {
   engine <- match.arg(engine)
+  if (!is.null(cameras)) {
+    return(.gs_from_depth_colmap(
+      images = images, cameras = cameras, model = model, conf_threshold = conf_threshold,
+      stride = stride, stride_auto = missing(stride), max_depth = max_depth,
+      initial_scale = initial_scale, initial_opacity = initial_opacity, threads = threads,
+      engine = engine, device_id = device_id, dir = dir, verbose = verbose,
+      scene_radius = scene_radius
+    ))
+  }
   img_items <- if (is.list(images) && !inherits(images, c("Image", "image"))) {
     images
   } else if (is.character(images) && length(images) > 1L) {
@@ -2324,6 +2368,272 @@ gs_from_depth <- function(images,
   if (isTRUE(verbose)) {
     cli::cli_alert_success(
       "Reconstructed {format(nrow(unproj$points), big.mark = ',')} 3D Gaussians from {length(img_mats)} view(s) via Depth Anything 3."
+    )
+  }
+  splat
+}
+
+# gs_from_depth(cameras = ): dense initialisation from COLMAP poses and per-view depth.
+# The global geometry (poses, intrinsics, scale) comes from the COLMAP reconstruction;
+# each photo only contributes a depth map, estimated on its own (single-view) and scaled
+# to the sparse COLMAP points seen in that photo. There is no chaining of passes, so no
+# drift around the object.
+.gs_from_depth_colmap <- function(images, cameras, model, conf_threshold, stride, stride_auto,
+                                  max_depth, initial_scale, initial_opacity, threads, engine,
+                                  device_id, dir, verbose, max_points = 3e6,
+                                  max_rel_error = 0.25, edge_tol = 0.04,
+                                  scene_radius = NULL, min_views = 2L,
+                                  n_neighbours = 8L, consistency_tol = 0.03) {
+  recon_dir <- if (inherits(cameras, "colmap_sfm")) {
+    cameras$recon_dir
+  } else if (is.character(cameras) && length(cameras) == 1L && dir.exists(cameras)) {
+    cameras
+  } else {
+    cli::cli_abort(c(
+      "{.arg cameras} must be a {.fn colmap_sfm} result or a COLMAP sparse model folder (e.g. {.file sparse/0}).",
+      "i" = "The sparse points of the reconstruction are needed to scale the depth of each view."
+    ))
+  }
+  txt <- file.path(recon_dir, c("images.txt", "points3D.txt", "cameras.txt"))
+  if (!all(file.exists(txt))) {
+    cli::cli_abort("COLMAP text model not found in {.file {recon_dir}} (images.txt, points3D.txt, cameras.txt).")
+  }
+  cams <- suppressMessages(gs_import_cameras_colmap(recon_dir))
+
+  # image id -> name (images.txt: two lines per image; the second may be empty)
+  il <- readLines(txt[1], warn = FALSE)
+  il <- il[!startsWith(il, "#")]
+  hdr <- strsplit(trimws(il[seq(1L, length(il), by = 2L)]), "\\s+")
+  hdr <- hdr[lengths(hdr) >= 10L]
+  id2name <- stats::setNames(vapply(hdr, function(t) paste(t[10:length(t)], collapse = " "), ""),
+                             vapply(hdr, `[`, "", 1L))
+
+  # sparse points and the images that see each of them
+  pl <- readLines(txt[2], warn = FALSE)
+  pl <- pl[nzchar(pl) & !startsWith(pl, "#")]
+  pt <- strsplit(trimws(pl), "\\s+")
+  xyz <- matrix(as.numeric(unlist(lapply(pt, `[`, 2:4))), ncol = 3L, byrow = TRUE)
+  n_tr <- (lengths(pt) - 8L) %/% 2L
+  tr_img <- unlist(lapply(pt, function(t) if (length(t) > 8L) t[seq(9L, length(t), by = 2L)] else character(0)))
+  by_img <- split(rep(seq_along(pt), n_tr), tr_img)
+
+  # photo files of the registered images
+  nm <- names(cams)
+  img_dir <- if (inherits(cameras, "colmap_sfm")) cameras$images else NULL
+  files <- if (is.character(images) && length(images) == 1L && dir.exists(images)) {
+    file.path(images, nm)
+  } else if (is.character(images) && length(images) >= 1L) {
+    images[match(nm, basename(images))]
+  } else if (is.null(images) && !is.null(img_dir)) {
+    file.path(img_dir, nm)
+  } else {
+    cli::cli_abort("With {.arg cameras}, {.arg images} must be the photo folder or the photo paths.")
+  }
+  ok_f <- !is.na(files) & file.exists(files)
+  if (!any(ok_f)) cli::cli_abort("None of the {length(nm)} registered photos was found in {.arg images}.")
+  if (any(!ok_f)) cli::cli_alert_warning("{sum(!ok_f)} registered photo{?s} not found; skipped.")
+  cams <- cams[ok_f]; files <- files[ok_f]; nm <- nm[ok_f]
+  name2id <- stats::setNames(names(id2name), id2name)
+  n_v <- length(cams)
+
+  # Object-centred capture (cameras orbit the scene and look inwards): the background
+  # seen by one camera lies around the cameras on the opposite side, so it is cut to
+  # the volume inside the camera ring.
+  cpos <- t(vapply(cams, function(cm) as.numeric(cm$position), numeric(3)))
+  cfwd <- t(vapply(cams, function(cm) as.numeric(cm$R[3, ]), numeric(3)))
+  ctr <- colMeans(cpos)
+  to_c <- sweep(-cpos, 2L, -ctr)
+  dc <- sqrt(rowSums(to_c^2))
+  inward <- stats::median(rowSums(cfwd * to_c) / pmax(dc, 1e-9))
+  radius <- Inf
+  if (is.numeric(scene_radius) && length(scene_radius) == 1L && scene_radius > 0) {
+    radius <- scene_radius
+    if (isTRUE(verbose) && is.finite(radius)) {
+      cli::cli_alert_info("Points beyond {round(radius, 2)} units from the centre of the camera ring are dropped.")
+    }
+  } else if (is.null(scene_radius) && n_v >= 8L && inward > 0.7) {
+    # the object and its support are separated from the surroundings by a gap in the
+    # distances of the sparse points to the centre; cut at the emptiest distance
+    # between 30% and 85% of the camera ring radius
+    rc <- stats::median(dc)
+    dp <- sqrt(rowSums(sweep(xyz, 2L, ctr)^2))
+    br <- seq(0, 0.9 * rc, length.out = 37L)
+    cnt <- graphics::hist(dp[dp < 0.9 * rc], breaks = br, plot = FALSE)$counts
+    mids <- (br[-1L] + br[-length(br)]) / 2
+    win <- which(mids >= 0.3 * rc & mids <= 0.85 * rc)
+    radius <- mids[win[which.min(cnt[win])]]
+    if (isTRUE(verbose)) {
+      cli::cli_alert_info("Cameras surround the scene: points beyond {round(radius, 2)} units from the centre of the camera ring (ring radius {round(rc, 2)}) are dropped; set {.arg scene_radius} to change it.")
+    }
+  }
+
+  if (isTRUE(stride_auto)) {
+    px <- mean(vapply(cams, function(cm) cm$width * cm$height, numeric(1)))
+    stride <- max(1L, as.integer(ceiling(sqrt(px * n_v / max_points))))
+  }
+  if (isTRUE(verbose)) {
+    cli::cli_alert_info("Depth of {n_v} COLMAP view{?s} with {.val {model}} (one view at a time), scaled to {format(nrow(xyz), big.mark = ',')} sparse points; pixel stride {stride}.")
+  }
+
+  # Depth Anything 3 model (called directly: no colour rendering of the depth map)
+  model_str <- .resolve_model_name(model[1])
+  if (!grepl("v3|da3", tolower(model_str)) && !grepl("v3|da3", tolower(basename(model[1])))) {
+    cli::cli_abort("With {.arg cameras}, {.arg model} must be a Depth Anything 3 model.")
+  }
+  model_file <- if (file.exists(model[1])) normalizePath(model[1], winslash = "/") else
+    pliman_download_model(model = model_str, dir = dir)
+  lib_path <- pliman_onnx_library_path()
+
+  pts <- vector("list", n_v); cols <- vector("list", n_v)
+  small <- vector("list", n_v)
+  scales <- resid <- n_used <- rep(NA_real_, n_v)
+  ds_f <- 8L
+  t0 <- Sys.time()
+  if (isTRUE(verbose)) cli::cli_progress_bar("Depth and back-projection", total = n_v)
+  for (v in seq_len(n_v)) {
+    if (isTRUE(verbose)) cli::cli_progress_update(set = v - 1L)
+    cm <- cams[[v]]
+    W <- as.integer(cm$width); H <- as.integer(cm$height)
+    f <- files[v]
+    o <- .jpeg_exif_orientation(f)
+    # depth is estimated on the upright photo, then mapped back to the stored pixels,
+    # the frame of the COLMAP intrinsics
+    up <- image_data(image_import(f, auto_orient = TRUE))
+    uw <- as.integer(dim(up)[1]); uh <- as.integer(dim(up)[2])
+    sz <- .da3_input_size(uw, uh)
+    tens <- .da3_preprocess(up, in_w = sz[["w"]], in_h = sz[["h"]])
+    dres <- .with_gpu_fallback(function(gpu) {
+      run_depth_anything_v3_cpp(
+        tensor_vec = tens, n_views = 1L, in_w = sz[["w"]], in_h = sz[["h"]],
+        orig_w = uw, orig_h = uh, model_path = model_file, lib_path = lib_path,
+        num_threads = as.integer(threads), use_gpu = gpu, device_id = as.integer(device_id)
+      )
+    }, use_gpu = (engine == "gpu"), what = "Depth Anything 3 estimation")
+    D <- .unorient_matrix(dres$depth[[1]], o, W, H)
+    Cf <- if (length(dres$confidence)) .unorient_matrix(dres$confidence[[1]], o, W, H) else NULL
+    if (!identical(dim(D), c(W, H))) {
+      cli::cli_alert_warning("{.file {basename(f)}}: depth map of size {dim(D)[1]} x {dim(D)[2]} does not match the COLMAP camera ({W} x {H}); skipped.")
+      next
+    }
+    # scale: COLMAP depth of the sparse points seen in this view / predicted depth there
+    pid <- by_img[[name2id[[nm[v]]]]]
+    s <- NA_real_
+    if (length(pid) >= 10L) {
+      Xc <- xyz[pid, , drop = FALSE] %*% t(cm$R) + matrix(cm$t, length(pid), 3L, byrow = TRUE)
+      z <- Xc[, 3]
+      u <- cm$fx * Xc[, 1] / z + cm$cx
+      w <- cm$fy * Xc[, 2] / z + cm$cy
+      inb <- z > 0 & u >= 0 & u < W & w >= 0 & w < H
+      if (sum(inb) >= 10L) {
+        dd <- D[cbind(floor(u[inb]) + 1L, floor(w[inb]) + 1L)]
+        okd <- is.finite(dd) & dd > 0
+        r <- z[inb][okd] / dd[okd]
+        if (length(r) >= 10L) {
+          s <- stats::median(r)
+          resid[v] <- stats::median(abs(s * dd[okd] - z[inb][okd]) / z[inb][okd])
+          n_used[v] <- length(r)
+        }
+      }
+    }
+    scales[v] <- s
+    if (!is.finite(s) || s <= 0 || !is.finite(resid[v]) || resid[v] > max_rel_error) next
+    D <- D * s
+    # flying pixels: drop depth discontinuities (object edges blend into the background)
+    if (edge_tol > 0) {
+      rel <- function(a, b) abs(a - b) / pmax(pmin(a, b), 1e-9)
+      jump <- matrix(FALSE, W, H)
+      jx <- rel(D[-1L, , drop = FALSE], D[-W, , drop = FALSE]) > edge_tol
+      jy <- rel(D[, -1L, drop = FALSE], D[, -H, drop = FALSE]) > edge_tol
+      jx[is.na(jx)] <- FALSE; jy[is.na(jy)] <- FALSE
+      jump[-1L, ] <- jump[-1L, ] | jx; jump[-W, ] <- jump[-W, ] | jx
+      jump[, -1L] <- jump[, -1L] | jy; jump[, -H] <- jump[, -H] | jy
+      D[jump] <- 0
+    }
+    small[[v]] <- D[seq.int(1L, W, by = ds_f), seq.int(1L, H, by = ds_f), drop = FALSE]
+    K <- matrix(c(cm$fx, 0, 0, 0, cm$fy, 0, cm$cx - 0.5, cm$cy - 0.5, 1), 3L, 3L)
+    raw <- image_data(image_import(f, auto_orient = FALSE))
+    un <- da3_unproject_points_cpp(
+      imgs = list(raw), depths = list(D), confs = if (is.null(Cf)) list() else list(Cf),
+      extrinsics = list(cbind(cm$R, cm$t)), intrinsics = list(K),
+      conf_threshold = as.numeric(conf_threshold), stride = as.integer(stride),
+      max_depth = as.numeric(max_depth)
+    )
+    if (is.finite(radius) && nrow(un$points) > 0L) {
+      ink <- rowSums(sweep(un$points, 2L, ctr)^2) <= radius^2
+      un$points <- un$points[ink, , drop = FALSE]; un$colors <- un$colors[ink, , drop = FALSE]
+    }
+    pts[[v]] <- un$points; cols[[v]] <- un$colors
+  }
+  if (isTRUE(verbose)) cli::cli_progress_done()
+
+  # Multi-view consistency: a point is kept when the depth maps of at least
+  # `min_views` of its nearest cameras see a surface at the same depth (within
+  # `consistency_tol`). Monocular depth errors (compressed background, smeared edges)
+  # disagree between views and are removed.
+  if (min_views > 0L) {
+    has <- which(!vapply(small, is.null, logical(1)))
+    n_before <- sum(vapply(pts, function(p) if (is.null(p)) 0L else nrow(p), integer(1)))
+    for (v in has) {
+      P <- pts[[v]]
+      if (is.null(P) || nrow(P) == 0L) next
+      # neighbours with a real baseline (10-60 degrees apart): nearly identical photos
+      # share the same monocular depth errors and would confirm them
+      ang <- acos(pmin(1, pmax(-1, as.vector(cfwd[has, , drop = FALSE] %*% cfwd[v, ])))) * 180 / pi
+      cand <- which(has != v & ang >= 10 & ang <= 60)
+      if (length(cand) < min_views) cand <- which(has != v & ang <= 60)
+      nb <- has[cand][order(abs(ang[cand] - 30))]
+      nb <- utils::head(nb, n_neighbours)
+      cnt <- integer(nrow(P))
+      for (k in nb) {
+        ck <- cams[[k]]; Dk <- small[[k]]
+        Xc <- P %*% t(ck$R) + matrix(ck$t, nrow(P), 3L, byrow = TRUE)
+        z <- Xc[, 3]
+        iu <- floor((ck$fx * Xc[, 1] / z + ck$cx) / ds_f) + 1L
+        iv <- floor((ck$fy * Xc[, 2] / z + ck$cy) / ds_f) + 1L
+        ok <- z > 0 & iu >= 1L & iu <= nrow(Dk) & iv >= 1L & iv <= ncol(Dk)
+        ok[ok] <- {
+          dk <- Dk[cbind(iu[ok], iv[ok])]
+          dk > 0 & abs(z[ok] - dk) <= consistency_tol * dk
+        }
+        cnt <- cnt + ok
+      }
+      keep_p <- cnt >= min_views
+      pts[[v]] <- P[keep_p, , drop = FALSE]; cols[[v]] <- cols[[v]][keep_p, , drop = FALSE]
+    }
+    if (isTRUE(verbose)) {
+      n_after <- sum(vapply(pts, function(p) if (is.null(p)) 0L else nrow(p), integer(1)))
+      cli::cli_alert_info("Multi-view consistency kept {format(n_after, big.mark = ',')} of {format(n_before, big.mark = ',')} points (depth within {round(100 * consistency_tol)}% in >= {min_views} of {n_neighbours} views 10-60 degrees apart).")
+    }
+  }
+  keep <- !vapply(pts, function(p) is.null(p) || nrow(p) == 0L, logical(1))
+  n_bad <- sum(vapply(small, is.null, logical(1)))
+  if (isTRUE(verbose) && n_bad > 0L) {
+    cli::cli_alert_warning("{n_bad} view{?s} skipped: depth could not be fitted to the COLMAP points (relative error > {max_rel_error}).")
+  }
+  if (!any(keep)) cli::cli_abort("No view could be scaled to the COLMAP points.")
+  P <- do.call(rbind, pts[keep]); Cl <- do.call(rbind, cols[keep])
+  splat <- gs_create(points = P, colors = Cl, initial_scale = if (is.null(initial_scale)) 1 else initial_scale,
+                     initial_opacity = initial_opacity)
+  if (is.null(initial_scale)) {
+    # each point stands for a stride x stride pixel patch of its photo: start the
+    # Gaussian with that footprint (depth * stride / focal length), which neither
+    # leaves holes nor blows isolated points up as a nearest-neighbour radius does
+    foot <- unlist(lapply(which(keep), function(v) {
+      cm <- cams[[v]]
+      z <- (pts[[v]] %*% t(cm$R))[, 3] + cm$t[3]
+      0.5 * stride * z / cm$fx
+    }), use.names = FALSE)
+    splat$scales_log <- matrix(log(pmax(foot, 1e-7)), nrow = length(foot), ncol = 3L)
+  }
+  splat$cameras <- cams
+  attr(splat, "cameras") <- cams
+  splat$images <- stats::setNames(normalizePath(files, winslash = "/", mustWork = FALSE), nm)
+  attr(splat, "images") <- splat$images
+  splat$depth_scale <- data.frame(image = nm, scale = scales, rel_error = resid, n_points = n_used)
+  if (isTRUE(verbose)) {
+    dt <- as.numeric(Sys.time() - t0, units = "secs")
+    cli::cli_alert_success(
+      "Reconstructed {format(nrow(P), big.mark = ',')} 3D Gaussians from {sum(keep)} COLMAP view{?s} in {round(dt, 1)} s (median depth error at the sparse points: {round(100 * stats::median(resid, na.rm = TRUE), 1)}%)."
     )
   }
   splat

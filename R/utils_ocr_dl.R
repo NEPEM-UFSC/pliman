@@ -278,7 +278,7 @@
 #'   \emph{AAAI Conference on Human Computation and Crowdsourcing}.
 #' }
 #'
-#' @param img An `Image` object or character string path to an image file.
+#' @param img An `Image` object, a 2D/3D numeric array, or the path (or URL) of an image file.
 #' @param det_model Text detection backbone model. Options are:
 #'   \itemize{
 #'     \item \code{"ppocrv5_det"}: PP-OCRv5 Mobile DBNet (default, fast, printed and handwritten text).
@@ -394,6 +394,7 @@ image_ocr_dl <- function(img,
                          rec_batch = 8L,
                          keep_empty = FALSE,
                          ...) {
+  img <- .dl_read_img(img)
   engine <- match.arg(engine)
   language <- if (missing(language) || is.null(language)) "latin" else match.arg(language)
   if (missing(labels) || is.null(labels) || !is.character(labels) || length(labels) == 0L) {

@@ -90,3 +90,73 @@ Rcpp::NumericVector box_center_median_cpp(Rcpp::NumericMatrix depth, Rcpp::Numer
   }
   return out;
 }
+
+//' Paint a depth map into an RGB frame buffer (internal)
+//'
+//' Replaces, in place, the region `x0, y0, rw, rh` of the frame buffer `bm`
+//' (dim c(3, w, h)) by the colour-mapped `depth` (x-first, bilinear upsampling).
+//' Values are scaled linearly from `lo` (first colour of `lut`) to `hi` (last colour);
+//' `lut` is a raw vector of RGB triplets. `alpha` blends the colour over the frame
+//' (1 = depth only). Pixels outside the region are multiplied by `dim_outside`.
+//' @noRd
+// [[Rcpp::export]]
+void depth_paint_rgb_cpp(Rcpp::RawVector bm, Rcpp::NumericMatrix depth,
+                         int x0, int y0, int rw, int rh,
+                         Rcpp::RawVector lut, double lo, double hi,
+                         double alpha = 1.0, double dim_outside = 0.35) {
+  SEXP dim_attr = bm.attr("dim");
+  if (Rf_isNull(dim_attr) || Rf_length(dim_attr) < 3) Rcpp::stop("Frame buffer must have dim c(3, w, h).");
+  Rcpp::IntegerVector dims(dim_attr);
+  const int w = dims[1], h = dims[2];
+  const int DW = depth.nrow(), DH = depth.ncol();
+  const int nl = lut.size() / 3;
+  if (nl < 2 || DW < 1 || DH < 1) return;
+  unsigned char* p = RAW(bm);
+  const unsigned char* L = RAW(lut);
+  const double* D = REAL(depth);
+  x0 = std::max(0, x0); y0 = std::max(0, y0);
+  const int x1 = std::min(w, x0 + rw), y1 = std::min(h, y0 + rh);
+  if (alpha < 0) alpha = 0;
+  if (alpha > 1) alpha = 1;
+  const double span = (hi > lo) ? (hi - lo) : 1.0;
+  const double sx = (double)DW / std::max(1, rw), sy = (double)DH / std::max(1, rh);
+  const bool dim_out = dim_outside < 1.0;
+  for (int y = 0; y < h; ++y) {
+    const bool row_in = (y >= y0 && y < y1);
+    double fy = 0; int dy0 = 0, dy1 = 0; double wy = 0;
+    if (row_in) {
+      fy = (y - y0 + 0.5) * sy - 0.5;
+      if (fy < 0) fy = 0;
+      dy0 = std::min((int)fy, DH - 1);
+      dy1 = std::min(dy0 + 1, DH - 1);
+      wy = fy - dy0;
+    }
+    unsigned char* row = p + 3 * (size_t)y * w;
+    for (int x = 0; x < w; ++x) {
+      unsigned char* px = row + 3 * x;
+      if (!row_in || x < x0 || x >= x1) {
+        if (dim_out) for (int k = 0; k < 3; ++k) px[k] = (unsigned char)(px[k] * dim_outside);
+        continue;
+      }
+      double fx = (x - x0 + 0.5) * sx - 0.5;
+      if (fx < 0) fx = 0;
+      const int dx0 = std::min((int)fx, DW - 1);
+      const int dx1 = std::min(dx0 + 1, DW - 1);
+      const double wx = fx - dx0;
+      const double a = D[dx0 + (size_t)dy0 * DW], b = D[dx1 + (size_t)dy0 * DW];
+      const double c = D[dx0 + (size_t)dy1 * DW], d = D[dx1 + (size_t)dy1 * DW];
+      double v = (1 - wy) * ((1 - wx) * a + wx * b) + wy * ((1 - wx) * c + wx * d);
+      if (!std::isfinite(v)) v = lo;
+      double t = (v - lo) / span;
+      if (t < 0) t = 0;
+      if (t > 1) t = 1;
+      const int li = (int)std::lround(t * (nl - 1));
+      const unsigned char* col = L + 3 * li;
+      if (alpha >= 1.0) {
+        px[0] = col[0]; px[1] = col[1]; px[2] = col[2];
+      } else {
+        for (int k = 0; k < 3; ++k) px[k] = (unsigned char)std::lround(alpha * col[k] + (1 - alpha) * px[k]);
+      }
+    }
+  }
+}

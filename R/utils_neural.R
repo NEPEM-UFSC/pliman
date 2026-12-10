@@ -276,6 +276,36 @@ NULL
 }
 
 # Internal helper to resolve user-friendly model aliases
+# Input of the image functions: an image object (or array) is returned unchanged; a
+# file path (or URL) is read with image_import(); several paths become a named list
+# of images, which the functions process in batch. Lists are resolved element-wise.
+.dl_read_img <- function(img, arg = "img") {
+  if (is.list(img) && !inherits(img, c("Image", "image")) && !is.data.frame(img) &&
+      any(vapply(img, is.character, logical(1)))) {
+    return(lapply(img, .dl_read_img, arg = arg))
+  }
+  if (!is.character(img)) return(img)
+  if (!length(img) || anyNA(img) || !all(nzchar(img))) {
+    cli::cli_abort("{.arg {arg}} must be an image object or the path of an image file.")
+  }
+  is_url <- grepl("^(https?|ftp)://", img)
+  dirs <- img[!is_url & dir.exists(img)]
+  if (length(dirs)) {
+    cli::cli_abort(c(
+      "{.arg {arg}} must be an image or an image file, not a folder ({.path {dirs[1]}}).",
+      "i" = "Import the images with {.code image_import(pattern = \".jpg\", path = \"{dirs[1]}\")}, or use the {.code *_batch()} functions to process a folder."
+    ))
+  }
+  missing_files <- img[!is_url & !file.exists(img)]
+  if (length(missing_files)) {
+    cli::cli_abort("File{?s} not found: {.file {missing_files}}.")
+  }
+  if (length(img) == 1L) return(image_import(img))
+  out <- lapply(img, image_import)
+  names(out) <- basename(img)
+  out
+}
+
 .resolve_model_name <- function(model) {
   # The alias table lives at package level (`.model_aliases`, R/utils_dl_cache.R) so it is
   # built once at load time instead of on every call (this helper runs several times per
@@ -3352,9 +3382,10 @@ setup_onnx <- function(models = c("u2netp", "yolo26s", "dinov2"),
 #' foundation segmentation models (SAM 2.1 / SAM 3.1), zero-shot text-prompted instance segmentation (Grounded-SAM),
 #' and one-shot visual exemplar segmentation (PerSAM).
 #'
-#' @param img An `image` object, 2D grayscale matrix, 3D color array (RGB/RGBA), or a `list`
-#'   of images/arrays. When a list is passed, each element is automatically processed in batch,
-#'   returning a corresponding list of binary masks.
+#' @param img An `image` object, 2D grayscale matrix, 3D color array (RGB/RGBA), the path (or
+#'   URL) of an image file, or a `list` of images/arrays. When a list (or a character vector of
+#'   paths) is passed, each element is automatically processed in batch, returning a
+#'   corresponding list of results.
 #' @param model Character string specifying the pre-trained neural network architecture to use:
 #'   * **General Salient Object Detection & Background Extraction:**
 #'     - `"u2netp"` (default): Ultra-lightweight U2-Net Portable (~4.6 MB, 320x320 input). Highly recommended
@@ -3482,6 +3513,7 @@ image_binary_dl <- function(img,
                             plot = TRUE,
                             dir = pliman_model_dir(),
                             ...) {
+  img <- .dl_read_img(img)
   engine <- match.arg(engine)
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
     res <- lapply(img, function(x) {
@@ -3594,6 +3626,7 @@ image_remove_bg_dl <- function(img,
                                plot = TRUE,
                                dir = pliman_model_dir(),
                                ...) {
+  img <- .dl_read_img(img)
   engine <- match.arg(engine)
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
     res <- lapply(img, function(x) {
@@ -4937,7 +4970,9 @@ image_remove_bg_dl <- function(img,
 .run_persam <- function(mat,
                         exemplar_points = NULL,
                         precomputed_prototypes = NULL,
-                        sim_threshold = 0.5,
+                        max_prototypes = 48L,
+                        max_active = 8L,
+                        sim_threshold = 0.70,
                         min_dist = 16,
                         iou_threshold = 0.5,
                         max_objects = NULL,
@@ -5105,7 +5140,9 @@ image_remove_bg_dl <- function(img,
       num_threads = as.integer(threads),
       use_gpu = use_gpu,
       device_id = as.integer(device_id),
-      precomputed_prototypes = precomputed_prototypes
+      precomputed_prototypes = precomputed_prototypes,
+      max_prototypes = as.integer(max_prototypes),
+      max_active = as.integer(max_active)
     )
   }, error = function(e) {
     if (isTRUE(use_gpu)) {
@@ -5129,7 +5166,9 @@ image_remove_bg_dl <- function(img,
         num_threads = as.integer(threads),
         use_gpu = FALSE,
         device_id = -1L,
-        precomputed_prototypes = precomputed_prototypes
+        precomputed_prototypes = precomputed_prototypes,
+        max_prototypes = as.integer(max_prototypes),
+        max_active = as.integer(max_active)
       )
     } else {
       stop(e)
@@ -5201,7 +5240,8 @@ image_remove_bg_dl <- function(img,
       labels = as_image(matrix(0L, nrow = orig_w, ncol = orig_h), colormode = "Grayscale", storage = "integer"),
       mask = as_image(matrix(FALSE, nrow = orig_w, ncol = orig_h)),
       similarity_map = sim_img,
-      prototypes = persam_res$prototypes
+      prototypes = persam_res$prototypes,
+      active_prototypes = persam_res$active_prototypes
     ))
   }
 
@@ -5233,6 +5273,7 @@ image_remove_bg_dl <- function(img,
       mask = matrix(FALSE, nrow = orig_w, ncol = orig_h),
       similarity_map = sim_img,
       prototypes = persam_res$prototypes,
+      active_prototypes = persam_res$active_prototypes,
       features = data.frame()
     ))
   }
@@ -5333,6 +5374,7 @@ image_remove_bg_dl <- function(img,
     mask = (combined_labels > 0L),
     similarity_map = sim_img,
     prototypes = persam_res$prototypes,
+    active_prototypes = persam_res$active_prototypes,
     features = tryCatch(poly_measures(contornos), error = function(e) data.frame())
   ))
 }
@@ -6578,8 +6620,8 @@ plot_yolo_heatmap <- function(img,
 #'   each click forms an independent 256-D prototype vector. The similarity map calculates the maximum cosine similarity
 #'   against *any* prototype, preventing vector dilution and capturing wide visual diversity without prototype cancellation. Default is `FALSE`.
 #' @param sim_threshold Numeric cosine similarity threshold in `[0, 1]` for PerSAM visual exemplar matching.
-#'   Higher values (e.g. `0.55` - `0.65`) require closer visual resemblance, while lower values (e.g. `0.40` - `0.50`)
-#'   capture more diverse, shadowed, or smaller instances. Default is `0.5`.
+#'   Higher values (e.g. `0.75` - `0.80`) require closer visual resemblance, while lower values (e.g. `0.55` - `0.65`)
+#'   capture more diverse, shadowed, or smaller instances. Default is `0.70`.
 #' @param min_dist Numeric minimum spatial distance in pixels (within the 1024x1024 embedding space) between candidate
 #'   peaks to prevent duplicate instance detections of the same object. Default is `16`.
 #' @param box_threshold Numeric confidence threshold in `[0, 1]` for Grounded-SAM and YOLO detection bounding
@@ -6627,6 +6669,20 @@ plot_yolo_heatmap <- function(img,
 #'   not filtered; semantic segmentation models are not affected. Defaults to `FALSE`. See also the same argument of
 #'   [video_detect_dl()].
 #'
+#' @param output Optional file path to save the image with the overlay of the result
+#'   (boxes, masks and labels, as drawn by `plot()`). The format follows the extension:
+#'   `png`, `jpg`/`jpeg`, `tif`/`tiff`, `bmp`, `pdf` or `svg`. Missing folders are
+#'   created. Defaults to `NULL` (nothing is saved). The result is returned as usual.
+#' @param width,height Size of the saved image, in `units`. By default the size of the
+#'   analysed image, so each image pixel is one pixel of the file. With only one of
+#'   them, the other follows the aspect ratio of the image.
+#' @param units Units of `width` and `height`: `"px"` (default), `"in"`, `"cm"` or
+#'   `"mm"`.
+#' @param dpi Resolution of the saved image, in dots per inch (default `300`). It sets
+#'   the physical size of a raster file and converts `width`/`height` given in
+#'   inches, cm or mm into pixels. Text, line widths and points are sized in points, so
+#'   they look thicker in pixels at higher `dpi`; lower `dpi` (e.g. `96`) gives finer
+#'   lines on large images.
 #' @return
 #'   * If `mask = FALSE` and `bbox = TRUE`: A data frame containing the bounding box coordinates
 #'     (`id`, `xmin`, `ymin`, `xmax`, `ymax`, `score`, `label`).
@@ -6761,7 +6817,7 @@ image_segment_dl <- function(img,
                              text_threshold = 0.25,
                              iou_threshold = 0.5,
                              exemplar = FALSE,
-                             sim_threshold = 0.5,
+                             sim_threshold = 0.70,
                              min_dist = 16,
                              feat_res = 256,
                              max_objects = NULL,
@@ -6791,7 +6847,17 @@ image_segment_dl <- function(img,
                              dir = pliman_model_dir(),
                              imgsz = NULL,
                              first_plane = FALSE,
+                             output = NULL,
+                             width = NULL,
+                             height = NULL,
+                             units = c("px", "in", "cm", "mm"),
+                             dpi = 300,
                              ...) {
+  img <- .dl_read_img(img)
+  # `output`: run the analysis without it and save the overlay of the result
+  if (!is.null(output)) {
+    return(.dl_call_and_save(sys.function(), match.call(), environment(), list(...)))
+  }
   engine_specified <- !missing(engine)
   fp_separation <- .first_plane_separation(first_plane)
   # Box outline width: `lwd` when given; otherwise 2 (the default lwd = 1 is meant for
@@ -8217,7 +8283,8 @@ image_remove_bg <- function(img,
 #'   object boundaries and smoother surfaces than `"da3-small"` at higher memory
 #'   and runtime cost.
 #'
-#' @param img An `Image` object, a 2D/3D numeric array, a path to an image file, or a list of images.
+#' @param img An `Image` object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+#'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a custom ONNX file. Defaults to `"depth-anything-v2"`.
 #'   Supported aliases include `"depth-anything-v3"` (`"da3"`, `"da3-small"`),
 #'   `"depth-anything-v3-base"` (`"da3-base"`), and `"depth-anything-v2"`.
@@ -8291,6 +8358,7 @@ image_depth_dl <- function(img,
                            dir = pliman_model_dir(),
                            views_per_pass = NULL,
                            ...) {
+  img <- .dl_read_img(img)
   engine <- match.arg(engine)
   model_str <- if (is.character(model)) .resolve_model_name(model[1]) else "depth-anything-v2"
   is_da3 <- is.character(model) && (
@@ -8346,7 +8414,14 @@ image_depth_dl <- function(img,
 
   .extract_mat <- function(x) {
     m <- if (inherits(x, c("Image", "image"))) image_data(x) else x
-    if (is.character(x) && file.exists(x[1])) {
+    if (is.character(x)) {
+      if (!file.exists(x[1])) {
+        cli::cli_abort(c(
+          "Image file {.file {x[1]}} not found.",
+          "i" = "Paths are relative to the working directory {.file {getwd()}}.",
+          "i" = "To list the images of a folder with their paths, use {.code image_list(\"folder\")}."
+        ))
+      }
       m <- image_data(image_import(x[1]))
     }
     d <- dim(m)
@@ -8511,7 +8586,8 @@ image_depth_dl <- function(img,
 #' (Vision Transformer ViT-S/14), and computes top-3 PCA false-color semantic segmentation
 #' without any labels or supervised training.
 #'
-#' @param img An `Image` object, a 2D/3D numeric array, a path to an image file, or a list of images.
+#' @param img An `Image` object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+#'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a custom ONNX file. Defaults to `"dinov2"`.
 #' @param patch_size Size of ViT patches in pixels (default 14).
 #' @param return_pca Logical. If `TRUE`, computes top-3 principal components of patch embeddings.
@@ -8546,6 +8622,7 @@ image_features_dl <- function(img,
                               plot = TRUE,
                               dir = pliman_model_dir(),
                               ...) {
+  img <- .dl_read_img(img)
   engine <- match.arg(engine)
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
     res <- lapply(img, function(x) {
@@ -8654,7 +8731,8 @@ image_features_dl <- function(img,
 #' Performs real-time object detection using YOLO26 (or custom YOLO ONNX models)
 #' with bounding box regression and End-to-End detection.
 #'
-#' @param img An `Image` object, a 2D/3D numeric array, a path to an image file, or a list of images.
+#' @param img An `Image` object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+#'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a custom ONNX file. Defaults to `"yolo26n"`.
 #'   Options include `"yolo26n"`, `"yolo26s"`, `"yolo26m"`, `"yolo26l"`, `"yolo26x"`.
 #' @param conf_threshold Minimum confidence score for candidate boxes (default 0.25).
@@ -8720,6 +8798,20 @@ image_features_dl <- function(img,
 #'   remove objects slightly behind the front face. Images with fewer than 8 objects are
 #'   not filtered; YOLO-World models are not affected. Defaults to `FALSE`. See also the same argument of
 #'   [video_detect_dl()].
+#' @param output Optional file path to save the image with the overlay of the result
+#'   (boxes, masks and labels, as drawn by `plot()`). The format follows the extension:
+#'   `png`, `jpg`/`jpeg`, `tif`/`tiff`, `bmp`, `pdf` or `svg`. Missing folders are
+#'   created. Defaults to `NULL` (nothing is saved). The result is returned as usual.
+#' @param width,height Size of the saved image, in `units`. By default the size of the
+#'   analysed image, so each image pixel is one pixel of the file. With only one of
+#'   them, the other follows the aspect ratio of the image.
+#' @param units Units of `width` and `height`: `"px"` (default), `"in"`, `"cm"` or
+#'   `"mm"`.
+#' @param dpi Resolution of the saved image, in dots per inch (default `300`). It sets
+#'   the physical size of a raster file and converts `width`/`height` given in
+#'   inches, cm or mm into pixels. Text, line widths and points are sized in points, so
+#'   they look thicker in pixels at higher `dpi`; lower `dpi` (e.g. `96`) gives finer
+#'   lines on large images.
 #' @param ... Additional arguments passed to [graphics::plot()].
 #' @return A data frame containing detected bounding boxes (`id`, `xmin`, `ymin`, `xmax`, `ymax`, `label`, `score`),
 #'   with `summary` and `counts` stored as attributes. If `return_features = TRUE`, `features` (an \eqn{N \times D} matrix)
@@ -8795,7 +8887,17 @@ image_detect_dl <- function(img,
                             imgsz = NULL,
                             max_det = 0,
                             first_plane = FALSE,
+                            output = NULL,
+                            width = NULL,
+                            height = NULL,
+                            units = c("px", "in", "cm", "mm"),
+                            dpi = 300,
                             ...) {
+  img <- .dl_read_img(img)
+  # `output`: run the analysis without it and save the overlay of the result
+  if (!is.null(output)) {
+    return(.dl_call_and_save(sys.function(), match.call(), environment(), list(...)))
+  }
   dots <- list(...)
   fp_separation <- .first_plane_separation(first_plane)
   if (is.null(imgsz)) {
@@ -9311,6 +9413,83 @@ image_detect_dl <- function(img,
     }
   }
   invisible(NULL)
+}
+
+# Runs a deep-learning image function again with the arguments of its call, but without
+# `output` and without plotting, and saves the overlay it returns (see
+# .save_dl_result()). Arguments given in the call are passed as their values (evaluated
+# once, in the original call) and arguments not given stay missing, so missing() checks
+# in the function behave as in the original call.
+.dl_call_and_save <- function(fn, mc, env, dots) {
+  fmls <- setdiff(names(formals(fn)), "...")
+  given <- intersect(names(mc)[-1], fmls)
+  args <- lapply(stats::setNames(given, given), function(nm) get(nm, envir = env))
+  args$output <- NULL
+  args$plot <- FALSE
+  args <- c(args, dots)
+  res <- do.call(fn, args)
+  .save_dl_result(res,
+                  file = get("output", envir = env),
+                  width = get("width", envir = env),
+                  height = get("height", envir = env),
+                  units = get("units", envir = env),
+                  dpi = get("dpi", envir = env),
+                  verbose = get("verbose", envir = env))
+  if (isTRUE(get("plot", envir = env)) && .dl_result_image(res)$ok) plot(res)
+  invisible(res)
+}
+
+# Background image of a result of image_detect_dl() / image_segment_dl()
+.dl_result_image <- function(x) {
+  # an Image (EBImage), a pliman "image" array, or a result carrying the image analysed
+  img <- if (inherits(x, c("Image", "image")) || (is.array(x) && length(dim(x)) >= 2L)) x else attr(x, "image")
+  list(ok = !is.null(img) && length(dim(img)) >= 2L, img = img)
+}
+
+# Saves the result of image_detect_dl() / image_segment_dl() (the image with boxes,
+# masks and labels, as plot() draws it) to `file`. The size defaults to the size of the
+# analysed image, so one image pixel is one file pixel; with only `width` or `height`,
+# the other follows the aspect ratio of the image.
+.save_dl_result <- function(x, file, width = NULL, height = NULL,
+                            units = c("px", "in", "cm", "mm"), dpi = 300, verbose = TRUE) {
+  units <- match.arg(units)
+  if (!is.character(file) || length(file) != 1L || !nzchar(file)) {
+    cli::cli_abort("{.arg output} must be a single file path, e.g. {.val result.png}.")
+  }
+  if (!is.numeric(dpi) || length(dpi) != 1L || !is.finite(dpi) || dpi <= 0) {
+    cli::cli_abort("{.arg dpi} must be a positive number.")
+  }
+  bg <- .dl_result_image(x)
+  if (!bg$ok) {
+    cli::cli_alert_warning("The result carries no image to draw on; nothing was saved to {.file {file}}.")
+    return(invisible(NULL))
+  }
+  # EBImage convention: dim[1] is the width, dim[2] the height
+  img_w <- dim(bg$img)[1]
+  img_h <- dim(bg$img)[2]
+  to_px <- function(v) {
+    switch(units, px = v, `in` = v * dpi, cm = v / 2.54 * dpi, mm = v / 25.4 * dpi)
+  }
+  if (!is.null(width) && !is.null(height)) {
+    w <- to_px(width); h <- to_px(height)
+  } else if (!is.null(width)) {
+    w <- to_px(width); h <- w * img_h / img_w
+  } else if (!is.null(height)) {
+    h <- to_px(height); w <- h * img_w / img_h
+  } else {
+    w <- img_w; h <- img_h
+  }
+  w <- max(1L, as.integer(round(w)))
+  h <- max(1L, as.integer(round(h)))
+  dev <- .open_combine_device(file, w, h, dpi)
+  on.exit(if (dev %in% grDevices::dev.list()) grDevices::dev.off(dev), add = TRUE)
+  graphics::par(mar = c(0, 0, 0, 0), oma = c(0, 0, 0, 0), xaxs = "i", yaxs = "i")
+  plot(x)
+  grDevices::dev.off(dev)
+  if (isTRUE(verbose)) {
+    cli::cli_alert_success("Saved {.file {file}} ({w} x {h} px at {dpi} dpi).")
+  }
+  invisible(file)
 }
 
 #' Plot method for \code{image_segment_dl} objects
@@ -10181,7 +10360,8 @@ list_cameras <- function(details = FALSE) {
 #' (e.g., `yolo26n-pose`, `yolo26s-pose`, etc.) with bounding box regression and
 #' anatomical skeleton visualization.
 #'
-#' @param img An `Image` object, a 2D/3D numeric array, a path to an image file, or a list of images.
+#' @param img An `Image` object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+#'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a custom ONNX file. Defaults to `"yolo26n-pose"`.
 #'   Options include `"yolo26n-pose"`, `"yolo26s-pose"`, `"yolo26m-pose"`, `"yolo26l-pose"`, `"yolo26x-pose"`.
 #' @param conf_threshold Minimum confidence score for candidate person detections (default 0.25).
@@ -10250,6 +10430,7 @@ image_pose_dl <- function(img,
                           dir = pliman_model_dir(),
                           imgsz = NULL,
                           ...) {
+  img <- .dl_read_img(img)
   dots <- list(...)
   if (is.null(imgsz)) {
     if ("imgz" %in% names(dots)) imgsz <- dots$imgz
@@ -10399,7 +10580,8 @@ image_pose_dl <- function(img,
 #' 1,000 ImageNet categories, or open-vocabulary text candidates using OpenAI
 #' CLIP (ViT-B/32) cross-modal embeddings and cosine similarity softmax.
 #'
-#' @param img An `Image` object, a 2D/3D numeric array, a path to an image file, or a list of images.
+#' @param img An `Image` object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+#'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param candidates An optional character vector of candidate class names or natural language descriptions.
 #'   When supplied, performs zero-shot open-vocabulary classification using CLIP. Defaults to `NULL`.
 #' @param model Model name or path to a custom ONNX file. Defaults to `"yolo26n-cls"` when `candidates = NULL`,
@@ -10442,6 +10624,7 @@ image_classify_dl <- function(img,
                               verbose = TRUE,
                               dir = pliman_model_dir(),
                               ...) {
+  img <- .dl_read_img(img)
   engine <- match.arg(engine)
   use_gpu <- (engine == "gpu")
   lib_path <- pliman_onnx_library_path(engine = engine)
@@ -10668,7 +10851,8 @@ image_classify_dl <- function(img,
 #' Detects round, convex, and overlapping objects (e.g. seeds, cells, nuclei, spores)
 #' by predicting radial star-convex polygons and object probability using StarDist.
 #'
-#' @param img An `Image` object, a 2D/3D numeric array, a path to an image file, or a list of images.
+#' @param img An `Image` object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+#'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a custom ONNX file. Defaults to `"stardist"`.
 #' @param prob_threshold Probability threshold for detecting object centers (default 0.5).
 #' @param nms_threshold Polygon IoU threshold for Non-Maximum Suppression (default 0.3).
@@ -10708,6 +10892,7 @@ image_stardist_dl <- function(img,
                               plot = TRUE,
                               dir = pliman_model_dir(),
                               ...) {
+  img <- .dl_read_img(img)
   type <- match.arg(type)
   engine <- match.arg(engine)
 
@@ -10790,7 +10975,8 @@ image_stardist_dl <- function(img,
 #' (including Real-ESRGAN, Real-ESRGAN Full, and PureScale SAFMN Spatially-Adaptive Feature Modulation)
 #' with intelligent tiled overlapping to prevent GPU/CPU memory exhaustion.
 #'
-#' @param img An `Image` object, a 2D/3D numeric array, a path to an image file, or a list of images.
+#' @param img An `Image` object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+#'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param model Super-resolution model name or path to a custom ONNX file. Built-in options:
 #'   * `"realesrgan_x2_full"` (default): Full Real-ESRGAN perceptual network for 2x super-resolution (RRDBNet, photorealistic quality).
 #'   * `"SAFMN2x"`: PureScale 2x Spatially-Adaptive Feature Modulation Network for lightweight, artifact-free 2x upscaling.
@@ -10830,6 +11016,7 @@ image_superres_dl <- function(img,
                               plot = TRUE,
                               dir = pliman_model_dir(),
                               ...) {
+  img <- .dl_read_img(img)
   engine <- match.arg(engine)
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
     res <- lapply(img, function(x) {
@@ -11050,7 +11237,8 @@ image_superres_dl <- function(img,
 #' Computes L2-normalized 512-dimensional semantic embeddings for one or more images
 #' using OpenAI's CLIP (ViT-B/32) vision encoder directly via C++ ONNX Runtime.
 #'
-#' @param img An `Image` object, a 2D/3D numeric array, a path to an image file, or a list of images.
+#' @param img An `Image` object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+#'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a custom ONNX vision model file (default `"clip-vit-b32"`).
 #' @param threads Number of CPU threads (default 0 for auto-tuning).
 #' @param engine Execution engine: `"cpu"` or `"gpu"` (DirectML).
@@ -11074,6 +11262,7 @@ image_embed_dl <- function(img,
                            verbose = FALSE,
                            dir = pliman_model_dir(),
                            ...) {
+  img <- .dl_read_img(img)
   engine <- match.arg(engine)
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
     res <- lapply(img, function(x) {
@@ -11220,7 +11409,8 @@ text_embed_dl <- function(text,
 #' Detects arbitrary objects described in natural language without any model retraining,
 #' powered by YOLO-World (v8s) and Ultralytics.
 #'
-#' @param img An `Image` object, a 2D/3D numeric array, a path to an image file, or a list of images.
+#' @param img An `Image` object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+#'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param classes A character vector of object classes or a comma-separated string (e.g. `c("dog", "frisbee")`).
 #' @param conf_threshold Minimum confidence threshold (default 0.25).
 #' @param iou_threshold IoU threshold for NMS (default 0.45).
@@ -11295,6 +11485,7 @@ image_detect_world <- function(img,
                                verbose = TRUE,
                                dir = pliman_model_dir(),
                                ...) {
+  img <- .dl_read_img(img)
   dots <- list(...)
   if ("label_size" %in% names(dots)) cex <- dots$label_size
   if ("text_size" %in% names(dots)) cex <- dots$text_size
@@ -11666,7 +11857,7 @@ image_generate_dl <- function(prompt,
 #' Modifies or replaces masked regions of an image based on a natural language text prompt
 #' using SD-Turbo inpainting.
 #'
-#' @param img An `Image` object, matrix, or file path to the input image.
+#' @param img An `Image` object, matrix, or the path (or URL) of the input image file.
 #' @param mask An `Image` object, binary matrix, or file path where foreground (1/TRUE) indicates the area to inpaint.
 #' @param prompt Text prompt describing what to synthesize inside the masked area.
 #' @param negative_prompt Optional negative prompt.
@@ -11695,6 +11886,7 @@ image_inpaint_dl <- function(img,
                              auto_install = TRUE,
                              verbose = TRUE,
                              ...) {
+  img <- .dl_read_img(img)
   if (!is.character(prompt) || length(prompt) == 0L || !nzchar(prompt[1])) {
     stop("prompt must be a non-empty character string.")
   }
@@ -11836,7 +12028,7 @@ image_inpaint_dl <- function(img,
 #'   \emph{European Conference on Computer Vision (ECCV)}, 17--33.
 #' }
 #'
-#' @param img An `Image` object or character string path to an image file.
+#' @param img An `Image` object, a 2D/3D numeric array, or the path (or URL) of an image file.
 #' @param method Restoration method: `"lowlight"` (Zero-DCE curve enhancement, default),
 #'   `"denoise"`, or `"deblur"` (NAFNet).
 #' @param tile_size Tile dimension in pixels for memory-efficient tiled processing
@@ -11867,6 +12059,7 @@ image_restore_dl <- function(img,
                              plot = TRUE,
                              dir = pliman_model_dir(),
                              ...) {
+  img <- .dl_read_img(img)
   method <- match.arg(method)
   engine <- match.arg(engine)
 

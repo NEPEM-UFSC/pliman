@@ -37,7 +37,7 @@ image_segment_dl(
   text_threshold = 0.25,
   iou_threshold = 0.5,
   exemplar = FALSE,
-  sim_threshold = 0.5,
+  sim_threshold = 0.7,
   min_dist = 16,
   feat_res = 256,
   max_objects = NULL,
@@ -67,13 +67,19 @@ image_segment_dl(
   dir = pliman_model_dir(),
   imgsz = NULL,
   first_plane = FALSE,
+  output = NULL,
+  width = NULL,
+  height = NULL,
+  units = c("px", "in", "cm", "mm"),
+  dpi = 300,
   ...
 )
 }
 \arguments{
-\item{img}{An \code{image} object, 2D grayscale matrix, 3D color array (RGB/RGBA), or a \code{list}
-of images/arrays. When a list is passed, each element is automatically processed in batch,
-returning a corresponding list of binary masks.}
+\item{img}{An \code{image} object, 2D grayscale matrix, 3D color array (RGB/RGBA), the path (or
+URL) of an image file, or a \code{list} of images/arrays. When a list (or a character vector of
+paths) is passed, each element is automatically processed in batch, returning a
+corresponding list of results.}
 
 \item{type}{Character specifying the visual and output modality:
 \itemize{
@@ -190,8 +196,8 @@ each click forms an independent 256-D prototype vector. The similarity map calcu
 against \emph{any} prototype, preventing vector dilution and capturing wide visual diversity without prototype cancellation. Default is \code{FALSE}.}
 
 \item{sim_threshold}{Numeric cosine similarity threshold in \verb{[0, 1]} for PerSAM visual exemplar matching.
-Higher values (e.g. \code{0.55} - \code{0.65}) require closer visual resemblance, while lower values (e.g. \code{0.40} - \code{0.50})
-capture more diverse, shadowed, or smaller instances. Default is \code{0.5}.}
+Higher values (e.g. \code{0.75} - \code{0.80}) require closer visual resemblance, while lower values (e.g. \code{0.55} - \code{0.65})
+capture more diverse, shadowed, or smaller instances. Default is \code{0.70}.}
 
 \item{min_dist}{Numeric minimum spatial distance in pixels (within the 1024x1024 embedding space) between candidate
 peaks to prevent duplicate instance detections of the same object. Default is \code{16}.}
@@ -319,6 +325,24 @@ divided by the pooled standard deviation; \code{TRUE} uses \code{5}): lower valu
 remove objects slightly behind the front face. Images with fewer than 8 objects are
 not filtered; semantic segmentation models are not affected. Defaults to \code{FALSE}. See also the same argument of
 \code{\link[=video_detect_dl]{video_detect_dl()}}.}
+
+\item{output}{Optional file path to save the image with the overlay of the result
+(boxes, masks and labels, as drawn by \code{plot()}). The format follows the extension:
+\code{png}, \code{jpg}/\code{jpeg}, \code{tif}/\code{tiff}, \code{bmp}, \code{pdf} or \code{svg}. Missing folders are
+created. Defaults to \code{NULL} (nothing is saved). The result is returned as usual.}
+
+\item{width, height}{Size of the saved image, in \code{units}. By default the size of the
+analysed image, so each image pixel is one pixel of the file. With only one of
+them, the other follows the aspect ratio of the image.}
+
+\item{units}{Units of \code{width} and \code{height}: \code{"px"} (default), \code{"in"}, \code{"cm"} or
+\code{"mm"}.}
+
+\item{dpi}{Resolution of the saved image, in dots per inch (default \code{300}). It sets
+the physical size of a raster file and converts \code{width}/\code{height} given in
+inches, cm or mm into pixels. Text, line widths and points are sized in points, so
+they look thicker in pixels at higher \code{dpi}; lower \code{dpi} (e.g. \code{96}) gives finer
+lines on large images.}
 
 \item{...}{Additional arguments passed down to internal plotting methods.}
 }

@@ -340,6 +340,7 @@ shapefile_build <- function(mosaic,
   ress <- terra::res(mosaic)
 
   if(build_shapefile){
+    check_mapview(c("mapview", "mapedit", "leaflet"))
     if(verbose){
       cli::cli_progress_step("Building the mosaic", msg_done = "Mosaic built")
     }
@@ -540,6 +541,7 @@ shapefile_build <- function(mosaic,
       mosaiccr <- mosaic_aggregate(mosaiccr, pct = round(100 / downsample))
     }
 
+    check_mapview(c("mapview", "mapedit"))
     edited <- mapedit::editFeatures(pg_edit, basemap) |>
       dplyr::select(geometry, block, plot_id, row, column) |>
       dplyr::mutate(unique_id = dplyr::row_number(), .before = 1) |>
@@ -646,7 +648,6 @@ shapefile_input <- function(shapefile,
                             multilinestring = FALSE,
                             make_valid = FALSE,
                             ...) {
-  check_mapview()
   if (is.character(shapefile) && grepl("^http", shapefile)) {
     check_and_install_package("curl")
     temp_shapefile <- tempfile(fileext = ".rds")
@@ -753,6 +754,7 @@ shapefile_view <- function(shapefile,
                            type = c("shape", "centroid"),
                            color_regions = custom_palette(c("red", "yellow", "forestgreen")),
                            ...){
+  check_mapview("mapview")
   type <- match.arg(type, choices = c("shape", "centroid"))
   # Example usage of the checked 'type'
   if (type == "centroid") {
@@ -805,6 +807,7 @@ shapefile_edit <- function(shapefile,
                            g = 2,
                            b = 1,
                            max_pixels = 3e6){
+  check_mapview(c("mapview", "mapedit", if (!is.null(mosaic)) "leafem"))
   shapefile <- shapefile_input(shapefile, info = FALSE)
   if(!is.null(mosaic)){
     if(is.null(basemap)){

@@ -22,6 +22,7 @@ colmap_sfm(
   guided_matching = FALSE,
   min_num_matches = 15,
   multiple_models = TRUE,
+  mapper = c("incremental", "global"),
   extract_colors = TRUE,
   ba_refine_focal_length = TRUE,
   ba_refine_principal_point = FALSE,
@@ -85,6 +86,15 @@ Defaults to \code{15}.}
 
 \item{multiple_models}{Logical. If \code{TRUE} (default), allows reconstructing multiple sub-models if the scene
 is disconnected, automatically selecting the primary model with the largest point cloud.}
+
+\item{mapper}{Sparse reconstruction method: \code{"incremental"} (default, COLMAP
+\code{mapper}) registers the images one by one, with repeated bundle adjustments;
+\code{"global"} (COLMAP \code{global_mapper}, i.e. GLOMAP) estimates all camera rotations and
+positions at once from the matched pairs and runs a single bundle adjustment. Global
+mapping is usually several times faster on hundreds of images with similar
+accuracy, and less prone to drift on captures around an object; it needs COLMAP
+3.13 or later (see \code{\link[=install_colmap]{install_colmap()}}). \code{extract_colors} applies to the incremental
+mapper only (the global mapper always stores point colours).}
 
 \item{extract_colors}{Logical. If \code{TRUE} (default), extracts true RGB colors from images for each 3D tie point.}
 

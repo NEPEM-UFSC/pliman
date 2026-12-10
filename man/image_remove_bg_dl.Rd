@@ -60,9 +60,10 @@ image_remove_bg(
 )
 }
 \arguments{
-\item{img}{An \code{image} object, 2D grayscale matrix, 3D color array (RGB/RGBA), or a \code{list}
-of images/arrays. When a list is passed, each element is automatically processed in batch,
-returning a corresponding list of binary masks.}
+\item{img}{An \code{image} object, 2D grayscale matrix, 3D color array (RGB/RGBA), the path (or
+URL) of an image file, or a \code{list} of images/arrays. When a list (or a character vector of
+paths) is passed, each element is automatically processed in batch, returning a
+corresponding list of results.}
 
 \item{model}{Character string specifying the pre-trained neural network architecture to use:
 \itemize{

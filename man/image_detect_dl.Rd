@@ -41,11 +41,17 @@ image_detect_dl(
   imgsz = NULL,
   max_det = 0,
   first_plane = FALSE,
+  output = NULL,
+  width = NULL,
+  height = NULL,
+  units = c("px", "in", "cm", "mm"),
+  dpi = 300,
   ...
 )
 }
 \arguments{
-\item{img}{An \code{Image} object, a 2D/3D numeric array, a path to an image file, or a list of images.}
+\item{img}{An \code{Image} object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+list of images. A character vector of paths is processed in batch, as a list.}
 
 \item{model}{Model name or path to a custom ONNX file. Defaults to \code{"yolo26n"}.
 Options include \code{"yolo26n"}, \code{"yolo26s"}, \code{"yolo26m"}, \code{"yolo26l"}, \code{"yolo26x"}.}
@@ -146,6 +152,24 @@ divided by the pooled standard deviation; \code{TRUE} uses \code{5}): lower valu
 remove objects slightly behind the front face. Images with fewer than 8 objects are
 not filtered; YOLO-World models are not affected. Defaults to \code{FALSE}. See also the same argument of
 \code{\link[=video_detect_dl]{video_detect_dl()}}.}
+
+\item{output}{Optional file path to save the image with the overlay of the result
+(boxes, masks and labels, as drawn by \code{plot()}). The format follows the extension:
+\code{png}, \code{jpg}/\code{jpeg}, \code{tif}/\code{tiff}, \code{bmp}, \code{pdf} or \code{svg}. Missing folders are
+created. Defaults to \code{NULL} (nothing is saved). The result is returned as usual.}
+
+\item{width, height}{Size of the saved image, in \code{units}. By default the size of the
+analysed image, so each image pixel is one pixel of the file. With only one of
+them, the other follows the aspect ratio of the image.}
+
+\item{units}{Units of \code{width} and \code{height}: \code{"px"} (default), \code{"in"}, \code{"cm"} or
+\code{"mm"}.}
+
+\item{dpi}{Resolution of the saved image, in dots per inch (default \code{300}). It sets
+the physical size of a raster file and converts \code{width}/\code{height} given in
+inches, cm or mm into pixels. Text, line widths and points are sized in points, so
+they look thicker in pixels at higher \code{dpi}; lower \code{dpi} (e.g. \code{96}) gives finer
+lines on large images.}
 
 \item{...}{Additional arguments passed to \code{\link[graphics:plot]{graphics::plot()}}.}
 }

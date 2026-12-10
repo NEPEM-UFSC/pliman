@@ -441,6 +441,18 @@ box_center_median_cpp <- function(depth, boxes, scale, frac = 0.5) {
     .Call(`_pliman_box_center_median_cpp`, depth, boxes, scale, frac)
 }
 
+#' Paint a depth map into an RGB frame buffer (internal)
+#'
+#' Replaces, in place, the region `x0, y0, rw, rh` of the frame buffer `bm`
+#' (dim c(3, w, h)) by the colour-mapped `depth` (x-first, bilinear upsampling).
+#' Values are scaled linearly from `lo` (first colour of `lut`) to `hi` (last colour);
+#' `lut` is a raw vector of RGB triplets. `alpha` blends the colour over the frame
+#' (1 = depth only). Pixels outside the region are multiplied by `dim_outside`.
+#' @noRd
+depth_paint_rgb_cpp <- function(bm, depth, x0, y0, rw, rh, lut, lo, hi, alpha = 1.0, dim_outside = 0.35) {
+    invisible(.Call(`_pliman_depth_paint_rgb_cpp`, bm, depth, x0, y0, rw, rh, lut, lo, hi, alpha, dim_outside))
+}
+
 gaussian_blur_cpp <- function(img_sexp, sigma) {
     .Call(`_pliman_gaussian_blur_cpp`, img_sexp, sigma)
 }
@@ -1040,8 +1052,8 @@ run_sam2_instances_cpp <- function(tensor_vec, boxes, orig_w, orig_h, encoder_pa
     .Call(`_pliman_run_sam2_instances_cpp`, tensor_vec, boxes, orig_w, orig_h, encoder_path, decoder_path, lib_path, num_threads, use_gpu, device_id, batch_size)
 }
 
-run_sam2_persam_cpp <- function(tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold = 0.5, min_dist = 16.0, iou_threshold = 0.5, max_objects = 200L, feat_res = 256L, num_threads = 0L, use_gpu = FALSE, device_id = -1L, precomputed_prototypes = NULL) {
-    .Call(`_pliman_run_sam2_persam_cpp`, tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold, min_dist, iou_threshold, max_objects, feat_res, num_threads, use_gpu, device_id, precomputed_prototypes)
+run_sam2_persam_cpp <- function(tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold = 0.5, min_dist = 16.0, iou_threshold = 0.5, max_objects = 200L, feat_res = 256L, num_threads = 0L, use_gpu = FALSE, device_id = -1L, precomputed_prototypes = NULL, max_prototypes = 48L, max_active = 8L) {
+    .Call(`_pliman_run_sam2_persam_cpp`, tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold, min_dist, iou_threshold, max_objects, feat_res, num_threads, use_gpu, device_id, precomputed_prototypes, max_prototypes, max_active)
 }
 
 inspect_onnx_model_cpp <- function(model_path, lib_path) {
@@ -1178,6 +1190,10 @@ skeleton_mat_cpp <- function(binary_mat, closing_rad = 1L, fill_size = 200L, min
 
 analyze_root_system_cpp <- function(binary_mat, pixel_size = 1.0, prune_length_px = 12L, cluster_radius_px = 8.0, crown_x_in = -1.0, crown_y_in = -1.0, num_classes = 4L, diameter_bins = NULL, n_depth_slices = 10L, max_order = 3L, gravitropic_alpha = 1.5, closing_rad = 1L, fill_size = 200L, rad_fac = 1.2, dissolve_cycles = TRUE) {
     .Call(`_pliman_analyze_root_system_cpp`, binary_mat, pixel_size, prune_length_px, cluster_radius_px, crown_x_in, crown_y_in, num_classes, diameter_bins, n_depth_slices, max_order, gravitropic_alpha, closing_rad, fill_size, rad_fac, dissolve_cycles)
+}
+
+sahi_greedy_cpp <- function(x1, y1, x2, y2, conf, ios_metric, thr, nmm) {
+    .Call(`_pliman_sahi_greedy_cpp`, x1, y1, x2, y2, conf, ios_metric, thr, nmm)
 }
 
 #' Is the SDL2 display window compiled in? (internal)

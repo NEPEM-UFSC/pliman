@@ -98,71 +98,39 @@
   # still-unmatched boxes that overlap it: with GREEDY_NMM they are merged into one box
   # (and contour); with NMS they are dropped. Returns the kept boxes and contours.
   greedy_pass <- function(cls_df, cls_conts) {
-    n_rem <- nrow(cls_df)
-    x1 <- as.numeric(cls_df$xmin); y1 <- as.numeric(cls_df$ymin)
-    x2 <- as.numeric(cls_df$xmax); y2 <- as.numeric(cls_df$ymax)
-    cf <- as.numeric(cls_df$conf); isf <- as.logical(cls_df$is_full)
-    ord <- order(cf, decreasing = TRUE)
+    ord <- order(as.numeric(cls_df$conf), decreasing = TRUE)
     cls_df <- cls_df[ord, , drop = FALSE]
     if (has_conts) cls_conts <- cls_conts[ord]
-    x1 <- x1[ord]; y1 <- y1[ord]; x2 <- x2[ord]; y2 <- y2[ord]
-    cf <- cf[ord]; isf <- isf[ord]
-    areas <- (x2 - x1 + 1.0) * (y2 - y1 + 1.0)
-
-    alive <- rep(TRUE, n_rem)
-    keep_seeds <- integer(n_rem)
-    out_x1 <- numeric(n_rem); out_y1 <- numeric(n_rem)
-    out_x2 <- numeric(n_rem); out_y2 <- numeric(n_rem)
-    out_cf <- numeric(n_rem)
-    out_conts <- list()
-    n_out <- 0L
-
-    for (seed in seq_len(n_rem)) {
-      if (!alive[seed]) next
-      alive[seed] <- FALSE
-      n_out <- n_out + 1L
-      keep_seeds[n_out] <- seed
-
-      bx1 <- x1[seed]; by1 <- y1[seed]; bx2 <- x2[seed]; by2 <- y2[seed]
-      b_area <- areas[seed]
-
-      cand <- which(alive)
-      if (length(cand) > 0L) {
-        cand <- cand[x2[cand] >= bx1 & x1[cand] <= bx2]
-        if (length(cand) > 0L) {
-          cand <- cand[y2[cand] >= by1 & y1[cand] <= by2]
-        }
-      }
-
-      if (length(cand) > 0L) {
-        iw <- pmin(bx2, x2[cand]) - pmax(bx1, x1[cand]) + 1.0
-        ih <- pmin(by2, y2[cand]) - pmax(by1, y1[cand]) + 1.0
-        inter <- iw * ih
-        ca <- areas[cand]
-        iou <- inter / (b_area + ca - inter)
-        matched <- if (is_ios) {
-          ios <- inter / pmin(b_area, ca)
-          cand[ios >= match_threshold & iou >= 0.30]
-        } else {
-          cand[iou >= match_threshold]
-        }
-      } else {
-        matched <- integer(0)
-      }
-
-      if (length(matched) > 0L) {
-        alive[matched] <- FALSE
-        if (is_nmm) {
-          m_idx <- c(seed, matched)
-          out_x1[n_out] <- min(x1[m_idx])
-          out_y1[n_out] <- min(y1[m_idx])
-          out_x2[n_out] <- max(x2[m_idx])
-          out_y2[n_out] <- max(y2[m_idx])
-          out_cf[n_out] <- max(cf[m_idx])
-          if (has_conts) {
+    # The matching loop runs in C++ (sahi_greedy_cpp(), same rule as before): with
+    # thousands of candidates (e.g. a mosaic of a log stack) the R loop over seeds took
+    # most of the post-processing time.
+    g <- sahi_greedy_cpp(as.numeric(cls_df$xmin), as.numeric(cls_df$ymin),
+                         as.numeric(cls_df$xmax), as.numeric(cls_df$ymax),
+                         as.numeric(cls_df$conf), is_ios, as.numeric(match_threshold), is_nmm)
+    res_cls <- cls_df[g$seed, , drop = FALSE]
+    out_conts <- NULL
+    if (is_nmm) {
+      res_cls$xmin <- g$xmin
+      res_cls$ymin <- g$ymin
+      res_cls$xmax <- g$xmax
+      res_cls$ymax <- g$ymax
+      res_cls$conf <- g$conf
+      if (!is.null(res_cls$score)) res_cls$score <- res_cls$conf
+    }
+    if (has_conts) {
+      out_conts <- cls_conts[g$seed]
+      if (is_nmm) {
+        isf <- as.logical(cls_df$is_full)
+        sizes <- tabulate(g$group, nbins = length(g$seed))
+        merged_out <- which(sizes > 1L)
+        if (length(merged_out)) {
+          # members of each merged output, the seed first (it has the smallest index)
+          members <- split(seq_along(g$group), g$group)
+          for (o in merged_out) {
+            m_idx <- members[[as.character(o)]]
             m_cnts <- cls_conts[m_idx]
             merged_cnt <- NULL
-            if (isTRUE(isf[seed]) && is.matrix(m_cnts[[1]]) && nrow(m_cnts[[1]]) >= 3L) {
+            if (isTRUE(isf[m_idx[1]]) && is.matrix(m_cnts[[1]]) && nrow(m_cnts[[1]]) >= 3L) {
               merged_cnt <- m_cnts[[1]]
             } else {
               all_pts <- do.call(rbind, lapply(m_cnts, function(p) if (is.matrix(p) && nrow(p) >= 3L) p else NULL))
@@ -173,33 +141,12 @@
                 merged_cnt <- m_cnts[[1]]
               }
             }
-            out_conts[n_out] <- list(merged_cnt)
+            out_conts[o] <- list(merged_cnt)
           }
-        } else {
-          out_x1[n_out] <- bx1; out_y1[n_out] <- by1
-          out_x2[n_out] <- bx2; out_y2[n_out] <- by2
-          out_cf[n_out] <- cf[seed]
-          if (has_conts) out_conts[n_out] <- list(cls_conts[[seed]])
         }
-      } else {
-        out_x1[n_out] <- bx1; out_y1[n_out] <- by1
-        out_x2[n_out] <- bx2; out_y2[n_out] <- by2
-        out_cf[n_out] <- cf[seed]
-        if (has_conts) out_conts[n_out] <- list(cls_conts[[seed]])
       }
     }
-
-    idx_k <- keep_seeds[seq_len(n_out)]
-    res_cls <- cls_df[idx_k, , drop = FALSE]
-    if (is_nmm) {
-      res_cls$xmin <- out_x1[seq_len(n_out)]
-      res_cls$ymin <- out_y1[seq_len(n_out)]
-      res_cls$xmax <- out_x2[seq_len(n_out)]
-      res_cls$ymax <- out_y2[seq_len(n_out)]
-      res_cls$conf <- out_cf[seq_len(n_out)]
-      if (!is.null(res_cls$score)) res_cls$score <- res_cls$conf
-    }
-    list(df = res_cls, conts = if (has_conts) out_conts else NULL)
+    list(df = res_cls, conts = out_conts)
   }
   for (cls_idx in class_groups) {
     cls_df <- candidates_df[cls_idx, , drop = FALSE]
@@ -341,7 +288,7 @@
 #' This prevents small objects (seeds, aphids, stomata, seedlings) from vanishing when downscaled,
 #' and seamlessly unifies objects that cross tile seams.
 #'
-#' @param img An `image` object, file path, or 3D array.
+#' @param img An `image` object, a 3D array, or the path (or URL) of an image file.
 #' @param model YOLO ONNX model name or file path (e.g., `"yolo26n"`, `"yolov8s.onnx"`).
 #' @param slice_height Integer. Height of sliding window slices. Defaults to `640`.
 #' @param slice_width Integer. Width of sliding window slices. Defaults to `640`.
@@ -403,6 +350,13 @@
 #' @param plot Logical. Display global detections overlaid on the full image. Defaults to `TRUE`.
 #' @param verbose Logical. Show progress bar and tile metrics. Defaults to `TRUE`.
 #' @param imgsz Target input image resolution for YOLO inference (e.g., \code{640}, \code{960}, or \code{1024}). Default is \code{NULL}.
+#' @param first_plane Logical or numeric. Keeps only the objects on the first (front)
+#'   plane of the scene; see [image_detect_dl()]. The filter runs once, on the merged
+#'   detections of the whole image (not on each slice). Elongated images, such as
+#'   mosaics from [video_mosaic()], are processed in overlapping square windows.
+#'   Defaults to `FALSE`.
+#' @param output,width,height,units,dpi Save the image with the overlay of the result;
+#'   see [image_detect_dl()]. By default the file has the size of the analysed image.
 #' @param ... Additional arguments passed to [image_detect_dl()]. `col` (a single color, a vector of colors, or a
 #'   vector named by class) and `lwd` (box line width, default `2`) are also used to draw the plot.
 #'
@@ -458,7 +412,18 @@ image_detect_sahi <- function(img,
                               plot = TRUE,
                               verbose = TRUE,
                               imgsz = NULL,
+                              first_plane = FALSE,
+                              output = NULL,
+                              width = NULL,
+                              height = NULL,
+                              units = c("px", "in", "cm", "mm"),
+                              dpi = 300,
                               ...) {
+  img <- .dl_read_img(img)
+  # `output`: run the analysis without it and save the overlay of the result
+  if (!is.null(output)) {
+    return(.dl_call_and_save(sys.function(), match.call(), environment(), list(...)))
+  }
   dots <- list(...)
   if (is.null(imgsz)) {
     if ("imgz" %in% names(dots)) imgsz <- dots$imgz
@@ -618,7 +583,6 @@ image_detect_sahi <- function(img,
         classes = classes,
         plot = FALSE,
         verbose = FALSE,
-        save_image = FALSE,
         imgsz = imgsz,
         ...
       ),
@@ -707,6 +671,14 @@ image_detect_sahi <- function(img,
       size_mode = size_mode
     )
     final_df <- f_res$boxes
+  }
+
+  # First plane: decided once on the merged boxes over the whole image (not per slice)
+  if (isTRUE(verbose) && is.finite(.first_plane_separation(first_plane))) cli::cli_progress_done()
+  keep_fp <- .sahi_first_plane(im, final_df, first_plane, dots, verbose)
+  if (length(keep_fp) < nrow(final_df)) {
+    final_df <- final_df[keep_fp, , drop = FALSE]
+    rownames(final_df) <- NULL
   }
 
   # Summaries
@@ -948,7 +920,18 @@ image_segment_sahi <- function(img,
                                plot = TRUE,
                                verbose = TRUE,
                                imgsz = NULL,
+                               first_plane = FALSE,
+                               output = NULL,
+                               width = NULL,
+                               height = NULL,
+                               units = c("px", "in", "cm", "mm"),
+                               dpi = 300,
                                ...) {
+  img <- .dl_read_img(img)
+  # `output`: run the analysis without it and save the overlay of the result
+  if (!is.null(output)) {
+    return(.dl_call_and_save(sys.function(), match.call(), environment(), list(...)))
+  }
   # Box outline width: `lwd` when given; otherwise 2 (the default lwd = 1 is meant for
   # mask contours and would draw very thin boxes)
   box_lwd <- if (missing(lwd) || is.null(lwd) || all(is.na(lwd))) 2 else lwd
@@ -1269,6 +1252,15 @@ image_segment_sahi <- function(img,
     final_conts <- f_res$contours
   }
 
+  # First plane: decided once on the merged instances over the whole image (not per slice)
+  if (isTRUE(verbose) && is.finite(.first_plane_separation(first_plane))) cli::cli_progress_done()
+  keep_fp <- .sahi_first_plane(im, final_df, first_plane, dots, verbose)
+  if (length(keep_fp) < nrow(final_df)) {
+    final_df <- final_df[keep_fp, , drop = FALSE]
+    rownames(final_df) <- NULL
+    if (length(final_conts)) final_conts <- final_conts[keep_fp]
+  }
+
   c_names <- if (!is.null(final_df$class_name)) final_df$class_name else if (!is.null(final_df$label)) final_df$label else rep("object", nrow(final_df))
   tbl <- table(c_names)
   counts <- setNames(as.integer(tbl), names(tbl))
@@ -1408,4 +1400,18 @@ image_segment_sahi <- function(img,
   }
 
   invisible(final_df)
+}
+
+# First-plane filter for the SAHI functions: indices of the merged boxes kept (all of them
+# when `first_plane` is FALSE). Runtime options come from `...` as in the slices.
+.sahi_first_plane <- function(im, boxes, first_plane, dots, verbose) {
+  n <- if (is.data.frame(boxes)) nrow(boxes) else 0L
+  sep <- .first_plane_separation(first_plane)
+  if (!is.finite(sep) || n == 0L) return(seq_len(n))
+  .first_plane_image(im, boxes, sep,
+                     engine = if (!is.null(dots$engine)) dots$engine[1] else "gpu",
+                     threads = if (!is.null(dots$threads)) dots$threads else 0,
+                     device_id = if (!is.null(dots$device_id)) dots$device_id else -1,
+                     dir = if (!is.null(dots$dir)) dots$dir else pliman_model_dir(),
+                     verbose = verbose)
 }

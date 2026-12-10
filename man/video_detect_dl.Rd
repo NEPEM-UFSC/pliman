@@ -99,6 +99,10 @@ video_detect_dl(
   bitrate = NULL,
   first_plane = FALSE,
   first_plane_every = 1L,
+  first_plane_hold = 10L,
+  depth_view = FALSE,
+  depth_alpha = 1,
+  depth_palette = "Inferno",
   ...
 )
 
@@ -196,6 +200,10 @@ video_detect(
   bitrate = NULL,
   first_plane = FALSE,
   first_plane_every = 1L,
+  first_plane_hold = 10L,
+  depth_view = FALSE,
+  depth_alpha = 1,
+  depth_palette = "Inferno",
   ...
 )
 }
@@ -500,6 +508,35 @@ one inferred frame out of \code{first_plane_every} and reused for the following 
 which speeds up the filter roughly by that factor. Values of 2-5 suit videos in
 which the camera moves slowly relative to the frame rate; with fast motion the
 boxes drift away from the reused depth map. Defaults to \code{1} (every inferred frame).}
+
+\item{first_plane_hold}{Integer. With \code{first_plane}, the number of consecutive inferred
+frames in which the filter stays on after the separation between the planes drops
+below the threshold (e.g. a frame in which the depth model blurs the gap between
+the stacks). Meanwhile, only objects at least as near as the front plane of the last
+well-separated frame are kept, so objects behind do not reappear for a few frames.
+Higher values bridge longer drops, at the risk of holding the filter while the
+camera has already moved to a single face, where objects nearer the camera are
+still kept. \code{0} switches the filter off as soon as the separation drops. Defaults
+to \code{10}.}
+
+\item{depth_view}{Logical. If \code{TRUE}, the displayed and saved frames show the Depth
+Anything V2 disparity map (near = last colour of \code{depth_palette}) instead of the RGB
+frame, with the detections, tracks, ROI and HUD drawn over it. With \code{first_plane},
+the map is the one the filter used, so the video shows why each object was kept or
+discarded; without it, the depth model is run only for the view (and also works with
+\code{detect = FALSE}). The map is refreshed every \code{first_plane_every * infer_every}
+frames. With \code{roi} in \code{roi_mode = "crop"}, the depth covers the crop and the rest of
+the frame is shown darkened. Colours follow the 2nd-98th percentiles of each map,
+smoothed over time to avoid flicker. Running the depth model in every frame costs
+about as much as a second network, depending on the hardware (GPU gains require a
+supported device). Recorded detections are not affected. Defaults to \code{FALSE}.}
+
+\item{depth_alpha}{Numeric in (0, 1]. Opacity of the depth map in \code{depth_view}: \code{1}
+(default) shows only the depth; lower values blend it over the RGB frame.}
+
+\item{depth_palette}{Palette of \code{depth_view}: a name accepted by
+\code{\link[grDevices:hcl.colors]{grDevices::hcl.colors()}} (e.g. \code{"Inferno"} (default), \code{"Viridis"}, \code{"Mako"},
+\code{"Spectral"}) or a vector of colours, from far to near.}
 
 \item{...}{Additional arguments passed to graphics plotting functions or aliases
 (\code{camera}, \code{cam}, \code{device}, \code{infer}, \code{inference}, \code{save}, \code{return_df}, \code{return_detections}).}

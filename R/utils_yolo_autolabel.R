@@ -176,7 +176,7 @@
                                              task = "segment",
                                              label = "object",
                                              class_id = 0L,
-                                             conf_threshold = 0.50,
+                                             conf_threshold = 0.70,
                                              radius = NULL,
                                              min_dist = 12,
                                              max_objects = NULL,
@@ -194,7 +194,8 @@
                                              total_classes = 1L,
                                              next_class_name = NULL,
                                              prior_boxes = NULL,
-                                             prior_polygons = NULL) {
+                                             prior_polygons = NULL,
+                                             max_prototypes = 48L) {
   if (is.null(pre_proto) && !is.null(latest_proto)) {
     pre_proto <- latest_proto
   }
@@ -222,6 +223,13 @@
 
   deleted_centers <- list()
   curr_conf <- conf_threshold
+  # Effort counters returned to the caller (used by the annotation log of
+  # yolo_dataset_export()): instances removed, boxes drawn, threshold changes
+  # and seconds spent re-running SAM 2.1 inside this review.
+  rv_stats <- list(removed = 0L, added = 0L, threshold_changes = 0L, infer_sec = 0)
+  # Boxes drawn with `a` in this review; they survive a threshold change (`t`).
+  drawn_boxes <- NULL
+  drawn_polys <- list()
 
   repeat {
     n_inst <- if (identical(task, "segment") && length(r_polys) > 0L) length(r_polys) else nrow(r_boxes)
@@ -247,9 +255,9 @@
     cli::cli_bullets(c(
       "*" = paste0(cli::col_green("[Enter] / c"), ": Accept detections and proceed to {next_prompt}"),
       "*" = paste0(cli::col_green("r"), ": Remove false positives (click on masks/boxes to delete, <Esc> when done)"),
-      "*" = paste0(cli::col_green("a"), ": Add missed boxes (click 2 opposite corners per box, <Esc> when done)"),
+      "*" = paste0(cli::col_green("a"), ": Add missed boxes (click 2 opposite corners per box, <Esc> when done; proposals are kept, the boxes also update the memory)"),
       "*" = paste0(cli::col_green("t <val>"), ": Adjust confidence threshold (e.g. {.code t 0.70} or {.code t 0.50})"),
-      "*" = paste0(cli::col_green("s"), ": Sample again (clear exemplars and re-click points for this class)"),
+      "*" = paste0(cli::col_green("s"), ": Sample again (re-click exemplars and re-run PerSAM on this image; the memory is kept)"),
       "*" = paste0(cli::col_green("skip"), ": Skip / discard detections for this class and proceed to {next_prompt}"),
       "*" = paste0(cli::col_green("q"), ": Quit / finish model fitting now with completed images")
     ))
@@ -266,7 +274,8 @@
         polygons = r_polys,
         points = curr_points,
         conf = curr_conf,
-        prototypes = pre_proto
+        prototypes = pre_proto,
+        stats = rv_stats
       ))
     }
 
@@ -281,12 +290,13 @@
         polygons = list(),
         points = NULL,
         conf = curr_conf,
-        prototypes = pre_proto
+        prototypes = pre_proto,
+        stats = rv_stats
       ))
     }
 
     if (ans %in% c("s", "sample", "resample", "retry")) {
-      return(list(action = "resample"))
+      return(list(action = "resample", stats = rv_stats))
     }
 
     if (ans %in% c("q", "quit", "stop", "abort")) {
@@ -296,7 +306,8 @@
         polygons = r_polys,
         points = curr_points,
         conf = curr_conf,
-        prototypes = pre_proto
+        prototypes = pre_proto,
+        stats = rv_stats
       ))
     }
 
@@ -380,6 +391,7 @@
             r_polys <- r_polys[-remove_idx]
           }
 
+          rv_stats$removed <- rv_stats$removed + length(remove_idx)
           cli::cli_alert_success("Removed {length(remove_idx)} instance(s). {if (identical(task, 'segment') && length(r_polys) > 0L) length(r_polys) else nrow(r_boxes)} remaining.")
           .render_fewshot_review_plot(
             im = curr_im,
@@ -476,21 +488,28 @@
       }
 
       add_pts <- if (length(add_pts_x) > 0L) list(x = add_pts_x, y = add_pts_y) else NULL
+      rv_stats$added <- rv_stats$added + n_added
 
       if (!is.null(add_pts) && length(add_pts$x) > 0L) {
         new_coords <- cbind(x = add_pts$x, y = add_pts$y)
         curr_points <- if (!is.null(curr_points)) rbind(curr_points, new_coords) else new_coords
         manual_df <- if (length(manual_boxes_list) > 0L) do.call(rbind, manual_boxes_list) else data.frame()
 
+        # `a` only adds the drawn boxes: the current proposals are kept as they
+        # are, so instances removed with `r` do not come back. The added boxes
+        # still teach the prototype memory, which is used on the next images;
+        # PerSAM is re-run on this image only with `s` (new clicks) or `t`.
         cli::cli_progress_step(
-          msg = "Re-evaluating SAM 2.1 with {nrow(new_coords)} added exemplar(s) [{toupper(engine)}]... ",
-          msg_done = "SAM 2.1 re-evaluation complete"
+          msg = "Adding {nrow(new_coords)} box(es) to the prototype memory [{toupper(engine)}]... ",
+          msg_done = "Prototype memory updated"
         )
+        t_inf <- Sys.time()
         new_pres <- tryCatch({
           .run_persam(
             mat = c_num_arr,
             exemplar_points = new_coords,
             precomputed_prototypes = pre_proto,
+            max_prototypes = max_prototypes,
             sim_threshold = curr_conf,
             min_dist = min_dist,
             max_objects = max_objects,
@@ -500,114 +519,41 @@
             device_id = device_id,
             fill_hull = TRUE,
             verbose = FALSE,
-            mask = (identical(task, "segment"))
+            mask = FALSE
           )
         }, error = function(e) NULL)
-
+        rv_stats$infer_sec <- rv_stats$infer_sec + as.numeric(difftime(Sys.time(), t_inf, units = "secs"))
         cli::cli_progress_done()
 
         if (!is.null(new_pres) && !is.null(new_pres$prototypes)) {
-          pre_proto <- .compact_prototypes(new_pres$prototypes, max_protos = 8L)
+          pre_proto <- .compact_prototypes(new_pres$prototypes, max_protos = max_prototypes)
         }
 
-        nbx <- data.frame(
-          xmin = numeric(0), ymin = numeric(0), xmax = numeric(0), ymax = numeric(0),
-          conf = numeric(0), class_id = integer(0), class_name = character(0),
-          stringsAsFactors = FALSE
-        )
-        npl <- list()
-
-        if (!is.null(new_pres) && nrow(new_pres$boxes) > 0L) {
-          nbx <- data.frame(
-            xmin = as.numeric(new_pres$boxes$xmin),
-            ymin = as.numeric(new_pres$boxes$ymin),
-            xmax = as.numeric(new_pres$boxes$xmax),
-            ymax = as.numeric(new_pres$boxes$ymax),
-            conf = round(as.numeric(new_pres$boxes$score), 3),
-            class_id = as.integer(class_id),
-            class_name = label,
-            label = label,
-            stringsAsFactors = FALSE
-          )
-          for (ci in seq_along(new_pres$contours)) {
-            cnt <- new_pres$contours[[ci]]
-            if (is.matrix(cnt) && nrow(cnt) >= 3L) {
-              gx <- cnt[, 1] / cw; gy <- cnt[, 2] / ch
-              if (length(gx) > 32L) {
-                idx <- round(seq(1, length(gx), length.out = 32))
-                gx <- gx[idx]; gy <- gy[idx]
-              }
-              npl[[ci]] <- as.vector(rbind(gx, gy))
-            }
-          }
+        # The drawn boxes take priority: a proposal whose center falls inside a
+        # drawn box is replaced by it.
+        keep_auto <- rep(TRUE, nrow(r_boxes))
+        for (ai in seq_len(nrow(r_boxes))) {
+          acx <- (r_boxes$xmin[ai] + r_boxes$xmax[ai]) / 2
+          acy <- (r_boxes$ymin[ai] + r_boxes$ymax[ai]) / 2
+          keep_auto[ai] <- !any(acx >= manual_df$xmin & acx <= manual_df$xmax &
+                                  acy >= manual_df$ymin & acy <= manual_df$ymax)
         }
-
-        # Seamlessly merge previous r_boxes with newly detected boxes
-        if (nrow(r_boxes) > 0L) {
-          keep_old <- rep(TRUE, nrow(r_boxes))
-          for (oi in seq_len(nrow(r_boxes))) {
-            ocx <- (r_boxes$xmin[oi] + r_boxes$xmax[oi]) / 2
-            ocy <- (r_boxes$ymin[oi] + r_boxes$ymax[oi]) / 2
-            for (ni in seq_len(nrow(nbx))) {
-              ncx <- (nbx$xmin[ni] + nbx$xmax[ni]) / 2
-              ncy <- (nbx$ymin[ni] + nbx$ymax[ni]) / 2
-              if (((ocx - ncx)^2 + (ocy - ncy)^2) < (min(cw, ch) * 0.04)^2) {
-                keep_old[oi] <- FALSE
-                break
-              }
-            }
-          }
-          if (any(keep_old)) {
-            nbx <- rbind(r_boxes[keep_old, , drop = FALSE], nbx)
-            if (length(r_polys) > 0L) {
-              npl <- c(r_polys[keep_old[seq_along(r_polys)]], npl)
-            }
-          }
+        all_cols <- union(names(r_boxes), names(manual_df))
+        fill_cols <- function(d) {
+          for (nm in setdiff(all_cols, names(d))) d[[nm]] <- rep(NA, nrow(d))
+          d[, all_cols, drop = FALSE]
         }
-
-        # The user's manually drawn 2-point boxes take absolute priority!
-        if (nrow(manual_df) > 0L) {
-          keep_auto <- rep(TRUE, nrow(nbx))
-          for (ai in seq_len(nrow(nbx))) {
-            acx <- (nbx$xmin[ai] + nbx$xmax[ai]) / 2
-            acy <- (nbx$ymin[ai] + nbx$ymax[ai]) / 2
-            for (mi in seq_len(nrow(manual_df))) {
-              mb <- manual_df[mi, ]
-              if (acx >= mb$xmin && acx <= mb$xmax && acy >= mb$ymin && acy <= mb$ymax) {
-                keep_auto[ai] <- FALSE
-                break
-              }
-            }
-          }
-          nbx <- rbind(nbx[keep_auto, , drop = FALSE], manual_df)
-          if (length(manual_polys_list) > 0L) {
-            npl <- c(npl[keep_auto[seq_along(npl)]], manual_polys_list)
-          }
+        if (length(r_polys) > 0L) {
+          r_polys <- r_polys[keep_auto[seq_along(r_polys)]]
         }
-
-        # Filter any previously deleted centers
-        if (length(deleted_centers) > 0L && nrow(nbx) > 0L) {
-          keep_idx <- rep(TRUE, nrow(nbx))
-          for (bi in seq_len(nrow(nbx))) {
-            bc_x <- (nbx$xmin[bi] + nbx$xmax[bi]) / 2
-            bc_y <- (nbx$ymin[bi] + nbx$ymax[bi]) / 2
-            for (dc in deleted_centers) {
-              if (((bc_x - dc[1])^2 + (bc_y - dc[2])^2) < (min(cw, ch) * 0.04)^2) {
-                keep_idx[bi] <- FALSE
-                break
-              }
-            }
-          }
-          nbx <- nbx[keep_idx, , drop = FALSE]
-          if (length(npl) > 0L) {
-            npl <- npl[keep_idx[seq_along(npl)]]
-          }
+        if (length(manual_polys_list) > 0L) {
+          r_polys <- c(r_polys, manual_polys_list)
         }
+        r_boxes <- rbind(fill_cols(r_boxes[keep_auto, , drop = FALSE]), fill_cols(manual_df))
+        drawn_boxes <- if (is.null(drawn_boxes)) manual_df else rbind(drawn_boxes, manual_df)
+        drawn_polys <- c(drawn_polys, manual_polys_list)
 
-        r_boxes <- nbx
-        r_polys <- npl
-
-        cli::cli_alert_success("Model updated! {if (identical(task, 'segment') && length(r_polys) > 0L) length(r_polys) else nrow(r_boxes)} total instance(s) detected.")
+        cli::cli_alert_success("Added {n_added} box(es). {if (identical(task, 'segment') && length(r_polys) > 0L) length(r_polys) else nrow(r_boxes)} total instance(s).")
         .render_fewshot_review_plot(
           im = curr_im,
           boxes = r_boxes,
@@ -642,15 +588,18 @@
 
       if (!is.na(new_val) && new_val > 0 && new_val < 1) {
         curr_conf <- new_val
+        rv_stats$threshold_changes <- rv_stats$threshold_changes + 1L
         cli::cli_progress_step(
           msg = "Re-evaluating detections with threshold = {curr_conf} [{toupper(engine)}]... ",
           msg_done = "Threshold update complete"
         )
+        t_inf <- Sys.time()
         new_pres <- tryCatch({
           .run_persam(
             mat = c_num_arr,
             exemplar_points = curr_points,
             precomputed_prototypes = pre_proto,
+            max_prototypes = max_prototypes,
             sim_threshold = curr_conf,
             min_dist = min_dist,
             max_objects = max_objects,
@@ -663,6 +612,7 @@
             mask = (identical(task, "segment"))
           )
         }, error = function(e) NULL)
+        rv_stats$infer_sec <- rv_stats$infer_sec + as.numeric(difftime(Sys.time(), t_inf, units = "secs"))
 
         cli::cli_progress_done()
 
@@ -714,6 +664,28 @@
         } else {
           r_boxes <- data.frame()
           r_polys <- list()
+        }
+
+        # Boxes drawn with `a` are kept: they replace any proposal centered inside them
+        if (!is.null(drawn_boxes) && nrow(drawn_boxes) > 0L) {
+          if (nrow(r_boxes) > 0L) {
+            keep_auto <- vapply(seq_len(nrow(r_boxes)), function(ai) {
+              acx <- (r_boxes$xmin[ai] + r_boxes$xmax[ai]) / 2
+              acy <- (r_boxes$ymin[ai] + r_boxes$ymax[ai]) / 2
+              !any(acx >= drawn_boxes$xmin & acx <= drawn_boxes$xmax &
+                     acy >= drawn_boxes$ymin & acy <= drawn_boxes$ymax)
+            }, logical(1))
+            if (length(r_polys) > 0L) r_polys <- r_polys[keep_auto[seq_along(r_polys)]]
+            all_cols <- union(names(r_boxes), names(drawn_boxes))
+            fill_cols <- function(d) {
+              for (nm in setdiff(all_cols, names(d))) d[[nm]] <- rep(NA, nrow(d))
+              d[, all_cols, drop = FALSE]
+            }
+            r_boxes <- rbind(fill_cols(r_boxes[keep_auto, , drop = FALSE]), fill_cols(drawn_boxes))
+          } else {
+            r_boxes <- drawn_boxes
+          }
+          if (length(drawn_polys) > 0L) r_polys <- c(r_polys, drawn_polys)
         }
 
         cli::cli_alert_success("Updated threshold to {curr_conf}. {if (identical(task, 'segment') && length(r_polys) > 0L) length(r_polys) else nrow(r_boxes)} instance(s) detected.")
@@ -772,7 +744,7 @@
 #'   or uses the respective elements from `points` if a list is provided.
 #' @param task Target task: `"segment"` (instance segmentation polygons and masks) or
 #'   `"detect"` (bounding boxes). Defaults to `"segment"`.
-#' @param conf_threshold Numeric scalar between 0 and 1 specifying detection confidence/similarity threshold. Defaults to `0.50` (or `0.25` for adaptive).
+#' @param conf_threshold Numeric scalar between 0 and 1 specifying detection confidence/similarity threshold. Defaults to `0.70` for SAM/PerSAM (values above 0.4 become `0.25` for `method = "adaptive"`).
 #' @param radius Optional estimated radius in pixels for target objects. If `NULL` (default),
 #'   automatically detected from exemplar edge gradients.
 #' @param min_dist Minimum distance in pixels between detected instances. Defaults to `12`.
@@ -811,7 +783,7 @@ yolo_fewshot_fit <- function(img,
                              sample = NULL,
                              label = "object",
                              task = c("segment", "detect"),
-                             conf_threshold = 0.50,
+                             conf_threshold = 0.70,
                              radius = NULL,
                              min_dist = 12,
                              min_area = NULL,
@@ -1405,7 +1377,7 @@ yolo_fewshot_fit <- function(img,
             min_area = if (length(all_min_areas) > 0) min(all_min_areas, na.rm = TRUE) else 10.0,
             max_area = if (length(all_max_areas) > 0) max(all_max_areas, na.rm = TRUE) else 500.0
           ),
-          max_protos = 8L
+          max_protos = 48L
         )
         all_prototypes_sem <- c_p$semantic
         all_prototypes_hr0 <- c_p$hr0
@@ -2017,7 +1989,7 @@ c.yolo_fewshot_model <- function(...) {
         mat = image_data(im_k),
         exemplar_points = pts_k,
         precomputed_prototypes = NULL,
-        sim_threshold = if (!is.null(model$conf_threshold)) model$conf_threshold else 0.5,
+        sim_threshold = if (!is.null(model$conf_threshold)) model$conf_threshold else 0.70,
         min_dist = 12,
         feat_res = 256L,
         engine = used_eng,
@@ -2048,7 +2020,7 @@ c.yolo_fewshot_model <- function(...) {
         min_area = if (length(all_min_a) > 0) min(all_min_a, na.rm = TRUE) else 10.0,
         max_area = if (length(all_max_a) > 0) max(all_max_a, na.rm = TRUE) else 500.0
       ),
-      max_protos = 8L
+      max_protos = 48L
     )
   }
   model

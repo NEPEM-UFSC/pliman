@@ -180,7 +180,8 @@
 #' the call is repeated on the CPU. The estimate can be changed with
 #' `options(pliman.panoptic_vram_mb = ...)`.
 #'
-#' @param img An `Image` object, a 3D array, a path to an image file, or a list of these.
+#' @param img An `Image` object, a 3D array, the path (or URL) of an image file, or a list of
+#'   these. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a panoptic ONNX file. Defaults to
 #'   `"mask2former-swin-t"` (COCO-Panoptic, 133 classes, ~193 MB).
 #' @param type Coloring of the overlay: `"class"` (default; one color per class, with
@@ -279,6 +280,7 @@ image_panoptic_dl <- function(img,
                               plot = TRUE,
                               dir = pliman_model_dir(),
                               ...) {
+  img <- .dl_read_img(img)
   type <- match.arg(type)
   engine <- match.arg(engine)
   label_style <- match.arg(label_style)

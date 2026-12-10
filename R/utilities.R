@@ -528,31 +528,32 @@ correct_coords <- function(coords, nrowimg, ncolimg, nrow, ncol){
 
 
 
-check_mapview <- function() {
-  packages <- c("mapview", "mapedit", "leaflet", "leafem")
-  missing <- packages[!vapply(packages, requireNamespace, logical(1), quietly = TRUE)]
-
-  if (length(missing) > 0) {
-    if (interactive()) {
-      msg <- cli::cli_alert_danger(
-        "The following packages are required to use {.arg viewer = 'mapview'}: {.pkg {missing}}"
-      )
-      inst <- switch(menu(
-        c("Yes", "No"),
-        title = paste0(msg, "\nDo you want to install them now?")
-      ), "yes", "no")
-
-      if (inst == "yes") {
-        cli::cli_alert_info("Installing packages: {.pkg {missing}}")
-        install.packages(missing, quiet = TRUE)
-      } else {
-        cli::cli_alert_warning("To use {.arg viewer = 'mapview'}, please install: {.pkg {missing}}")
-      }
-
-    } else {
-      cli::cli_alert_warning("To use {.arg viewer = 'mapview'}, install the following packages: {.pkg {missing}}")
+# Checks (without loading them) that the packages of the interactive map viewer are
+# installed. Called by each function right where it uses them, never at package load.
+# With `viewer` not "mapview" nothing is checked. Interactively, offers to install the
+# missing packages; otherwise (or if the user declines) stops with an informative error.
+check_mapview <- function(pkgs = c("mapview", "mapedit", "leaflet", "leafem"), viewer = NULL) {
+  if (!is.null(viewer) && !identical(as.character(viewer[[1]]), "mapview")) {
+    return(invisible(TRUE))
+  }
+  is_inst <- function(p) nzchar(system.file(package = p))
+  missing <- pkgs[!vapply(pkgs, is_inst, logical(1))]
+  if (!length(missing)) return(invisible(TRUE))
+  if (interactive()) {
+    cli::cli_alert_danger("The interactive map viewer needs the package{?s} {.pkg {missing}}, not installed.")
+    inst <- utils::menu(c("Yes", "No"), title = "Do you want to install them now?")
+    if (identical(inst, 1L)) {
+      cli::cli_alert_info("Installing {.pkg {missing}}")
+      utils::install.packages(missing, quiet = TRUE)
+      missing <- missing[!vapply(missing, is_inst, logical(1))]
+      if (!length(missing)) return(invisible(TRUE))
     }
   }
+  cli::cli_abort(c(
+    "The interactive map viewer needs the package{?s} {.pkg {missing}}.",
+    "i" = "Install with {.code install.packages(c({paste0('\"', missing, '\"', collapse = ', ')}))}.",
+    "i" = "Where available, {.code viewer = \"base\"} plots without them."
+  ))
 }
 
 

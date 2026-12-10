@@ -41,11 +41,17 @@ image_detect_sahi(
   plot = TRUE,
   verbose = TRUE,
   imgsz = NULL,
+  first_plane = FALSE,
+  output = NULL,
+  width = NULL,
+  height = NULL,
+  units = c("px", "in", "cm", "mm"),
+  dpi = 300,
   ...
 )
 }
 \arguments{
-\item{img}{An \code{image} object, file path, or 3D array.}
+\item{img}{An \code{image} object, a 3D array, or the path (or URL) of an image file.}
 
 \item{model}{YOLO ONNX model name or file path (e.g., \code{"yolo26n"}, \code{"yolov8s.onnx"}).}
 
@@ -142,6 +148,15 @@ class share one color, with a different color for each class.}
 \item{verbose}{Logical. Show progress bar and tile metrics. Defaults to \code{TRUE}.}
 
 \item{imgsz}{Target input image resolution for YOLO inference (e.g., \code{640}, \code{960}, or \code{1024}). Default is \code{NULL}.}
+
+\item{first_plane}{Logical or numeric. Keeps only the objects on the first (front)
+plane of the scene; see \code{\link[=image_detect_dl]{image_detect_dl()}}. The filter runs once, on the merged
+detections of the whole image (not on each slice). Elongated images, such as
+mosaics from \code{\link[=video_mosaic]{video_mosaic()}}, are processed in overlapping square windows.
+Defaults to \code{FALSE}.}
+
+\item{output, width, height, units, dpi}{Save the image with the overlay of the result;
+see \code{\link[=image_detect_dl]{image_detect_dl()}}. By default the file has the size of the analysed image.}
 
 \item{...}{Additional arguments passed to \code{\link[=image_detect_dl]{image_detect_dl()}}. \code{col} (a single color, a vector of colors, or a
 vector named by class) and \code{lwd} (box line width, default \code{2}) are also used to draw the plot.}

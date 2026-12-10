@@ -34,7 +34,8 @@ image_panoptic_dl(
 )
 }
 \arguments{
-\item{img}{An \code{Image} object, a 3D array, a path to an image file, or a list of these.}
+\item{img}{An \code{Image} object, a 3D array, the path (or URL) of an image file, or a list of
+these. A character vector of paths is processed in batch, as a list.}
 
 \item{model}{Model name or path to a panoptic ONNX file. Defaults to
 \code{"mask2former-swin-t"} (COCO-Panoptic, 133 classes, ~193 MB).}

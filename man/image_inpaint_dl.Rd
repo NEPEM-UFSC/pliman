@@ -20,7 +20,7 @@ image_inpaint_dl(
 )
 }
 \arguments{
-\item{img}{An \code{Image} object, matrix, or file path to the input image.}
+\item{img}{An \code{Image} object, matrix, or the path (or URL) of the input image file.}
 
 \item{mask}{An \code{Image} object, binary matrix, or file path where foreground (1/TRUE) indicates the area to inpaint.}
 

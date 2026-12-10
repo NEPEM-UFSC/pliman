@@ -185,7 +185,7 @@ view.default <- function(x, ...) {
 #' img <- image_import(image_pliman("sev_leaf.jpg"))
 #' view(img)
 view.image <- function(x, viewer = get_pliman_viewer(), ...) {
-  if (missing(viewer) && requireNamespace("mapview", quietly = TRUE)) {
+  if (missing(viewer) && nzchar(system.file(package = "mapview"))) {
     viewer <- "mapview"
   } else {
     viewer_opt <- c("base", "mapview")

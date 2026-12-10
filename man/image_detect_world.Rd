@@ -38,7 +38,8 @@ image_detect_world(
 )
 }
 \arguments{
-\item{img}{An \code{Image} object, a 2D/3D numeric array, a path to an image file, or a list of images.}
+\item{img}{An \code{Image} object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+list of images. A character vector of paths is processed in batch, as a list.}
 
 \item{classes}{A character vector of object classes or a comma-separated string (e.g. \code{c("dog", "frisbee")}).}
 

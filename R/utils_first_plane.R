@@ -90,7 +90,7 @@
 # Resolve the Depth Anything V2 model once per run. `every`: the depth map is estimated
 # on one inferred frame out of `every` and reused in between.
 .first_plane_ctx <- function(dir, threads, use_gpu, device_id, lib_path, every = 1L,
-                             long_side = 308L) {
+                             long_side = 308L, hold = 10L) {
   model_file <- pliman_download_model(model = .resolve_model_name("depth-anything-v2"), dir = dir)
   env <- new.env(parent = emptyenv())
   env$model_file <- model_file
@@ -111,7 +111,9 @@
   env$active <- FALSE
   env$hysteresis <- 0.85
   env$off_run <- 0L
-  env$hold_off <- 5L
+  # Filter calls (inferred frames) in which the last front-plane level is kept after the
+  # split weakens, before the filter switches off (see `first_plane_hold`).
+  env$hold_off <- max(0L, as.integer(hold))
   env$front_min <- NULL
   env$last_kept <- NULL
   env
@@ -151,6 +153,7 @@
     dm <- .first_plane_depth(bm, w, h, ctx, is_frame = is_frame)
     ctx$cache <- dm
     ctx$age <- 0L
+    ctx$cache_id <- (if (is.null(ctx$cache_id)) 0L else ctx$cache_id) + 1L
   }
   ctx$age <- ctx$age + 1L
   b <- boxes[, 1:4, drop = FALSE]
@@ -214,6 +217,75 @@
   which(keep)
 }
 
+# Colour lookup table (raw RGB triplets) for the depth view of video_detect_dl().
+.depth_view_lut <- function(palette = "Inferno", n = 256L) {
+  cols <- if (length(palette) > 1L) {
+    grDevices::colorRampPalette(palette)(n)
+  } else {
+    tryCatch(grDevices::hcl.colors(n, palette),
+             error = function(e) cli::cli_abort(c(
+               "{.arg depth_palette} must be a palette name of {.fn grDevices::hcl.colors} or a vector of colours.",
+               "i" = "e.g. {.val Inferno}, {.val Viridis}, {.val Mako}, {.val Spectral} or {.code c(\"black\", \"white\")}."
+             )))
+  }
+  as.raw(grDevices::col2rgb(cols))
+}
+
+# Replace, in place, the frame buffer `bm` (dim c(3, w, h)) by the colour-mapped
+# disparity (near = last colour of the palette). `region` (x1, y1, x2, y2) is the part of
+# the frame the depth covers: the ROI crop on inferred frames, NULL to reuse the last
+# one. The depth map of the first-plane filter is reused when it was estimated on this
+# frame; otherwise it is estimated here, at most once every `refresh` frames. The colour
+# range follows the 2nd-98th percentiles of the map, smoothed over time so the colours
+# do not flicker between frames.
+.first_plane_paint <- function(bm, w, h, ctx, region = NULL, frame = 0L, refresh = 1L,
+                               alpha = 1, dim_outside = 0.35) {
+  if (!is.null(region)) ctx$paint_region <- as.integer(region)
+  region <- ctx$paint_region
+  if (is.null(region)) region <- c(0L, 0L, as.integer(w), as.integer(h))
+  rw <- region[3] - region[1]
+  rh <- region[4] - region[2]
+  if (rw < 2L || rh < 2L) return(invisible(FALSE))
+  dm <- ctx$cache
+  cid <- if (is.null(ctx$cache_id)) 0L else ctx$cache_id
+  stale <- is.null(dm) || dm$w != rw || dm$h != rh
+  if (!stale && identical(cid, ctx$paint_id)) {
+    # same map as the last painted frame: refresh it every `refresh` frames
+    stale <- (frame - (if (is.null(ctx$paint_frame)) -Inf else ctx$paint_frame)) >= refresh
+  }
+  if (stale) {
+    full <- region[1] == 0L && region[2] == 0L && rw == w && rh == h
+    feed <- if (full) bm else crop_bgr_cpp(bm, region[1], region[2], region[3], region[4])
+    dm <- .first_plane_depth(feed, rw, rh, ctx)
+    ctx$cache <- dm
+    # the filter of the next inferred frame estimates its own map
+    ctx$age <- ctx$every
+    cid <- cid + 1L
+    ctx$cache_id <- cid
+  }
+  if (!identical(cid, ctx$paint_id)) {
+    d <- dm$depth
+    d <- d[is.finite(d)]
+    if (length(d) > 20000L) d <- d[seq.int(1L, length(d), length.out = 20000L)]
+    if (length(d)) {
+      q <- stats::quantile(d, c(0.02, 0.98), names = FALSE)
+      if (is.null(ctx$paint_lo)) {
+        ctx$paint_lo <- q[1]
+        ctx$paint_hi <- q[2]
+      } else {
+        ctx$paint_lo <- 0.8 * ctx$paint_lo + 0.2 * q[1]
+        ctx$paint_hi <- 0.8 * ctx$paint_hi + 0.2 * q[2]
+      }
+    }
+    ctx$paint_id <- cid
+    ctx$paint_frame <- frame
+  }
+  if (is.null(ctx$paint_lo)) return(invisible(FALSE))
+  depth_paint_rgb_cpp(bm, dm$depth, region[1], region[2], rw, rh, ctx$lut,
+                      ctx$paint_lo, ctx$paint_hi, alpha = alpha, dim_outside = dim_outside)
+  invisible(TRUE)
+}
+
 # Separation threshold from the `first_plane` argument (TRUE = 5, a number = itself,
 # FALSE = NA, i.e. no filter).
 .first_plane_separation <- function(first_plane) {
@@ -227,6 +299,12 @@
 # First-plane filter for a single image (image_detect_dl(), image_segment_dl()): indices
 # of the boxes (data frame with xmin, ymin, xmax, ymax) on the front plane. Single
 # images use a 518 px input (the native size of Depth Anything V2).
+# An elongated image (longer side more than twice the shorter, e.g. a mosaic from
+# video_mosaic()) is processed in square windows of the shorter side, overlapping by
+# a quarter: one depth map of the whole image would leave the shorter side with only a few
+# depth pixels per object, and a mosaic joins views from different camera positions, so
+# the depth order of its far ends is not comparable anyway. Each box is decided in the
+# window whose centre is nearest to its own, from all the boxes of that window.
 .first_plane_image <- function(mat, boxes, separation, engine, threads, device_id, dir, verbose) {
   n <- if (is.data.frame(boxes)) nrow(boxes) else 0L
   if (n < 8L) {
@@ -236,17 +314,59 @@
     return(seq_len(n))
   }
   if (inherits(mat, c("Image", "image"))) mat <- image_data(mat)
+  # Interleaved RGB bytes, the layout of video frames: windows are then cut and resized
+  # to the depth input in C++ (frame_nchw_cpp()), several times faster than resizing
+  # the planar image in R
+  bm <- image_to_rgb_buffer_cpp(mat)
   use_gpu <- identical(engine, "gpu")
   ctx <- .first_plane_ctx(dir = dir, threads = threads, use_gpu = use_gpu, device_id = device_id,
                           lib_path = pliman_onnx_library_path(engine = engine), long_side = 518L)
   d <- dim(mat)
   b <- as.matrix(boxes[, c("xmin", "ymin", "xmax", "ymax")])
-  keep <- .first_plane_filter(mat, b, d[1], d[2], ctx, separation = separation, is_frame = FALSE)
+  storage.mode(b) <- "double"
+  img_w <- d[1]
+  img_h <- d[2]
+  n_win <- 1L
+  if (max(img_w, img_h) <= 2 * min(img_w, img_h)) {
+    keep <- .first_plane_filter(bm, b, img_w, img_h, ctx, separation = separation, is_frame = TRUE)
+  } else {
+    horiz <- img_w >= img_h
+    long <- if (horiz) img_w else img_h
+    win <- min(img_w, img_h)
+    # windows overlap by a quarter: every box keeps some context on both sides, with
+    # fewer depth passes than a half overlap (same decisions on the test mosaics)
+    step <- max(1L, as.integer(round(win * 0.75)))
+    starts <- unique(c(seq(0L, long - win, by = step), long - win))
+    n_win <- length(starts)
+    centres <- starts + win / 2
+    pos <- if (horiz) (b[, 1] + b[, 3]) / 2 else (b[, 2] + b[, 4]) / 2
+    owner <- vapply(pos, function(p) which.min(abs(centres - p)), integer(1))
+    keep_all <- rep(TRUE, n)
+    for (k in seq_along(starts)) {
+      own <- which(owner == k)
+      if (!length(own)) next
+      s0 <- starts[k]
+      inside <- which(pos >= s0 & pos < s0 + win)
+      if (length(inside) < 8L) next
+      sub <- if (horiz) crop_bgr_cpp(bm, s0, 0L, s0 + win, img_h) else crop_bgr_cpp(bm, 0L, s0, img_w, s0 + win)
+      bb <- b[inside, , drop = FALSE]
+      if (horiz) bb[, c(1, 3)] <- bb[, c(1, 3)] - s0 else bb[, c(2, 4)] <- bb[, c(2, 4)] - s0
+      # every window is an independent image: no depth map or plane state carried over
+      ctx$cache <- NULL; ctx$age <- 0L; ctx$active <- FALSE; ctx$off_run <- 0L
+      ctx$front_min <- NULL; ctx$last_kept <- NULL
+      kk <- .first_plane_filter(sub, bb, dim(sub)[2], dim(sub)[3], ctx,
+                                separation = separation, is_frame = TRUE)
+      dropped <- setdiff(inside, inside[kk])
+      keep_all[intersect(dropped, own)] <- FALSE
+    }
+    keep <- which(keep_all)
+  }
   if (isTRUE(verbose)) {
+    win_txt <- if (n_win > 1L) paste0(" (elongated image: ", n_win, " overlapping windows)") else ""
     if (length(keep) < n) {
-      cli::cli_alert_success("First-plane filter: kept {length(keep)} of {n} detections (removed {n - length(keep)} behind the front plane).")
+      cli::cli_alert_success("First-plane filter: kept {length(keep)} of {n} detections (removed {n - length(keep)} behind the front plane){win_txt}.")
     } else {
-      cli::cli_alert_info("First-plane filter: a single plane found; all {n} detections kept.")
+      cli::cli_alert_info("First-plane filter: a single plane found; all {n} detections kept{win_txt}.")
     }
   }
   keep

@@ -17,7 +17,8 @@ image_import(
   resize = FALSE,
   plot = FALSE,
   nrow = NULL,
-  ncol = NULL
+  ncol = NULL,
+  auto_orient = TRUE
 )
 
 image_export(
@@ -72,6 +73,12 @@ image).}
 
 \item{nrow, ncol}{Passed on to \code{\link[=image_combine]{image_combine()}}. The number of rows and
 columns to use in the composite image when \code{plot = TRUE}.}
+
+\item{auto_orient}{For \code{image_import()}: turn JPEG photos upright following their
+EXIF orientation, as image viewers show them? Defaults to \code{TRUE}. Phones often
+store portrait photos as landscape pixels with an orientation tag; without it,
+such photos are imported lying on their side. Use \code{FALSE} to keep the pixels as
+stored in the file (e.g. to match annotations made on the stored pixels).}
 
 \item{name}{An string specifying the name of the image. It can be either a
 character with the image name (e.g., "img1") or name and extension (e.g.,

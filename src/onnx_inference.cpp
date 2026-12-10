@@ -6,6 +6,7 @@
 #include <vector>
 #include <iostream>
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -2803,7 +2804,9 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
                                int num_threads = 0,
                                bool use_gpu = false,
                                int device_id = -1,
-                               Rcpp::Nullable<Rcpp::List> precomputed_prototypes = R_NilValue) {
+                               Rcpp::Nullable<Rcpp::List> precomputed_prototypes = R_NilValue,
+                               int max_prototypes = 48,
+                               int max_active = 8) {
   // The SAM 2.1 Hiera backbone has been reported to trigger DirectML driver faults
   // (DXGI_ERROR_DEVICE_HUNG 887A0006) in its hierarchical attention / mask-downscaling
   // kernels on some driver and runtime combinations, which takes down the whole R
@@ -2908,7 +2911,7 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
     Rcpp::List p_list(precomputed_prototypes.get());
     if (p_list.containsElementNamed("semantic")) {
       Rcpp::List sem_list = p_list["semantic"];
-      int max_to_load = std::min((int)sem_list.size(), 8);
+      int max_to_load = std::min((int)sem_list.size(), std::max(1, max_prototypes));
       for (int i = 0; i < max_to_load; ++i) {
         Rcpp::NumericVector sv = sem_list[i];
         std::vector<float> fv(sv.begin(), sv.end());
@@ -2917,7 +2920,7 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
     }
     if (p_list.containsElementNamed("hr0")) {
       Rcpp::List hr_list = p_list["hr0"];
-      int max_to_load = std::min((int)hr_list.size(), 8);
+      int max_to_load = std::min((int)hr_list.size(), std::max(1, max_prototypes));
       for (int i = 0; i < max_to_load; ++i) {
         Rcpp::NumericVector hv = hr_list[i];
         std::vector<float> fv(hv.begin(), hv.end());
@@ -2928,7 +2931,7 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
     // on images 2..N of a batch instead of producing an all-zero similarity map.
     if (p_list.containsElementNamed("dense")) {
       Rcpp::List d_list = p_list["dense"];
-      int max_to_load = std::min((int)d_list.size(), 8);
+      int max_to_load = std::min((int)d_list.size(), std::max(1, max_prototypes));
       for (int i = 0; i < max_to_load; ++i) {
         if (Rf_isNull(d_list[i])) continue;
         Rcpp::List dk = d_list[i];
@@ -3325,20 +3328,88 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
     }
   }
 
-  // Merge carried-over prototypes *after* this image's own, then cap at 8. Keeping the
-  // freshly clicked exemplars at the front is what makes a new click in the review loop
-  // actually change the similarity map.
-  for (size_t i = 0; i < carried_prototypes.size() && exemplar_prototypes.size() < 8; ++i) {
-    exemplar_prototypes.push_back(carried_prototypes[i]);
+  // Prototype bank and active set. The bank is this image's own exemplars followed by
+  // every prototype carried over from previous images (up to `max_prototypes`, which R
+  // compacts by farthest-point sampling), and it is what gets returned, so the memory
+  // keeps growing across images instead of being truncated to 8. Only `max_active`
+  // prototypes take part in the matching on this image: the freshly clicked exemplars
+  // first (a new click must change the similarity map), then the carried prototypes
+  // most relevant to this image, scored by the mean of their top-32 cosine
+  // similarities over the 64x64 embedding grid. Picking the relevant ones keeps the
+  // dense ZNCC cost of feat_res > 256 bounded and stops prototypes learned on another
+  // background (e.g. blue paper) from firing on this one (e.g. soil). With no carried
+  // prototypes this is the previous behaviour: the first 8 exemplars.
+  const size_t n_new = exemplar_prototypes.size();
+  std::vector<std::vector<float>> bank_sem = exemplar_prototypes;
+  std::vector<std::vector<float>> bank_hr0 = exemplar_prototypes_hr0;
+  std::vector<DenseExemplarKernel> bank_dense = exemplar_dense_kernels;
+  for (size_t i = 0; i < carried_prototypes.size(); ++i) bank_sem.push_back(carried_prototypes[i]);
+  for (size_t i = 0; i < carried_prototypes_hr0.size(); ++i) bank_hr0.push_back(carried_prototypes_hr0[i]);
+  for (size_t i = 0; i < carried_dense_kernels.size(); ++i) bank_dense.push_back(carried_dense_kernels[i]);
+  const size_t n_bank = bank_sem.size();
+  const size_t active_cap = (size_t)std::max(1, max_active);
+
+  std::vector<int> active_idx;
+  for (size_t i = 0; i < n_new && active_idx.size() < active_cap; ++i) active_idx.push_back((int)i);
+  if (active_idx.size() < active_cap && n_bank > n_new) {
+    std::vector<int> cand;
+    for (size_t i = n_new; i < n_bank; ++i) cand.push_back((int)i);
+    const size_t n_free = active_cap - active_idx.size();
+    if (cand.size() > n_free) {
+      std::vector<float> cell_inv_norm(4096, 0.0f);
+      for (int cell = 0; cell < 4096; ++cell) {
+        float sq = 0.0f;
+        for (int c = 0; c < 256; ++c) {
+          float v = embed_data[(size_t)c * 4096 + cell];
+          sq += v * v;
+        }
+        cell_inv_norm[cell] = (sq > 1e-16f) ? 1.0f / std::sqrt(sq) : 0.0f;
+      }
+      const size_t top_k = 32;
+      std::vector<float> cand_score(cand.size(), -1.0f);
+      #pragma omp parallel for schedule(static)
+      for (int ci = 0; ci < (int)cand.size(); ++ci) {
+        const std::vector<float>& pv = bank_sem[cand[ci]];
+        if (pv.size() < 256) continue;
+        std::vector<float> sims(4096);
+        for (int cell = 0; cell < 4096; ++cell) {
+          float dot = 0.0f;
+          for (int c = 0; c < 256; ++c) dot += pv[c] * embed_data[(size_t)c * 4096 + cell];
+          sims[cell] = dot * cell_inv_norm[cell];
+        }
+        std::partial_sort(sims.begin(), sims.begin() + top_k, sims.end(), std::greater<float>());
+        float acc = 0.0f;
+        for (size_t k = 0; k < top_k; ++k) acc += sims[k];
+        cand_score[ci] = acc / (float)top_k;
+      }
+      std::vector<int> ord(cand.size());
+      for (size_t k = 0; k < ord.size(); ++k) ord[k] = (int)k;
+      std::stable_sort(ord.begin(), ord.end(), [&](int a, int b) { return cand_score[a] > cand_score[b]; });
+      std::vector<int> picked;
+      for (size_t k = 0; k < n_free; ++k) picked.push_back(cand[ord[k]]);
+      cand.swap(picked);
+    }
+    for (size_t k = 0; k < cand.size() && active_idx.size() < active_cap; ++k) active_idx.push_back(cand[k]);
   }
-  for (size_t i = 0; i < carried_prototypes_hr0.size() && exemplar_prototypes_hr0.size() < 8; ++i) {
-    exemplar_prototypes_hr0.push_back(carried_prototypes_hr0[i]);
+
+  exemplar_prototypes.clear();
+  for (int idx : active_idx) exemplar_prototypes.push_back(bank_sem[idx]);
+  exemplar_prototypes_hr0.clear();
+  if (bank_hr0.size() == n_bank) {
+    for (int idx : active_idx) exemplar_prototypes_hr0.push_back(bank_hr0[idx]);
+  } else {
+    for (size_t i = 0; i < bank_hr0.size() && exemplar_prototypes_hr0.size() < active_cap; ++i)
+      exemplar_prototypes_hr0.push_back(bank_hr0[i]);
   }
-  for (size_t i = 0; i < carried_dense_kernels.size() && exemplar_dense_kernels.size() < 8; ++i) {
-    exemplar_dense_kernels.push_back(carried_dense_kernels[i]);
+  exemplar_dense_kernels.clear();
+  if (bank_dense.size() == n_bank) {
+    for (int idx : active_idx) exemplar_dense_kernels.push_back(bank_dense[idx]);
+  } else {
+    // Kernels not aligned with the semantic prototypes (some were not serialized):
+    // keep the previous behaviour of using the first ones available.
+    for (size_t i = 0; i < bank_dense.size() && exemplar_dense_kernels.size() < active_cap; ++i)
+      exemplar_dense_kernels.push_back(bank_dense[i]);
   }
-  if (exemplar_prototypes.size() > 8) exemplar_prototypes.resize(8);
-  if (exemplar_prototypes_hr0.size() > 8) exemplar_prototypes_hr0.resize(8);
 
   // 4. Compute Cosine Similarity Heatmap with Multi-Prototype Max-Pooling (64x64 base):
   std::vector<float> sim_grid(64 * 64, 0.0f);
@@ -4236,21 +4307,23 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
   ort->ReleaseValue(has_mask_tensor);
   for (int i = 0; i < 3; ++i) ort->ReleaseValue(enc_outputs[i]);
 
+  // The whole bank (not only the active set) is returned, so that the memory carried to
+  // the next image keeps every prototype learned so far.
   Rcpp::List ret_protos;
-  Rcpp::List sem_ret(exemplar_prototypes.size());
-  for (size_t i = 0; i < exemplar_prototypes.size(); ++i) {
-    sem_ret[i] = Rcpp::wrap(exemplar_prototypes[i]);
+  Rcpp::List sem_ret(bank_sem.size());
+  for (size_t i = 0; i < bank_sem.size(); ++i) {
+    sem_ret[i] = Rcpp::wrap(bank_sem[i]);
   }
-  Rcpp::List hr0_ret(exemplar_prototypes_hr0.size());
-  for (size_t i = 0; i < exemplar_prototypes_hr0.size(); ++i) {
-    hr0_ret[i] = Rcpp::wrap(exemplar_prototypes_hr0[i]);
+  Rcpp::List hr0_ret(bank_hr0.size());
+  for (size_t i = 0; i < bank_hr0.size(); ++i) {
+    hr0_ret[i] = Rcpp::wrap(bank_hr0[i]);
   }
   // Serialize the dense ZNCC kernels so that feat_res = 1024 keeps working when these
   // prototypes are carried to the next image (previously the kernels were discarded and
   // the dense path silently returned an empty similarity map).
-  Rcpp::List dense_ret(exemplar_dense_kernels.size());
-  for (size_t i = 0; i < exemplar_dense_kernels.size(); ++i) {
-    const DenseExemplarKernel& dk = exemplar_dense_kernels[i];
+  Rcpp::List dense_ret(bank_dense.size());
+  for (size_t i = 0; i < bank_dense.size(); ++i) {
+    const DenseExemplarKernel& dk = bank_dense[i];
     const int n_ent = (int)dk.entries.size();
     Rcpp::IntegerVector dxv(n_ent), dyv(n_ent);
     Rcpp::NumericVector wv(n_ent);
@@ -4288,7 +4361,8 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
     Rcpp::Named("labels") = combined_labels,
     Rcpp::Named("masks") = Rcpp::List(),
     Rcpp::Named("similarity_map") = sim_mat,
-    Rcpp::Named("prototypes") = ret_protos
+    Rcpp::Named("prototypes") = ret_protos,
+    Rcpp::Named("active_prototypes") = Rcpp::IntegerVector(active_idx.begin(), active_idx.end()) + 1
   );
 }
 

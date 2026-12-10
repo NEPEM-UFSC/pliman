@@ -16,7 +16,8 @@ image_embed_dl(
 )
 }
 \arguments{
-\item{img}{An \code{Image} object, a 2D/3D numeric array, a path to an image file, or a list of images.}
+\item{img}{An \code{Image} object, a 2D/3D numeric array, the path (or URL) of an image file, or a
+list of images. A character vector of paths is processed in batch, as a list.}
 
 \item{model}{Model name or path to a custom ONNX vision model file (default \code{"clip-vit-b32"}).}
 

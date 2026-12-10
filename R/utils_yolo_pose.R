@@ -741,6 +741,8 @@ yolo_dataset_pose_preview <- function(dir = ".",
   if (total_to_plot == 0L) {
     cli::cli_abort("No matching images to preview.")
   }
+  # Internal: selection only (used by yolo_dataset_image())
+  if (isTRUE(dots$.select_only)) return(invisible(as.list(img_files)))
 
   # Inspect first label to infer kpts if still NULL
   if (is.null(kpts) || is.na(kpts) || kpts < 1L) {
