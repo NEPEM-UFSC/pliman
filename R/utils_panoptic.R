@@ -415,10 +415,6 @@
 #' the call is repeated on the CPU. The estimate can be changed with
 #' `options(pliman.panoptic_vram_mb = ...)`.
 #'
-<<<<<<< HEAD
-#' @param img An `Image` object, a 3D array, the path (or URL) of an image file, or a list of
-#'   these. A character vector of paths is processed in batch, as a list.
-=======
 #' @section Model contracts:
 #' The output contract is detected from the graph, so three families of exports run
 #' without conversion:
@@ -435,8 +431,8 @@
 #' use `score_threshold` only. Models with NMS-packed outputs (e.g. YOLO-seg) or
 #' TensorRT `.engine` files are not supported.
 #'
-#' @param img An `Image` object, a 3D array, a path to an image file, or a list of these.
->>>>>>> 07c2989b790ab3b418fc795b5be10cd338e82587
+#' @param img An `Image` object, a 3D array, the path (or URL) of an image file, or a list of
+#'   these. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a panoptic ONNX file. Defaults to
 #'   `"mask2former-swin-t"` (COCO-Panoptic, 133 classes, ~193 MB).
 #' @param type Coloring of the overlay: `"class"` (default; one color per class, with
