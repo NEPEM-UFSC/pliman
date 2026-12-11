@@ -1052,8 +1052,12 @@ run_sam2_instances_cpp <- function(tensor_vec, boxes, orig_w, orig_h, encoder_pa
     .Call(`_pliman_run_sam2_instances_cpp`, tensor_vec, boxes, orig_w, orig_h, encoder_path, decoder_path, lib_path, num_threads, use_gpu, device_id, batch_size)
 }
 
-run_sam2_persam_cpp <- function(tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold = 0.5, min_dist = 16.0, iou_threshold = 0.5, max_objects = 200L, feat_res = 256L, num_threads = 0L, use_gpu = FALSE, device_id = -1L, precomputed_prototypes = NULL, max_prototypes = 48L, max_active = 8L) {
-    .Call(`_pliman_run_sam2_persam_cpp`, tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold, min_dist, iou_threshold, max_objects, feat_res, num_threads, use_gpu, device_id, precomputed_prototypes, max_prototypes, max_active)
+run_sam2_persam_cpp <- function(tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold = 0.5, min_dist = 16.0, iou_threshold = 0.5, max_objects = 200L, feat_res = 256L, num_threads = 0L, use_gpu = FALSE, device_id = -1L, precomputed_prototypes = NULL, max_prototypes = 48L, max_active = 8L, use_negatives = FALSE) {
+    .Call(`_pliman_run_sam2_persam_cpp`, tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold, min_dist, iou_threshold, max_objects, feat_res, num_threads, use_gpu, device_id, precomputed_prototypes, max_prototypes, max_active, use_negatives)
+}
+
+persam_background_prototypes_cpp <- function(tensor_vec, orig_w, orig_h, encoder_path, lib_path, object_boxes, removed_boxes, positives, gap = 1L, max_clusters = 3L, num_threads = 0L, use_gpu = FALSE, device_id = -1L) {
+    .Call(`_pliman_persam_background_prototypes_cpp`, tensor_vec, orig_w, orig_h, encoder_path, lib_path, object_boxes, removed_boxes, positives, gap, max_clusters, num_threads, use_gpu, device_id)
 }
 
 inspect_onnx_model_cpp <- function(model_path, lib_path) {

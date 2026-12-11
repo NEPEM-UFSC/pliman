@@ -2595,8 +2595,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // run_sam2_persam_cpp
-Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec, Rcpp::NumericVector exemplar_x, Rcpp::NumericVector exemplar_y, double orig_w, double orig_h, std::string encoder_path, std::string decoder_path, std::string lib_path, double sim_threshold, double min_dist, double iou_threshold, int max_objects, int feat_res, int num_threads, bool use_gpu, int device_id, Rcpp::Nullable<Rcpp::List> precomputed_prototypes, int max_prototypes, int max_active);
-RcppExport SEXP _pliman_run_sam2_persam_cpp(SEXP tensor_vecSEXP, SEXP exemplar_xSEXP, SEXP exemplar_ySEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP encoder_pathSEXP, SEXP decoder_pathSEXP, SEXP lib_pathSEXP, SEXP sim_thresholdSEXP, SEXP min_distSEXP, SEXP iou_thresholdSEXP, SEXP max_objectsSEXP, SEXP feat_resSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP, SEXP precomputed_prototypesSEXP, SEXP max_prototypesSEXP, SEXP max_activeSEXP) {
+Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec, Rcpp::NumericVector exemplar_x, Rcpp::NumericVector exemplar_y, double orig_w, double orig_h, std::string encoder_path, std::string decoder_path, std::string lib_path, double sim_threshold, double min_dist, double iou_threshold, int max_objects, int feat_res, int num_threads, bool use_gpu, int device_id, Rcpp::Nullable<Rcpp::List> precomputed_prototypes, int max_prototypes, int max_active, bool use_negatives);
+RcppExport SEXP _pliman_run_sam2_persam_cpp(SEXP tensor_vecSEXP, SEXP exemplar_xSEXP, SEXP exemplar_ySEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP encoder_pathSEXP, SEXP decoder_pathSEXP, SEXP lib_pathSEXP, SEXP sim_thresholdSEXP, SEXP min_distSEXP, SEXP iou_thresholdSEXP, SEXP max_objectsSEXP, SEXP feat_resSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP, SEXP precomputed_prototypesSEXP, SEXP max_prototypesSEXP, SEXP max_activeSEXP, SEXP use_negativesSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -2619,7 +2619,31 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::List> >::type precomputed_prototypes(precomputed_prototypesSEXP);
     Rcpp::traits::input_parameter< int >::type max_prototypes(max_prototypesSEXP);
     Rcpp::traits::input_parameter< int >::type max_active(max_activeSEXP);
-    rcpp_result_gen = Rcpp::wrap(run_sam2_persam_cpp(tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold, min_dist, iou_threshold, max_objects, feat_res, num_threads, use_gpu, device_id, precomputed_prototypes, max_prototypes, max_active));
+    Rcpp::traits::input_parameter< bool >::type use_negatives(use_negativesSEXP);
+    rcpp_result_gen = Rcpp::wrap(run_sam2_persam_cpp(tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold, min_dist, iou_threshold, max_objects, feat_res, num_threads, use_gpu, device_id, precomputed_prototypes, max_prototypes, max_active, use_negatives));
+    return rcpp_result_gen;
+END_RCPP
+}
+// persam_background_prototypes_cpp
+Rcpp::List persam_background_prototypes_cpp(Rcpp::NumericVector tensor_vec, double orig_w, double orig_h, std::string encoder_path, std::string lib_path, Rcpp::NumericMatrix object_boxes, Rcpp::NumericMatrix removed_boxes, Rcpp::List positives, int gap, int max_clusters, int num_threads, bool use_gpu, int device_id);
+RcppExport SEXP _pliman_persam_background_prototypes_cpp(SEXP tensor_vecSEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP encoder_pathSEXP, SEXP lib_pathSEXP, SEXP object_boxesSEXP, SEXP removed_boxesSEXP, SEXP positivesSEXP, SEXP gapSEXP, SEXP max_clustersSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type tensor_vec(tensor_vecSEXP);
+    Rcpp::traits::input_parameter< double >::type orig_w(orig_wSEXP);
+    Rcpp::traits::input_parameter< double >::type orig_h(orig_hSEXP);
+    Rcpp::traits::input_parameter< std::string >::type encoder_path(encoder_pathSEXP);
+    Rcpp::traits::input_parameter< std::string >::type lib_path(lib_pathSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type object_boxes(object_boxesSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type removed_boxes(removed_boxesSEXP);
+    Rcpp::traits::input_parameter< Rcpp::List >::type positives(positivesSEXP);
+    Rcpp::traits::input_parameter< int >::type gap(gapSEXP);
+    Rcpp::traits::input_parameter< int >::type max_clusters(max_clustersSEXP);
+    Rcpp::traits::input_parameter< int >::type num_threads(num_threadsSEXP);
+    Rcpp::traits::input_parameter< bool >::type use_gpu(use_gpuSEXP);
+    Rcpp::traits::input_parameter< int >::type device_id(device_idSEXP);
+    rcpp_result_gen = Rcpp::wrap(persam_background_prototypes_cpp(tensor_vec, orig_w, orig_h, encoder_path, lib_path, object_boxes, removed_boxes, positives, gap, max_clusters, num_threads, use_gpu, device_id));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -4352,7 +4376,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_run_sam2_inference_cpp", (DL_FUNC) &_pliman_run_sam2_inference_cpp, 10},
     {"_pliman_run_grounding_dino_cpp", (DL_FUNC) &_pliman_run_grounding_dino_cpp, 12},
     {"_pliman_run_sam2_instances_cpp", (DL_FUNC) &_pliman_run_sam2_instances_cpp, 11},
-    {"_pliman_run_sam2_persam_cpp", (DL_FUNC) &_pliman_run_sam2_persam_cpp, 19},
+    {"_pliman_run_sam2_persam_cpp", (DL_FUNC) &_pliman_run_sam2_persam_cpp, 20},
+    {"_pliman_persam_background_prototypes_cpp", (DL_FUNC) &_pliman_persam_background_prototypes_cpp, 13},
     {"_pliman_inspect_onnx_model_cpp", (DL_FUNC) &_pliman_inspect_onnx_model_cpp, 2},
     {"_pliman_run_depth_anything_cpp", (DL_FUNC) &_pliman_run_depth_anything_cpp, 10},
     {"_pliman_run_depth_anything_v3_cpp", (DL_FUNC) &_pliman_run_depth_anything_v3_cpp, 11},
