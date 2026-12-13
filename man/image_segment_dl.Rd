@@ -166,6 +166,13 @@ Defaults to \code{TRUE} unless \code{col_highlight} or \code{mask_color} is expl
 \item \code{"yolo26n-seg"} (or \code{"yolo26s-seg"}, \code{"yolo26m-seg"}, \code{"yolo26l-seg"}, \code{"yolo26x-seg"}): YOLO26 Instance Segmentation (real-time polygon mask & box detection, 80 COCO categories).
 \item \code{"stardist"} (or \code{"stardist-dsb2018"}): StarDist star-convex radial polygon segmentation for overlapping grains/cells.
 \item \code{"grounded-sam"}: Zero-shot open-vocabulary instance segmentation prompted by text.
+\item \code{"sam3"}: SAM 3 (Segment Anything with Concepts, Meta): every instance of a short English
+noun phrase given in \code{prompt} (several concepts separated by commas), or of exemplar boxes
+given as a data frame with \code{xmin}, \code{ymin}, \code{xmax}, \code{ymax} (and optionally \code{positive},
+\code{FALSE} for negative exemplars). \code{box_threshold} is the instance score threshold (\code{0.5}
+unless set). The weights (~1.7 GB, fp16) are downloaded on first use and are distributed
+by Meta under the SAM License (commercial use allowed, with restrictions). A GPU is
+strongly recommended.
 \item \code{"persam"}: One-shot visual exemplar segmentation guided by reference click points.
 \item \code{"u2netp"}, \code{"u2net"}: U2-Net salient foreground cutout (fast CPU-friendly default).
 \item \code{"ben2"}: Boundary-aware Enhanced Network (BEN2) for razor-sharp leaf margins, serrations, and roots.

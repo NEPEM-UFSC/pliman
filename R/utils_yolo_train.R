@@ -222,6 +222,16 @@
 #'   * `"manual"` (or `"box"`, `"boxes"`, `"draw"`): Pure manual bounding box labeling. Click 2 opposite corners per box with zero AI models, zero downloads, and instant response.
 #'   * `"persam"`: One-shot visual exemplar segmentation and detection (Roboflow-style 1-click auto-labeling).
 #'   * `"grounded-sam"`: Zero-shot text-prompted instance segmentation & detection.
+#'   * `"sam3"`: SAM 3 (Segment Anything with Concepts, Meta). Segments every instance of a
+#'     short English noun phrase (each element of `class_names`, or `prompt`) in one pass. In
+#'     the interactive review, boxes drawn with `a` become positive exemplars and instances
+#'     removed with `r` negative exemplars, and the image is re-segmented after each
+#'     correction, so similar instances elsewhere on the image are fixed too. Exemplars apply
+#'     to the image they were drawn on; the text carries the concept across images. The
+#'     weights (~1.7 GB in fp16) are downloaded on first use and are distributed by Meta under
+#'     the SAM License (commercial use allowed, with restrictions), not under pliman's
+#'     license. A GPU is strongly recommended: on the CPU each image takes several seconds or
+#'     more, while re-segmentations in the review reuse the cached image features.
 #'   * Path to a trained YOLO `.onnx` model (e.g. `"capsulas_det.onnx"`): Assisted labeling / pseudo-labeling.
 #'   * `"ben2"`, `"u2netp"`, `"birefnet-lite"`: Salient foreground object auto-segmentation.
 #'   * `NULL` (default): Uses classical computer vision segmentation via [analyze_objects()].
@@ -243,15 +253,20 @@
 #'     prompts for clicks on the image.
 #'   * For `model = "grounded-sam"`: Character text prompt (e.g. `"people"`, `"grain"`, `"leaf"`).
 #'     Defaults to `class_names` if not supplied.
+#'   * For `model = "sam3"`: one short English noun phrase per class (e.g. `"capsule"`,
+#'     `"yellow leaf"`), in the order of `class_names`. Defaults to `class_names`.
 #' @param prompt_mode Exemplar prompting mode when labeling multiple images with PerSAM:
 #'   * `"each"` (default for interactive): Prompts for exemplar clicks on each image.
 #'   * `"first"`: Prompts for exemplar clicks only on the first image, applying the points across all images.
 #' @param interactive Logical. If `TRUE`, activates the interactive visual labeling workflow in the plot window,
 #'   allowing the user to click exemplars, review instant detections with confidence tags, and confirm or adjust.
-#'   Defaults to `TRUE` if `model = "persam"`, `prompt = NULL`, and R is running interactively.
+#'   Defaults to `TRUE` if `model = "persam"` and `prompt = NULL`, or if `model = "sam3"`, and R is
+#'   running interactively.
 #' @param sim_threshold Numeric cosine similarity threshold in `[0, 1]` for `model = "persam"`. Defaults to `0.70` (raise it towards `0.80` if similar background textures are proposed, lower it towards `0.60` to recover shadowed or atypical instances).
 #' @param min_dist Minimum distance (in pixels) between detected objects/peaks for PerSAM exemplar segmentation. Defaults to `20`.
 #' @param box_threshold Bounding box confidence threshold for Grounded-SAM or YOLO models. Defaults to `0.25`.
+#'   For `model = "sam3"` it is the instance score threshold (the detection score times the
+#'   probability that the concept is present), `0.5` unless set.
 #' @param text_threshold Text confidence threshold for Grounded-SAM. Defaults to `0.25`.
 #' @param iou_threshold Non-Maximum Suppression (NMS) IoU threshold. Defaults to `0.50`.
 #' @param feat_res Feature map resolution for PerSAM (`64`, `256` (default), `"sr"`, or `1024`).
@@ -426,7 +441,7 @@ yolo_dataset_export <- function(img,
                                 class_id = NULL,
                                 prompt = NULL,
                                 prompt_mode = c("first", "each"),
-                                interactive = is.null(prompt) && !is.null(model) && is.character(model) && identical(tolower(model[1]), "persam") && base::interactive(),
+                                interactive = !is.null(model) && is.character(model) && ((identical(tolower(model[1]), "persam") && is.null(prompt)) || tolower(model[1]) %in% c("sam3", "sam-3", "sam_3")) && base::interactive(),
                                 sim_threshold = 0.70,
                                 min_dist = 20,
                                 box_threshold = 0.25,
@@ -732,7 +747,10 @@ yolo_dataset_export <- function(img,
   is_manual <- m_lower %in% c("manual", "box", "boxes", "draw", "none") || identical(tolower(as.character(annotations)[1]), "manual")
   is_persam <- !is_manual && m_lower %in% c("persam", "per-sam", "sam-exemplar")
   is_grounded_sam <- !is_manual && m_lower %in% c("grounded-sam", "grounded_sam")
-  is_yolo <- !is_manual && !is_persam && !is_grounded_sam && nzchar(m_lower) && (
+  is_sam3 <- !is_manual && m_lower %in% c("sam3", "sam-3", "sam_3")
+  # SAM 3 score threshold: box_threshold when given, else SAM 3's usual 0.5.
+  sam3_conf <- if (missing(box_threshold)) 0.5 else box_threshold
+  is_yolo <- !is_manual && !is_persam && !is_grounded_sam && !is_sam3 && nzchar(m_lower) && (
     grepl("yolo", m_lower) || grepl("\\.(onnx|pt)$", model[1]) || file.exists(model[1])
   )
   is_salient <- !is_manual && m_lower %in% c("ben2", "u2netp", "u2net", "birefnet-lite", "rmbg-1.4", "rmbg-2.0", "withoutbg", "silueta")
@@ -838,6 +856,9 @@ yolo_dataset_export <- function(img,
       if (isTRUE(interactive)) "PerSAM (Interactive 1-click Exemplar)" else "PerSAM (One-shot Exemplar Batch)"
     } else if (is_grounded_sam) {
       paste0("Grounded-SAM (Text Prompt: '", if (is.character(prompt)) paste(prompt, collapse = ", ") else class_names[1], "')")
+    } else if (is_sam3) {
+      paste0("SAM 3 (", if (isTRUE(interactive)) "Interactive, " else "", "Text Prompt: '",
+             if (is.character(prompt)) paste(prompt, collapse = ", ") else paste(class_names, collapse = ", "), "')")
     } else if (is_yolo) {
       if (identical(task, "segment") && !grepl("[-_]seg", tolower(model[1]))) {
         paste0("YOLO Detection + Meta SAM 2.1 Refinement (", basename(model[1]), ")")
@@ -890,8 +911,10 @@ yolo_dataset_export <- function(img,
   ann_session <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
   ann_mode <- if (is_manual) "manual" else if (is_persam) {
     if (isTRUE(interactive)) "persam-interactive" else "persam"
+  } else if (is_sam3) {
+    if (isTRUE(interactive)) "sam3-interactive" else "sam3"
   } else if (is_grounded_sam) "grounded-sam" else if (is_yolo) "yolo" else if (is_salient) "salient" else "classical"
-  show_pb <- isTRUE(verbose) && !is_manual && !(is_persam && isTRUE(interactive))
+  show_pb <- isTRUE(verbose) && !is_manual && !((is_persam || is_sam3) && isTRUE(interactive))
   pb <- if (show_pb) {
     cli::cli_progress_bar(
       format = "{cli::pb_spin} Annotating images [{cli::pb_current}/{cli::pb_total}] {cli::pb_bar} {cli::pb_percent} | ETA: {cli::pb_eta}",
@@ -1344,6 +1367,172 @@ yolo_dataset_export <- function(img,
       conts_list <- unlist(img_polys_list, recursive = FALSE)
       if (is.null(conts_list)) conts_list <- list()
       if (isTRUE(stop_early)) break
+    # --------------------------------------------------------------------------
+    # MODEL 1b: SAM 3 (text concept + per-image exemplars)
+    # --------------------------------------------------------------------------
+    } else if (is_sam3) {
+      img_boxes_list <- list()
+      img_polys_list <- list()
+      c_num_arr <- image_data(curr_img)
+      img_eff$prototypes_before <- NA_integer_
+      to_polys <- function(conts) {
+        pl <- list()
+        for (ci in seq_along(conts)) {
+          cnt <- conts[[ci]]
+          if (is.matrix(cnt) && nrow(cnt) >= 3L) {
+            gx <- cnt[, 1] / img_w; gy <- cnt[, 2] / img_h
+            if (length(gx) > 32L) {
+              idx <- round(seq(1, length(gx), length.out = 32))
+              gx <- gx[idx]; gy <- gy[idx]
+            }
+            pl[[ci]] <- as.vector(rbind(gx, gy))
+          }
+        }
+        pl
+      }
+      for (cl_idx in seq_along(class_names)) {
+        curr_cl_name <- class_names[cl_idx]
+        curr_cl_id <- class_id[cl_idx]
+        sam3_text <- if (is.character(prompt) && length(prompt) == length(class_names)) prompt[cl_idx] else curr_cl_name
+        # One SAM 3 pass for this class: the text plus the exemplars drawn (positive) and
+        # removed (negative) in the review of this image. The encoder output is cached,
+        # so only the prompt decoder runs again after the first pass.
+        sam3_pass <- function(conf, positive = NULL, negative = NULL) {
+          bx <- NULL
+          lab <- integer(0)
+          if (!is.null(positive) && NROW(positive) > 0L) {
+            bx <- positive[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE]
+            lab <- rep(1L, NROW(positive))
+          }
+          if (!is.null(negative) && NROW(negative) > 0L) {
+            bx <- rbind(bx, negative[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE])
+            lab <- c(lab, rep(0L, NROW(negative)))
+          }
+          .run_sam3(
+            mat = c_num_arr,
+            prompt = sam3_text,
+            boxes = bx,
+            box_labels = lab,
+            conf_threshold = conf,
+            iou_threshold = iou_threshold,
+            max_objects = max_objects,
+            mask = identical(task, "segment"),
+            label = curr_cl_name,
+            engine = engine,
+            sam_device = sam_device,
+            device_id = device_id,
+            verbose = FALSE
+          )
+        }
+        to_boxes <- function(res) {
+          if (is.null(res) || is.null(res$boxes) || nrow(res$boxes) == 0L) {
+            return(data.frame(xmin = numeric(0), ymin = numeric(0), xmax = numeric(0), ymax = numeric(0),
+                              conf = numeric(0), class_id = integer(0), class_name = character(0),
+                              label = character(0), stringsAsFactors = FALSE))
+          }
+          data.frame(
+            xmin = as.numeric(res$boxes$xmin), ymin = as.numeric(res$boxes$ymin),
+            xmax = as.numeric(res$boxes$xmax), ymax = as.numeric(res$boxes$ymax),
+            conf = round(as.numeric(res$boxes$score), 3),
+            class_id = curr_cl_id, class_name = curr_cl_name, label = curr_cl_name,
+            stringsAsFactors = FALSE
+          )
+        }
+        accepted <- FALSE
+        first_proposal <- TRUE
+        curr_conf_sam3 <- sam3_conf
+        while (!accepted) {
+          t_inf <- Sys.time()
+          s3 <- tryCatch(sam3_pass(curr_conf_sam3), error = function(e) {
+            cli::cli_alert_danger("SAM 3 failed on {.val {base_name}} ({.val {curr_cl_name}}): {conditionMessage(e)}")
+            NULL
+          })
+          img_eff$infer_sec <- img_eff$infer_sec + as.numeric(difftime(Sys.time(), t_inf, units = "secs"))
+          r_boxes <- to_boxes(s3)
+          r_polys <- if (!is.null(s3)) to_polys(s3$contours) else list()
+          if (first_proposal) {
+            img_eff$proposed <- sum(img_eff$proposed, nrow(r_boxes), na.rm = TRUE)
+            first_proposal <- FALSE
+          }
+          if (!isTRUE(interactive)) {
+            accepted <- TRUE
+            break
+          }
+          prev_bxs <- if (length(img_boxes_list) > 0L) do.call(rbind, img_boxes_list) else NULL
+          prev_pls <- if (length(img_polys_list) > 0L) unlist(img_polys_list, recursive = FALSE) else NULL
+          rev <- .interactive_fewshot_review_step(
+            curr_im = curr_img,
+            r_boxes = r_boxes,
+            r_polys = r_polys,
+            curr_points = NULL,
+            c_num_arr = c_num_arr,
+            cw = img_w,
+            ch = img_h,
+            pre_proto = NULL,
+            task = task,
+            label = curr_cl_name,
+            class_id = curr_cl_id,
+            conf_threshold = curr_conf_sam3,
+            min_dist = min_dist,
+            max_objects = max_objects,
+            method = "sam",
+            engine = engine,
+            device_id = device_id,
+            rainbow = rainbow,
+            show_class = show_class,
+            show_conf = show_conf,
+            badge = badge,
+            img_name = base_name,
+            img_idx = i,
+            total_imgs = num_imgs,
+            class_idx = cl_idx,
+            total_classes = length(class_names),
+            next_class_name = if (cl_idx < length(class_names)) class_names[cl_idx + 1L] else NULL,
+            prior_boxes = prev_bxs,
+            prior_polygons = prev_pls,
+            rerun_fn = sam3_pass
+          )
+          if (!is.null(rev$stats)) {
+            img_eff$removed <- img_eff$removed + as.integer(rev$stats$removed)
+            img_eff$added <- img_eff$added + as.integer(rev$stats$added)
+            img_eff$exemplar_clicks <- img_eff$exemplar_clicks + as.integer(rev$stats$added)
+            img_eff$threshold_changes <- img_eff$threshold_changes + as.integer(rev$stats$threshold_changes)
+            img_eff$infer_sec <- img_eff$infer_sec + as.numeric(rev$stats$infer_sec)
+          }
+          if (identical(rev$action, "resample")) {
+            # Start over on this image: a fresh pass from the text alone.
+            img_eff$resamples <- img_eff$resamples + 1L
+            next
+          }
+          if (!is.null(rev$conf)) curr_conf_sam3 <- rev$conf
+          r_boxes <- if (!is.null(rev$boxes) && NROW(rev$boxes) > 0L) rev$boxes else r_boxes[0, , drop = FALSE]
+          r_polys <- if (!is.null(rev$polygons)) rev$polygons else list()
+          if (identical(rev$action, "stop")) stop_early <- TRUE
+          accepted <- TRUE
+        }
+        if (isTRUE(filter_edge) && nrow(r_boxes) > 0L) {
+          bw_px <- r_boxes$xmax - r_boxes$xmin
+          bh_px <- r_boxes$ymax - r_boxes$ymin
+          aspect <- pmax(bw_px, bh_px) / pmax(1.0, pmin(bw_px, bh_px))
+          is_border <- (r_boxes$xmin <= 4 | r_boxes$xmax >= (img_w - 4) | r_boxes$ymin <= 4 | r_boxes$ymax >= (img_h - 4))
+          keep <- !(is_border & (aspect > 3.5 | bw_px < 15 | bh_px < 15))
+          r_boxes <- r_boxes[keep, , drop = FALSE]
+          if (length(r_polys) > 0L) r_polys <- r_polys[keep[seq_along(r_polys)]]
+        }
+        if (nrow(r_boxes) > 0L) {
+          img_boxes_list[[length(img_boxes_list) + 1L]] <- r_boxes
+          img_polys_list[[length(img_polys_list) + 1L]] <- r_polys
+        }
+        if (isTRUE(stop_early)) break
+      }
+      if (length(img_boxes_list) > 0L) {
+        bx_df <- do.call(rbind, img_boxes_list)
+        rownames(bx_df) <- NULL
+      } else {
+        bx_df <- data.frame()
+      }
+      conts_list <- unlist(img_polys_list, recursive = FALSE)
+      if (is.null(conts_list)) conts_list <- list()
     # --------------------------------------------------------------------------
     # MODEL 2: Grounded-SAM (Open-Vocabulary Text Prompt)
     # --------------------------------------------------------------------------
@@ -1867,7 +2056,7 @@ yolo_dataset_export <- function(img,
     }
     if (annotation_log) {
       img_sec <- as.numeric(difftime(Sys.time(), t_img0, units = "secs"))
-      is_human <- is_manual || (is_persam && isTRUE(interactive))
+      is_human <- is_manual || ((is_persam || is_sam3) && isTRUE(interactive))
       log_row <- data.frame(
         session = ann_session,
         order = i,
@@ -1877,12 +2066,12 @@ yolo_dataset_export <- function(img,
         seconds = round(img_sec, 2),
         infer_sec = round(if (is_human) img_eff$infer_sec else img_sec, 2),
         prototypes_before = img_eff$prototypes_before,
-        exemplar_clicks = if (is_persam) img_eff$exemplar_clicks else NA_integer_,
-        resamples = if (is_persam) img_eff$resamples else NA_integer_,
-        proposed = if (is_persam && !isTRUE(interactive)) length(txt_lines) else if (is_persam) img_eff$proposed else NA_integer_,
-        removed = if (is_persam) img_eff$removed else NA_integer_,
-        added = if (is_persam) img_eff$added else NA_integer_,
-        threshold_changes = if (is_persam) img_eff$threshold_changes else NA_integer_,
+        exemplar_clicks = if (is_persam || is_sam3) img_eff$exemplar_clicks else NA_integer_,
+        resamples = if (is_persam || is_sam3) img_eff$resamples else NA_integer_,
+        proposed = if ((is_persam || is_sam3) && !isTRUE(interactive)) length(txt_lines) else if (is_persam || is_sam3) img_eff$proposed else NA_integer_,
+        removed = if (is_persam || is_sam3) img_eff$removed else NA_integer_,
+        added = if (is_persam || is_sam3) img_eff$added else NA_integer_,
+        threshold_changes = if (is_persam || is_sam3) img_eff$threshold_changes else NA_integer_,
         final = length(txt_lines),
         stringsAsFactors = FALSE
       )

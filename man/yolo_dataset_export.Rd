@@ -14,8 +14,9 @@ yolo_dataset_export(
   class_id = NULL,
   prompt = NULL,
   prompt_mode = c("first", "each"),
-  interactive = is.null(prompt) && !is.null(model) && is.character(model) &&
-    identical(tolower(model[1]), "persam") && base::interactive(),
+  interactive = !is.null(model) && is.character(model) &&
+    ((identical(tolower(model[1]), "persam") && is.null(prompt)) || tolower(model[1]) \%in\%
+    c("sam3", "sam-3", "sam_3")) && base::interactive(),
   sim_threshold = 0.7,
   min_dist = 20,
   box_threshold = 0.25,
@@ -80,6 +81,16 @@ containing images to annotate.}
 \item \code{"manual"} (or \code{"box"}, \code{"boxes"}, \code{"draw"}): Pure manual bounding box labeling. Click 2 opposite corners per box with zero AI models, zero downloads, and instant response.
 \item \code{"persam"}: One-shot visual exemplar segmentation and detection (Roboflow-style 1-click auto-labeling).
 \item \code{"grounded-sam"}: Zero-shot text-prompted instance segmentation & detection.
+\item \code{"sam3"}: SAM 3 (Segment Anything with Concepts, Meta). Segments every instance of a
+short English noun phrase (each element of \code{class_names}, or \code{prompt}) in one pass. In
+the interactive review, boxes drawn with \code{a} become positive exemplars and instances
+removed with \code{r} negative exemplars, and the image is re-segmented after each
+correction, so similar instances elsewhere on the image are fixed too. Exemplars apply
+to the image they were drawn on; the text carries the concept across images. The
+weights (~1.7 GB in fp16) are downloaded on first use and are distributed by Meta under
+the SAM License (commercial use allowed, with restrictions), not under pliman's
+license. A GPU is strongly recommended: on the CPU each image takes several seconds or
+more, while re-segmentations in the review reuse the cached image features.
 \item Path to a trained YOLO \code{.onnx} model (e.g. \code{"capsulas_det.onnx"}): Assisted labeling / pseudo-labeling.
 \item \code{"ben2"}, \code{"u2netp"}, \code{"birefnet-lite"}: Salient foreground object auto-segmentation.
 \item \code{NULL} (default): Uses classical computer vision segmentation via \code{\link[=analyze_objects]{analyze_objects()}}.
@@ -111,6 +122,8 @@ assigns sequential IDs (0, 1, ...) matching \code{class_names}.}
 prompts for clicks on the image.
 \item For \code{model = "grounded-sam"}: Character text prompt (e.g. \code{"people"}, \code{"grain"}, \code{"leaf"}).
 Defaults to \code{class_names} if not supplied.
+\item For \code{model = "sam3"}: one short English noun phrase per class (e.g. \code{"capsule"},
+\code{"yellow leaf"}), in the order of \code{class_names}. Defaults to \code{class_names}.
 }}
 
 \item{prompt_mode}{Exemplar prompting mode when labeling multiple images with PerSAM:
@@ -121,13 +134,16 @@ Defaults to \code{class_names} if not supplied.
 
 \item{interactive}{Logical. If \code{TRUE}, activates the interactive visual labeling workflow in the plot window,
 allowing the user to click exemplars, review instant detections with confidence tags, and confirm or adjust.
-Defaults to \code{TRUE} if \code{model = "persam"}, \code{prompt = NULL}, and R is running interactively.}
+Defaults to \code{TRUE} if \code{model = "persam"} and \code{prompt = NULL}, or if \code{model = "sam3"}, and R is
+running interactively.}
 
 \item{sim_threshold}{Numeric cosine similarity threshold in \verb{[0, 1]} for \code{model = "persam"}. Defaults to \code{0.70} (raise it towards \code{0.80} if similar background textures are proposed, lower it towards \code{0.60} to recover shadowed or atypical instances).}
 
 \item{min_dist}{Minimum distance (in pixels) between detected objects/peaks for PerSAM exemplar segmentation. Defaults to \code{20}.}
 
-\item{box_threshold}{Bounding box confidence threshold for Grounded-SAM or YOLO models. Defaults to \code{0.25}.}
+\item{box_threshold}{Bounding box confidence threshold for Grounded-SAM or YOLO models. Defaults to \code{0.25}.
+For \code{model = "sam3"} it is the instance score threshold (the detection score times the
+probability that the concept is present), \code{0.5} unless set.}
 
 \item{text_threshold}{Text confidence threshold for Grounded-SAM. Defaults to \code{0.25}.}
 

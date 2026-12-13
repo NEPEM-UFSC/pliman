@@ -23,6 +23,11 @@ src/code_threshold.cpp (parts)
   Adapted from the imagerExtra R package (Shota Ochi).
   GNU General Public License (>= 3).
 
+inst/python/export_sam3_onnx.py (model wrappers)
+  Adapted from the SAM 3 ONNX exporter of the usls project
+  (scripts/sam3-image/export_v2.py), Copyright (c) 2024 Jamjamjon.
+  MIT License. https://github.com/jamjamjon/usls
+
 src/font8x8_basic.h, src/font8x16.h
   8x8 / 8x16 bitmap fonts by Daniel Hepper, based on work by Marcel Sondaar
   and the IBM public domain VGA fonts. Public domain.

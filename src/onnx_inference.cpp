@@ -754,9 +754,42 @@ static CachedEncoderFeatures* encoder_cache_slot() {
   return lru;
 }
 
+// SAM 3 caches. The vision encoder (~0.4 s on a mid-range GPU, much longer on the CPU)
+// is the dominant cost, and the interactive review re-runs only the prompt decoder with
+// new exemplar boxes, so the four FPN outputs of the last images are kept (as float32,
+// whatever the graph's precision; ~117 MB per 1008 x 1008 image, hence the small
+// default of 2, PLIMAN_SAM3_CACHE to change it). Text features are tiny and are kept
+// per (text encoder, token ids).
+struct Sam3VisionFeatures {
+  bool valid = false;
+  uint64_t tensor_hash = 0;
+  size_t tensor_size = 0;
+  std::string path;
+  std::vector<float> feat[4];          // fpn_feat_0, fpn_feat_1, fpn_feat_2, fpn_pos_2
+  std::vector<int64_t> dims[4];
+  uint64_t last_used = 0;
+};
+struct Sam3TextFeatures {
+  std::vector<float> feat;
+  std::vector<int64_t> feat_dims;
+  std::vector<int64_t> mask;           // 0/1, converted to the decoder's mask type
+  std::vector<int64_t> mask_dims;
+  uint64_t last_used = 0;
+};
+static std::vector<Sam3VisionFeatures> g_sam3_vision_cache;
+static std::map<std::string, Sam3TextFeatures> g_sam3_text_cache;
+static uint64_t g_sam3_tick = 0;
+
+static void sam3_cache_clear() {
+  g_sam3_vision_cache.clear();
+  g_sam3_text_cache.clear();
+  g_sam3_tick = 0;
+}
+
 static void encoder_cache_clear() {
   g_encoder_cache.clear();
   g_encoder_tick = 0;
+  sam3_cache_clear();
 }
 
 // Runs the SAM 2.1 image encoder for `img_values`, or reuses cached features when the
@@ -4562,6 +4595,502 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
     Rcpp::Named("similarity_map") = sim_mat,
     Rcpp::Named("prototypes") = ret_protos,
     Rcpp::Named("active_prototypes") = Rcpp::IntegerVector(active_idx.begin(), active_idx.end()) + 1
+  );
+}
+
+// ============================================================================
+// SAM 3 (Segment Anything with Concepts, Meta, SAM License)
+// ============================================================================
+// Three ONNX graphs, the split used by the usls exporter "v2" and by
+// inst/python/export_sam3_onnx.py:
+//   vision encoder  images [1, 3, H, W] (stretched to H x W, (x/255 - 0.5)/0.5)
+//                   -> fpn_feat_0, fpn_feat_1, fpn_feat_2, fpn_pos_2
+//   text encoder    input_ids, attention_mask [1, 32] (CLIP BPE, padded with 49407)
+//                   -> text_features [1, 32, 256], text_mask [1, 32]
+//   decoder         the four FPN maps, text_features, text_mask,
+//                   input_boxes [1, N, 4] (cx, cy, w, h normalized), input_boxes_labels
+//                   [1, N] (1 positive, 0 negative exemplar; one box labelled -10 when
+//                   there is none) -> pred_masks [1, Q, h, w] (logits), pred_boxes
+//                   [1, Q, 4] (x1, y1, x2, y2 normalized), pred_logits [1, Q],
+//                   presence_logits [1, 1]
+// Inputs and outputs are matched by name (falling back to position) and converted to
+// whatever element type each graph declares, so fp32 exports, fp16 exports with float32
+// I/O and fully fp16 exports all run unchanged.
+
+static int sam3_name_index(const std::vector<std::string>& names, const char* want, int fallback) {
+  for (size_t i = 0; i < names.size(); ++i) if (names[i] == want) return (int)i;
+  return (fallback >= 0 && fallback < (int)names.size()) ? fallback : -1;
+}
+
+// Copies an output tensor into float32, whatever its element type.
+static bool sam3_value_to_float(const OrtApi* ort, OrtValue* v, std::vector<float>& out,
+                                std::vector<int64_t>& dims) {
+  if (v == NULL) return false;
+  OrtTensorTypeAndShapeInfo* si = NULL;
+  OrtStatus* st = ort->GetTensorTypeAndShape(v, &si);
+  if (st != NULL) { ort->ReleaseStatus(st); return false; }
+  ONNXTensorElementDataType et = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
+  size_t nd = 0, cnt = 0;
+  (void)ort->GetTensorElementType(si, &et);
+  (void)ort->GetDimensionsCount(si, &nd);
+  dims.assign(nd, 0);
+  if (nd > 0) (void)ort->GetDimensions(si, dims.data(), nd);
+  (void)ort->GetTensorShapeElementCount(si, &cnt);
+  ort->ReleaseTensorTypeAndShapeInfo(si);
+  void* p = NULL;
+  (void)ort->GetTensorMutableData(v, &p);
+  out.resize(cnt);
+  if (p == NULL || cnt == 0) return cnt == 0;
+  switch (et) {
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT:
+      std::memcpy(out.data(), p, cnt * sizeof(float));
+      break;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16:
+      for (size_t i = 0; i < cnt; ++i) out[i] = half_to_float(((const uint16_t*)p)[i]);
+      break;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE:
+      for (size_t i = 0; i < cnt; ++i) out[i] = (float)((const double*)p)[i];
+      break;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64:
+      for (size_t i = 0; i < cnt; ++i) out[i] = (float)((const int64_t*)p)[i];
+      break;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32:
+      for (size_t i = 0; i < cnt; ++i) out[i] = (float)((const int32_t*)p)[i];
+      break;
+    default:  // bool / uint8
+      for (size_t i = 0; i < cnt; ++i) out[i] = (float)((const uint8_t*)p)[i];
+      break;
+  }
+  return true;
+}
+
+// Owns the buffer behind one input tensor, in the element type the graph declares.
+struct Sam3Input {
+  std::vector<float> f32;
+  std::vector<uint16_t> f16;
+  std::vector<int64_t> i64;
+  std::vector<int32_t> i32;
+  std::vector<uint8_t> u8;
+  std::vector<double> f64;
+  OrtValue* value = NULL;
+};
+
+// Float data -> tensor of type `want`. When the graph takes float32 the caller's buffer
+// is wrapped without a copy (it must outlive the Run call).
+static bool sam3_float_input(const OrtApi* ort, OrtMemoryInfo* mem, ONNXTensorElementDataType want,
+                             const float* data, size_t n, const std::vector<int64_t>& dims,
+                             Sam3Input& in, std::string* err) {
+  OrtStatus* st = NULL;
+  if (want == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
+    in.f16.resize(n);
+    for (size_t i = 0; i < n; ++i) in.f16[i] = float_to_half(data[i]);
+    st = ort->CreateTensorWithDataAsOrtValue(mem, in.f16.data(), n * sizeof(uint16_t), dims.data(), dims.size(),
+                                             ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16, &in.value);
+  } else if (want == ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE) {
+    in.f64.assign(data, data + n);
+    st = ort->CreateTensorWithDataAsOrtValue(mem, in.f64.data(), n * sizeof(double), dims.data(), dims.size(),
+                                             ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE, &in.value);
+  } else {
+    st = ort->CreateTensorWithDataAsOrtValue(mem, (void*)data, n * sizeof(float), dims.data(), dims.size(),
+                                             ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in.value);
+  }
+  if (st != NULL) {
+    if (err) *err = ort->GetErrorMessage(st);
+    ort->ReleaseStatus(st);
+    return false;
+  }
+  return true;
+}
+
+// Integer data (token ids, masks, box labels) -> tensor of type `want`.
+static bool sam3_int_input(const OrtApi* ort, OrtMemoryInfo* mem, ONNXTensorElementDataType want,
+                           const std::vector<int64_t>& data, const std::vector<int64_t>& dims,
+                           Sam3Input& in, std::string* err) {
+  const size_t n = data.size();
+  OrtStatus* st = NULL;
+  switch (want) {
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL:
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8:
+      in.u8.resize(n);
+      for (size_t i = 0; i < n; ++i) in.u8[i] = (uint8_t)(data[i] != 0 ? 1 : 0);
+      st = ort->CreateTensorWithDataAsOrtValue(mem, in.u8.data(), n, dims.data(), dims.size(), want, &in.value);
+      break;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32:
+      in.i32.resize(n);
+      for (size_t i = 0; i < n; ++i) in.i32[i] = (int32_t)data[i];
+      st = ort->CreateTensorWithDataAsOrtValue(mem, in.i32.data(), n * sizeof(int32_t), dims.data(), dims.size(),
+                                               want, &in.value);
+      break;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT:
+      in.f32.resize(n);
+      for (size_t i = 0; i < n; ++i) in.f32[i] = (float)data[i];
+      st = ort->CreateTensorWithDataAsOrtValue(mem, in.f32.data(), n * sizeof(float), dims.data(), dims.size(),
+                                               want, &in.value);
+      break;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16:
+      in.f16.resize(n);
+      for (size_t i = 0; i < n; ++i) in.f16[i] = float_to_half((float)data[i]);
+      st = ort->CreateTensorWithDataAsOrtValue(mem, in.f16.data(), n * sizeof(uint16_t), dims.data(), dims.size(),
+                                               want, &in.value);
+      break;
+    default:
+      in.i64 = data;
+      st = ort->CreateTensorWithDataAsOrtValue(mem, in.i64.data(), n * sizeof(int64_t), dims.data(), dims.size(),
+                                               ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &in.value);
+      break;
+  }
+  if (st != NULL) {
+    if (err) *err = ort->GetErrorMessage(st);
+    ort->ReleaseStatus(st);
+    return false;
+  }
+  return true;
+}
+
+static void sam3_release_values(const OrtApi* ort, std::vector<OrtValue*>& vals) {
+  for (size_t i = 0; i < vals.size(); ++i) if (vals[i]) { ort->ReleaseValue(vals[i]); vals[i] = NULL; }
+}
+
+static inline float sam3_sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+
+// Text prompt and exemplar boxes -> instances. `boxes` are exemplars in original image
+// pixels (x1, y1, x2, y2) with `box_labels` 1 (positive) or 0 (negative); with no box the
+// decoder gets the "no geometry" placeholder. Returns the kept detections sorted by
+// score: boxes (pixels), scores, and, with `return_masks`, one probability map per
+// instance (sigmoid of the mask logits) as a w x h matrix indexed (x, y), the
+// convention of the other SAM runners (resampled per box in R).
+// [[Rcpp::export]]
+Rcpp::List run_sam3_cpp(Rcpp::NumericVector tensor_vec,
+                        int img_h,
+                        int img_w,
+                        double orig_w,
+                        double orig_h,
+                        std::string vision_path,
+                        std::string text_path,
+                        std::string decoder_path,
+                        std::string lib_path,
+                        Rcpp::IntegerVector input_ids,
+                        Rcpp::IntegerVector attention_mask,
+                        Rcpp::NumericMatrix boxes,
+                        Rcpp::IntegerVector box_labels,
+                        double conf_threshold = 0.5,
+                        double iou_threshold = 0.7,
+                        int max_objects = 0,
+                        bool return_masks = true,
+                        int num_threads = 0,
+                        bool use_gpu = false,
+                        int device_id = -1) {
+  const OrtApi* ort = get_ort_api(lib_path);
+  std::string err;
+
+  // ---- 1. Vision features (cached by image tensor + encoder path) -------------------
+  const size_t n_img = (size_t)3 * (size_t)img_h * (size_t)img_w;
+  std::vector<float> img_values;
+  sexp_to_float(tensor_vec, img_values, n_img);
+  if (img_values.size() != n_img) Rcpp::stop("SAM 3: the image tensor does not match 3 x %d x %d.", img_h, img_w);
+  const uint64_t img_hash = hash_bytes64(img_values.data(), n_img * sizeof(float));
+
+  Sam3VisionFeatures* vis = NULL;
+  for (size_t i = 0; i < g_sam3_vision_cache.size(); ++i) {
+    Sam3VisionFeatures& e = g_sam3_vision_cache[i];
+    if (e.valid && e.tensor_hash == img_hash && e.tensor_size == n_img && e.path == vision_path) {
+      e.last_used = ++g_sam3_tick;
+      vis = &e;
+      break;
+    }
+  }
+  const bool vision_cached = (vis != NULL);
+  double vision_sec = 0.0, text_sec = 0.0, decoder_sec = 0.0;
+
+  if (vis == NULL) {
+    auto t0 = std::chrono::steady_clock::now();
+    CachedSession cs = get_or_create_cached_session(ort, vision_path, num_threads, use_gpu, device_id);
+    std::vector<std::string> in_s, out_s;
+    std::vector<const char*> in_n, out_n;
+    get_session_io_names(ort, cs.session, in_s, in_n, out_s, out_n);
+    if (in_n.empty() || out_n.size() < 4) Rcpp::stop("SAM 3 vision encoder: expected 1 input and 4 outputs.");
+    Sam3Input img_in;
+    const std::vector<int64_t> img_dims = { 1, 3, (int64_t)img_h, (int64_t)img_w };
+    if (!sam3_float_input(ort, cs.mem_info, session_input_type(ort, cs.session, 0),
+                          img_values.data(), n_img, img_dims, img_in, &err)) {
+      Rcpp::stop("SAM 3 vision encoder input: " + err);
+    }
+    std::vector<OrtValue*> outs(out_n.size(), NULL);
+    OrtStatus* st = ort->Run(cs.session, NULL, in_n.data(), (const OrtValue* const*)&img_in.value, 1,
+                             out_n.data(), out_n.size(), outs.data());
+    ort->ReleaseValue(img_in.value);
+    if (st != NULL) {
+      std::string msg = ort->GetErrorMessage(st);
+      ort->ReleaseStatus(st);
+      sam3_release_values(ort, outs);
+      Rcpp::stop("SAM 3 vision encoder failed: " + msg);
+    }
+    // Slot: a free one, a new one under the capacity, or the least recently used.
+    size_t cap = 2;
+    const char* ev = std::getenv("PLIMAN_SAM3_CACHE");
+    if (ev != NULL) {
+      long v = std::strtol(ev, NULL, 10);
+      if (v >= 1 && v <= 16) cap = (size_t)v;
+    }
+    Sam3VisionFeatures* slot = NULL;
+    for (size_t i = 0; i < g_sam3_vision_cache.size() && slot == NULL; ++i)
+      if (!g_sam3_vision_cache[i].valid) slot = &g_sam3_vision_cache[i];
+    if (slot == NULL && g_sam3_vision_cache.size() < cap) {
+      g_sam3_vision_cache.push_back(Sam3VisionFeatures());
+      slot = &g_sam3_vision_cache.back();
+    }
+    if (slot == NULL) {
+      slot = &g_sam3_vision_cache[0];
+      for (size_t i = 1; i < g_sam3_vision_cache.size(); ++i)
+        if (g_sam3_vision_cache[i].last_used < slot->last_used) slot = &g_sam3_vision_cache[i];
+    }
+    static const char* want_names[4] = { "fpn_feat_0", "fpn_feat_1", "fpn_feat_2", "fpn_pos_2" };
+    bool ok = true;
+    for (int k = 0; k < 4 && ok; ++k) {
+      const int idx = sam3_name_index(out_s, want_names[k], k);
+      ok = (idx >= 0) && sam3_value_to_float(ort, outs[idx], slot->feat[k], slot->dims[k]);
+    }
+    sam3_release_values(ort, outs);
+    if (!ok) {
+      slot->valid = false;
+      Rcpp::stop("SAM 3 vision encoder: could not read the FPN outputs.");
+    }
+    slot->tensor_hash = img_hash;
+    slot->tensor_size = n_img;
+    slot->path = vision_path;
+    slot->last_used = ++g_sam3_tick;
+    slot->valid = true;
+    vis = slot;
+    vision_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  }
+
+  // ---- 2. Text features (cached by text encoder + token ids) -------------------------
+  const int L = (int)input_ids.size();
+  if (L < 1 || attention_mask.size() != L) Rcpp::stop("SAM 3: input_ids and attention_mask must have the same length.");
+  std::string tkey = text_path + "|";
+  for (int i = 0; i < L; ++i) { tkey += std::to_string(input_ids[i]); tkey += (attention_mask[i] ? "+" : "-"); }
+  Sam3TextFeatures* txt = NULL;
+  auto it_txt = g_sam3_text_cache.find(tkey);
+  if (it_txt != g_sam3_text_cache.end()) {
+    txt = &it_txt->second;
+    txt->last_used = ++g_sam3_tick;
+  } else {
+    auto t0 = std::chrono::steady_clock::now();
+    CachedSession cs = get_or_create_cached_session(ort, text_path, num_threads, use_gpu, device_id);
+    std::vector<std::string> in_s, out_s;
+    std::vector<const char*> in_n, out_n;
+    get_session_io_names(ort, cs.session, in_s, in_n, out_s, out_n);
+    if (in_n.size() < 2 || out_n.size() < 2) Rcpp::stop("SAM 3 text encoder: expected 2 inputs and 2 outputs.");
+    std::vector<int64_t> ids(L), msk(L);
+    for (int i = 0; i < L; ++i) { ids[i] = input_ids[i]; msk[i] = attention_mask[i] ? 1 : 0; }
+    const std::vector<int64_t> tdims = { 1, (int64_t)L };
+    const int i_ids = sam3_name_index(in_s, "input_ids", 0);
+    const int i_msk = sam3_name_index(in_s, "attention_mask", 1);
+    std::vector<Sam3Input> holders(in_n.size());
+    std::vector<OrtValue*> ins(in_n.size(), NULL);
+    for (size_t k = 0; k < in_n.size(); ++k) {
+      const std::vector<int64_t>& src = ((int)k == i_msk) ? msk : ids;
+      if ((int)k != i_ids && (int)k != i_msk) Rcpp::stop("SAM 3 text encoder: unexpected input '" + in_s[k] + "'.");
+      if (!sam3_int_input(ort, cs.mem_info, session_input_type(ort, cs.session, k), src, tdims, holders[k], &err)) {
+        sam3_release_values(ort, ins);
+        Rcpp::stop("SAM 3 text encoder input: " + err);
+      }
+      ins[k] = holders[k].value;
+    }
+    std::vector<OrtValue*> outs(out_n.size(), NULL);
+    OrtStatus* st = ort->Run(cs.session, NULL, in_n.data(), (const OrtValue* const*)ins.data(), ins.size(),
+                             out_n.data(), out_n.size(), outs.data());
+    sam3_release_values(ort, ins);
+    if (st != NULL) {
+      std::string msg = ort->GetErrorMessage(st);
+      ort->ReleaseStatus(st);
+      sam3_release_values(ort, outs);
+      Rcpp::stop("SAM 3 text encoder failed: " + msg);
+    }
+    Sam3TextFeatures tf;
+    std::vector<float> mask_f;
+    const bool ok = sam3_value_to_float(ort, outs[sam3_name_index(out_s, "text_features", 0)], tf.feat, tf.feat_dims) &&
+                    sam3_value_to_float(ort, outs[sam3_name_index(out_s, "text_mask", 1)], mask_f, tf.mask_dims);
+    sam3_release_values(ort, outs);
+    if (!ok) Rcpp::stop("SAM 3 text encoder: could not read its outputs.");
+    tf.mask.resize(mask_f.size());
+    for (size_t i = 0; i < mask_f.size(); ++i) tf.mask[i] = (mask_f[i] != 0.0f) ? 1 : 0;
+    if (g_sam3_text_cache.size() >= 32) {
+      auto lru = g_sam3_text_cache.begin();
+      for (auto it = g_sam3_text_cache.begin(); it != g_sam3_text_cache.end(); ++it)
+        if (it->second.last_used < lru->second.last_used) lru = it;
+      g_sam3_text_cache.erase(lru);
+    }
+    tf.last_used = ++g_sam3_tick;
+    txt = &(g_sam3_text_cache[tkey] = tf);
+    text_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  }
+
+  // ---- 3. Exemplar boxes ---------------------------------------------------------------
+  std::vector<float> box_v;
+  std::vector<int64_t> lab_v;
+  if (boxes.nrow() > 0 && boxes.ncol() >= 4 && orig_w > 0 && orig_h > 0) {
+    for (int i = 0; i < boxes.nrow(); ++i) {
+      const double x1 = std::min(boxes(i, 0), boxes(i, 2)), x2 = std::max(boxes(i, 0), boxes(i, 2));
+      const double y1 = std::min(boxes(i, 1), boxes(i, 3)), y2 = std::max(boxes(i, 1), boxes(i, 3));
+      if (!(x2 - x1 > 0.0) || !(y2 - y1 > 0.0)) continue;
+      box_v.push_back((float)(((x1 + x2) * 0.5) / orig_w));
+      box_v.push_back((float)(((y1 + y2) * 0.5) / orig_h));
+      box_v.push_back((float)((x2 - x1) / orig_w));
+      box_v.push_back((float)((y2 - y1) / orig_h));
+      lab_v.push_back((i < box_labels.size() && box_labels[i] == 0) ? 0 : 1);
+    }
+  }
+  if (lab_v.empty()) {
+    box_v.assign(4, 0.0f);
+    lab_v.assign(1, -10);
+  }
+  const std::vector<int64_t> box_dims = { 1, (int64_t)lab_v.size(), 4 };
+  const std::vector<int64_t> lab_dims = { 1, (int64_t)lab_v.size() };
+
+  // ---- 4. Decoder ------------------------------------------------------------------------
+  auto t_dec = std::chrono::steady_clock::now();
+  CachedSession cs_d = get_or_create_cached_session(ort, decoder_path, num_threads, use_gpu, device_id);
+  std::vector<std::string> din_s, dout_s;
+  std::vector<const char*> din_n, dout_n;
+  get_session_io_names(ort, cs_d.session, din_s, din_n, dout_s, dout_n);
+  if (din_n.size() < 8 || dout_n.size() < 4) Rcpp::stop("SAM 3 decoder: expected 8 inputs and 4 outputs.");
+  static const char* dec_names[8] = { "fpn_feat_0", "fpn_feat_1", "fpn_feat_2", "fpn_pos_2",
+                                      "text_features", "text_mask", "input_boxes", "input_boxes_labels" };
+  std::vector<Sam3Input> dh(din_n.size());
+  std::vector<OrtValue*> dins(din_n.size(), NULL);
+  for (int slot = 0; slot < 8; ++slot) {
+    const int k = sam3_name_index(din_s, dec_names[slot], slot);
+    if (k < 0 || dins[k] != NULL) {
+      sam3_release_values(ort, dins);
+      Rcpp::stop(std::string("SAM 3 decoder: input '") + dec_names[slot] + "' not found.");
+    }
+    const ONNXTensorElementDataType want = session_input_type(ort, cs_d.session, k);
+    bool ok;
+    if (slot < 4) {
+      ok = sam3_float_input(ort, cs_d.mem_info, want, vis->feat[slot].data(), vis->feat[slot].size(),
+                            vis->dims[slot], dh[k], &err);
+    } else if (slot == 4) {
+      ok = sam3_float_input(ort, cs_d.mem_info, want, txt->feat.data(), txt->feat.size(), txt->feat_dims, dh[k], &err);
+    } else if (slot == 5) {
+      ok = sam3_int_input(ort, cs_d.mem_info, want, txt->mask, txt->mask_dims, dh[k], &err);
+    } else if (slot == 6) {
+      ok = sam3_float_input(ort, cs_d.mem_info, want, box_v.data(), box_v.size(), box_dims, dh[k], &err);
+    } else {
+      ok = sam3_int_input(ort, cs_d.mem_info, want, lab_v, lab_dims, dh[k], &err);
+    }
+    if (!ok) {
+      sam3_release_values(ort, dins);
+      Rcpp::stop(std::string("SAM 3 decoder input '") + dec_names[slot] + "': " + err);
+    }
+    dins[k] = dh[k].value;
+  }
+  for (size_t k = 0; k < dins.size(); ++k) {
+    if (dins[k] == NULL) {
+      std::string nm = din_s[k];
+      sam3_release_values(ort, dins);
+      Rcpp::stop("SAM 3 decoder: unexpected input '" + nm + "'.");
+    }
+  }
+  std::vector<OrtValue*> douts(dout_n.size(), NULL);
+  OrtStatus* st_d = ort->Run(cs_d.session, NULL, din_n.data(), (const OrtValue* const*)dins.data(), dins.size(),
+                             dout_n.data(), dout_n.size(), douts.data());
+  sam3_release_values(ort, dins);
+  if (st_d != NULL) {
+    std::string msg = ort->GetErrorMessage(st_d);
+    ort->ReleaseStatus(st_d);
+    sam3_release_values(ort, douts);
+    Rcpp::stop("SAM 3 decoder failed: " + msg);
+  }
+  std::vector<float> masks_v, boxes_v, logits_v, presence_v;
+  std::vector<int64_t> masks_d, boxes_d, logits_d, presence_d;
+  const bool ok_out =
+    sam3_value_to_float(ort, douts[sam3_name_index(dout_s, "pred_masks", 0)], masks_v, masks_d) &&
+    sam3_value_to_float(ort, douts[sam3_name_index(dout_s, "pred_boxes", 1)], boxes_v, boxes_d) &&
+    sam3_value_to_float(ort, douts[sam3_name_index(dout_s, "pred_logits", 2)], logits_v, logits_d) &&
+    sam3_value_to_float(ort, douts[sam3_name_index(dout_s, "presence_logits", 3)], presence_v, presence_d);
+  sam3_release_values(ort, douts);
+  if (!ok_out) Rcpp::stop("SAM 3 decoder: could not read its outputs.");
+  decoder_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_dec).count();
+
+  // ---- 5. Post-processing ------------------------------------------------------------
+  const size_t Q = logits_v.size();
+  if (boxes_v.size() < Q * 4) Rcpp::stop("SAM 3 decoder: pred_boxes and pred_logits do not match.");
+  const float presence = presence_v.empty() ? 1.0f : sam3_sigmoid(presence_v[0]);
+  std::vector<float> score(Q);
+  std::vector<int> cand;
+  for (size_t q = 0; q < Q; ++q) {
+    score[q] = sam3_sigmoid(logits_v[q]) * presence;
+    if (score[q] >= (float)conf_threshold) cand.push_back((int)q);
+  }
+  std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return score[a] > score[b]; });
+  auto box_iou = [&](int a, int b) -> float {
+    const float* A = &boxes_v[(size_t)a * 4];
+    const float* B = &boxes_v[(size_t)b * 4];
+    const float iw = std::max(0.0f, std::min(A[2], B[2]) - std::max(A[0], B[0]));
+    const float ih = std::max(0.0f, std::min(A[3], B[3]) - std::max(A[1], B[1]));
+    const float inter = iw * ih;
+    const float ua = std::max(0.0f, A[2] - A[0]) * std::max(0.0f, A[3] - A[1]) +
+                     std::max(0.0f, B[2] - B[0]) * std::max(0.0f, B[3] - B[1]) - inter;
+    return ua > 0.0f ? inter / ua : 0.0f;
+  };
+  std::vector<int> keep;
+  for (int q : cand) {
+    const float* b = &boxes_v[(size_t)q * 4];
+    const double w_px = (std::min(1.0f, b[2]) - std::max(0.0f, b[0])) * orig_w;
+    const double h_px = (std::min(1.0f, b[3]) - std::max(0.0f, b[1])) * orig_h;
+    if (w_px < 1.0 || h_px < 1.0) continue;
+    bool dup = false;
+    if (iou_threshold > 0.0 && iou_threshold < 1.0) {
+      for (int k : keep) if (box_iou(q, k) > (float)iou_threshold) { dup = true; break; }
+    }
+    if (dup) continue;
+    keep.push_back(q);
+    if (max_objects > 0 && (int)keep.size() >= max_objects) break;
+  }
+
+  const int n_keep = (int)keep.size();
+  Rcpp::NumericMatrix res_boxes(n_keep, 4);
+  Rcpp::NumericVector res_scores(n_keep);
+  Rcpp::IntegerVector res_query(n_keep);
+  Rcpp::List res_masks(return_masks ? n_keep : 0);
+  int mh = 0, mw = 0;
+  if (masks_d.size() >= 2) {
+    mh = (int)masks_d[masks_d.size() - 2];
+    mw = (int)masks_d[masks_d.size() - 1];
+  }
+  const size_t mplane = (size_t)std::max(0, mh) * (size_t)std::max(0, mw);
+  for (int i = 0; i < n_keep; ++i) {
+    const int q = keep[i];
+    const float* b = &boxes_v[(size_t)q * 4];
+    res_boxes(i, 0) = std::max(0.0, std::min(orig_w, (double)b[0] * orig_w));
+    res_boxes(i, 1) = std::max(0.0, std::min(orig_h, (double)b[1] * orig_h));
+    res_boxes(i, 2) = std::max(0.0, std::min(orig_w, (double)b[2] * orig_w));
+    res_boxes(i, 3) = std::max(0.0, std::min(orig_h, (double)b[3] * orig_h));
+    res_scores[i] = score[q];
+    res_query[i] = q + 1;
+    if (return_masks && mplane > 0 && masks_v.size() >= (size_t)(q + 1) * mplane) {
+      const float* m = &masks_v[(size_t)q * mplane];
+      Rcpp::NumericMatrix pm(mw, mh);
+      for (int y = 0; y < mh; ++y)
+        for (int x = 0; x < mw; ++x) pm(x, y) = sam3_sigmoid(m[(size_t)y * mw + x]);
+      res_masks[i] = pm;
+    }
+  }
+
+  return Rcpp::List::create(
+    Rcpp::Named("boxes") = res_boxes,
+    Rcpp::Named("scores") = res_scores,
+    Rcpp::Named("query") = res_query,
+    Rcpp::Named("masks") = res_masks,
+    Rcpp::Named("presence") = presence,
+    Rcpp::Named("n_queries") = (int)Q,
+    Rcpp::Named("n_exemplars") = (lab_v.size() == 1 && lab_v[0] == -10) ? 0 : (int)lab_v.size(),
+    Rcpp::Named("vision_cached") = vision_cached,
+    Rcpp::Named("timing") = Rcpp::NumericVector::create(
+      Rcpp::Named("vision") = vision_sec,
+      Rcpp::Named("text") = text_sec,
+      Rcpp::Named("decoder") = decoder_sec)
   );
 }
 

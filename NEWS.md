@@ -36,6 +36,14 @@
 * `poly_area()` and `plot_polygon()` report empty elements in a list of polygons (e.g. a name that does not exist) instead of failing in compiled code.
 
 ### Deep Learning Architecture & Foundation Models
+* **SAM 3 (Segment Anything with Concepts)**: new `model = "sam3"` in `yolo_dataset_export()` and `image_segment_dl()`. SAM 3 segments every instance of a short English noun phrase (`"capsule"`, `"yellow leaf"`) in one pass, and takes positive and negative exemplar boxes as extra prompts.
+  * In the interactive review of `yolo_dataset_export()`, boxes drawn with `a` become positive exemplars and instances removed with `r` become negative ones, and the image is re-segmented after each correction (and after `t`). One correction therefore also fixes similar instances elsewhere on the image. Exemplars apply to the image they were drawn on, and the text carries the concept to the other images.
+  * Runs natively through ONNX Runtime (`run_sam3_cpp()`), with three graphs: vision encoder, text encoder, and decoder with the geometry encoder inside. Inputs and outputs are matched by name and converted to each graph's precision, so fp32 and fp16 exports both run.
+  * The vision features of the last images and the text features are cached, so a re-segmentation in the review runs only the decoder.
+  * `image_segment_dl()` accepts several concepts separated by commas (one pass each), or exemplar boxes as a data frame.
+  * New `inst/python/export_sam3_onnx.py` exports the graphs from `facebook/sam3`, writes fp16 copies with float32 I/O, and with `--validate` compares fp16 and fp32 detections on an image. The model wrappers come from the usls project (MIT).
+  * The fp16 graphs (~1.7 GB) are downloaded on first use from `pliman_models_base_url()`, together with the SAM License. The weights are under Meta's SAM License (commercial use allowed, with exclusions), not under pliman's license; see `inst/MODEL_LICENSES.md`.
+  * `.interactive_fewshot_review_step()` gains `rerun_fn`, which `model = "sam3"` uses to re-segment from the review's exemplars. Without it, the PerSAM review behaves as before.
 * **Segment Anything 2.1 (SAM 2.1)**: Full ONNX Runtime C++ execution for sub-pixel instance segmentation masks, zero-shot polygon extraction, and interactive exemplar prompting.
 * **PerSAM (Personalized Segment Anything)**: One-shot visual exemplar segmentation and high-density counting via multi-prototype max-pooling, dense stride-1 convolutional ZNCC matching, and ViT semantic guidance.
 * **Grounded-SAM & Open-Vocabulary Detection**: Zero-shot text-prompted instance segmentation and bounding box proposals combining Grounding DINO with SAM 2.1.
