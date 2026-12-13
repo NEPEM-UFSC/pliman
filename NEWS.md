@@ -50,6 +50,7 @@
   * `image_detect_dl(model = "sam3")`: boxes of every instance of the concepts in `labels` and/or of the exemplars in `prompt`, plotted and returned as for YOLO models.
   * `run_sam2_inference_cpp()` gains `mask_select` (`1` = the largest of the good masks); the default keeps the mask with the best predicted IoU.
   * GPU on Linux and macOS: `engine = "gpu"` uses the provider chosen with `pliman_gpu_provider()` (`"cuda"`, `"tensorrt"`, `"coreml"`, `"openvino"`) for SAM 3 and for the SAM 2.1 click conversion; without one, the CPU is used. A GPU failure falls back to the CPU with a warning. As before, Windows uses DirectML.
+  * SAM 2.1 stays loaded between clicks (0.3 s per click on the CPU instead of 1.6 s when its session had to be created again); `options(pliman.sam3_keep_sam2 = FALSE)` releases it after each conversion on machines with little RAM.
   * Memory and time on the CPU: the first pass on an image takes about a minute and needs about 6 GB of free RAM (the vision encoder's global attention over 5,184 tokens, in fp16 or fp32 alike); re-runs on the same image reuse the cached features.
   * Fixed: `.resolve_sam3_files()` lost the graph names in `normalizePath()`, so every SAM 3 call failed with "Expecting a single string value".
 * **Segment Anything 2.1 (SAM 2.1)**: Full ONNX Runtime C++ execution for sub-pixel instance segmentation masks, zero-shot polygon extraction, and interactive exemplar prompting.

@@ -272,9 +272,10 @@
     out_p[[length(out_p) + 1L]] <- poly
   }
   if (isTRUE(verbose)) cli::cli_progress_done()
-  # SAM 2.1 is only needed for the clicks: release it so it does not stay in memory next to
-  # SAM 3 (re-creating it for the next clicks takes a second or two).
-  if (!isTRUE(getOption("pliman.sam3_keep_sam2", FALSE))) {
+  # SAM 2.1 stays loaded for the next clicks (0.3 s per click on the CPU instead of 1.6 s,
+  # when the session has to be created again; more on the GPU). On machines with little RAM,
+  # options(pliman.sam3_keep_sam2 = FALSE) releases it after each conversion.
+  if (isFALSE(getOption("pliman.sam3_keep_sam2", TRUE))) {
     # (only the sessions: onnx_clear_encoder_cache_cpp() would also drop SAM 3's cached
     # image features, and the SAM 2.1 features are a few MB)
     for (p in c(enc_path, dec_path)) {
