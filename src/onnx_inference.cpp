@@ -4631,14 +4631,21 @@ static bool sam3_value_to_float(const OrtApi* ort, OrtValue* v, std::vector<floa
   if (st != NULL) { ort->ReleaseStatus(st); return false; }
   ONNXTensorElementDataType et = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
   size_t nd = 0, cnt = 0;
-  (void)ort->GetTensorElementType(si, &et);
-  (void)ort->GetDimensionsCount(si, &nd);
+  // Every status is released (a non-NULL status is an allocation) and any failure
+  // makes the read fail.
+  auto ok = [&](OrtStatus* s) -> bool {
+    if (s == NULL) return true;
+    ort->ReleaseStatus(s);
+    return false;
+  };
+  bool good = ok(ort->GetTensorElementType(si, &et)) && ok(ort->GetDimensionsCount(si, &nd));
   dims.assign(nd, 0);
-  if (nd > 0) (void)ort->GetDimensions(si, dims.data(), nd);
-  (void)ort->GetTensorShapeElementCount(si, &cnt);
+  if (good && nd > 0) good = ok(ort->GetDimensions(si, dims.data(), nd));
+  if (good) good = ok(ort->GetTensorShapeElementCount(si, &cnt));
   ort->ReleaseTensorTypeAndShapeInfo(si);
   void* p = NULL;
-  (void)ort->GetTensorMutableData(v, &p);
+  if (good) good = ok(ort->GetTensorMutableData(v, &p));
+  if (!good) return false;
   out.resize(cnt);
   if (p == NULL || cnt == 0) return cnt == 0;
   switch (et) {
