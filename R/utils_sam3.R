@@ -355,7 +355,9 @@
     boxes_list[[length(boxes_list) + 1L]] <- r$boxes[kj, , drop = FALSE]
     if (length(r$contours) >= max(kj)) conts <- c(conts, r$contours[kj])
     if (have_labels) {
-      m <- matrix(as.integer(r$labels), nrow = dims[1], ncol = dims[2])
+      # image_data(), not as.integer(): as.integer() on a non-raw image scales by 255
+      ids <- if (inherits(r$labels, "image")) image_data(r$labels) else r$labels
+      m <- matrix(as.integer(ids), nrow = dims[1], ncol = dims[2])
       remap <- integer(n_part[j])
       remap[kj] <- seq_along(kj) + offset
       ok <- m > 0L & m <= n_part[j]

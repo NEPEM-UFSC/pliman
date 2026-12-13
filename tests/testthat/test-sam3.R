@@ -135,9 +135,14 @@ test_that(".sam3_merge_parts drops an object found by two concepts, keeping the 
   expect_equal(out$counts$count, c(1L, 1L))
   expect_equal(out$removed_cross_duplicates, 1L)
   expect_length(out$contours, 2L)
-  m <- matrix(as.integer(out$labels), nrow = w, ncol = h)
+  m <- matrix(as.integer(image_data(out$labels)), nrow = w, ncol = h)
   expect_equal(sort(unique(as.vector(m))), 0:2)
   expect_equal(m[70, 25], 2L)   # the sheep pixels now carry the sheep instance id
+  # same result when the parts carry pliman images, as .sam3_result() returns them
+  as_img <- function(p) { p$labels <- as_image(p$labels, colormode = "Grayscale", storage = "integer"); p }
+  out_img <- pliman:::.sam3_merge_parts(list(as_img(cow), as_img(sheep)), c("cow", "sheep"), dims = c(w, h))
+  m2 <- matrix(as.integer(image_data(out_img$labels)), nrow = w, ncol = h)
+  expect_identical(m2, m)
   # cross_iou = 1 keeps every instance
   keep_all <- pliman:::.sam3_merge_parts(list(cow, sheep), c("cow", "sheep"), dims = c(w, h), cross_iou = 1)
   expect_equal(nrow(keep_all$boxes), 3L)
