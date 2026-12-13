@@ -293,35 +293,91 @@
 
 # Several concepts in one call (image_segment_dl(model = "sam3", prompt = "capsule, seed")):
 # one SAM 3 pass per concept (the image is encoded once, the passes share the cached
-# features), merged into one result. Where instances of different concepts overlap,
-# the earlier concept keeps the pixels.
-.run_sam3_multi <- function(mat, prompts, ...) {
+# features), merged into one result by .sam3_merge_parts().
+.run_sam3_multi <- function(mat, prompts, ..., cross_iou = getOption("pliman.sam3_cross_iou", 0.7)) {
   prompts <- unlist(strsplit(as.character(prompts), "[,;]"))
   prompts <- unique(trimws(prompts[nzchar(trimws(prompts))]))
   if (length(prompts) <= 1L) return(.run_sam3(mat, prompt = prompts, ...))
   parts <- lapply(prompts, function(p) .run_sam3(mat, prompt = p, label = p, ...))
-  boxes <- do.call(rbind, lapply(parts, function(r) r$boxes))
-  if (nrow(boxes) > 0L) boxes$id <- seq_len(nrow(boxes))
-  rownames(boxes) <- NULL
-  conts <- do.call(c, lapply(parts, function(r) r$contours))
-  dims <- dim(mat)
-  lbl <- NULL
-  if (all(vapply(parts, function(r) !is.null(r$labels), logical(1)))) {
-    lbl <- matrix(0L, nrow = dims[1], ncol = dims[2])
-    offset <- 0L
-    for (r in parts) {
-      m <- matrix(as.integer(r$labels), nrow = dims[1], ncol = dims[2])
-      free <- m > 0L & lbl == 0L
-      lbl[free] <- m[free] + offset
-      offset <- offset + nrow(r$boxes)
+  .sam3_merge_parts(parts, prompts, dims = dim(mat)[1:2], cross_iou = cross_iou)
+}
+
+# Merges the results of one SAM 3 pass per concept. Each pass is independent, so one
+# object can be found by two concepts (a sheep returned as "sheep" and as "cow"). When
+# two instances of different concepts overlap with box IoU >= `cross_iou`, only the
+# higher-scoring one is kept (cross_iou >= 1 keeps everything). Instances of the same
+# concept are left alone (SAM 3 already resolved them). Where kept instances still
+# overlap, the earlier concept keeps the pixels.
+.sam3_merge_parts <- function(parts, prompts, dims, cross_iou = 0.7) {
+  n_part <- vapply(parts, function(r) if (is.null(r$boxes)) 0L else nrow(r$boxes), integer(1))
+  keep <- lapply(n_part, function(n) rep(TRUE, n))
+  if (sum(n_part) > 1L && is.numeric(cross_iou) && cross_iou < 1) {
+    inst <- do.call(rbind, lapply(seq_along(parts), function(j) {
+      if (n_part[j] == 0L) return(NULL)
+      b <- parts[[j]]$boxes
+      data.frame(part = j, idx = seq_len(n_part[j]), score = as.numeric(b$score),
+                 xmin = b$xmin, ymin = b$ymin, xmax = b$xmax, ymax = b$ymax)
+    }))
+    inst <- inst[order(-inst$score), , drop = FALSE]
+    box_iou <- function(a, b) {
+      iw <- max(0, min(a$xmax, b$xmax) - max(a$xmin, b$xmin))
+      ih <- max(0, min(a$ymax, b$ymax) - max(a$ymin, b$ymin))
+      inter <- iw * ih
+      ua <- (a$xmax - a$xmin) * (a$ymax - a$ymin) + (b$xmax - b$xmin) * (b$ymax - b$ymin) - inter
+      if (ua > 0) inter / ua else 0
+    }
+    kept <- integer(0)
+    for (r in seq_len(nrow(inst))) {
+      dup <- FALSE
+      for (k in kept) {
+        if (inst$part[k] != inst$part[r] && box_iou(inst[k, ], inst[r, ]) >= cross_iou) {
+          dup <- TRUE
+          break
+        }
+      }
+      if (dup) keep[[inst$part[r]]][inst$idx[r]] <- FALSE else kept <- c(kept, r)
     }
   }
-  counts <- if (nrow(boxes) > 0L) {
-    as.data.frame(table(factor(boxes$label, levels = prompts)), stringsAsFactors = FALSE)
-  } else {
-    data.frame(Var1 = prompts, Freq = 0L, stringsAsFactors = FALSE)
+
+  boxes_list <- list()
+  conts <- list()
+  lbl <- NULL
+  have_labels <- all(vapply(seq_along(parts), function(j) {
+    n_part[j] == 0L || !is.null(parts[[j]]$labels)
+  }, logical(1)))
+  if (have_labels) lbl <- matrix(0L, nrow = dims[1], ncol = dims[2])
+  offset <- 0L
+  for (j in seq_along(parts)) {
+    if (n_part[j] == 0L) next
+    r <- parts[[j]]
+    kj <- which(keep[[j]])
+    if (length(kj) == 0L) next
+    boxes_list[[length(boxes_list) + 1L]] <- r$boxes[kj, , drop = FALSE]
+    if (length(r$contours) >= max(kj)) conts <- c(conts, r$contours[kj])
+    if (have_labels) {
+      m <- matrix(as.integer(r$labels), nrow = dims[1], ncol = dims[2])
+      remap <- integer(n_part[j])
+      remap[kj] <- seq_along(kj) + offset
+      ok <- m > 0L & m <= n_part[j]
+      new_id <- integer(length(m))
+      new_id[ok] <- remap[m[ok]]
+      free <- new_id > 0L & lbl == 0L
+      lbl[free] <- new_id[free]
+    }
+    offset <- offset + length(kj)
   }
-  names(counts) <- c("label", "count")
+  boxes <- if (length(boxes_list) > 0L) do.call(rbind, boxes_list) else {
+    data.frame(id = integer(0), xmin = numeric(0), ymin = numeric(0), xmax = numeric(0),
+               ymax = numeric(0), score = numeric(0), label = character(0), stringsAsFactors = FALSE)
+  }
+  if (nrow(boxes) > 0L) boxes$id <- seq_len(nrow(boxes))
+  rownames(boxes) <- NULL
+  counts <- data.frame(
+    label = prompts,
+    count = vapply(prompts, function(p) sum(boxes$label == p), integer(1)),
+    stringsAsFactors = FALSE
+  )
+  rownames(counts) <- NULL
   list(
     boxes = boxes,
     counts = counts,
@@ -329,7 +385,8 @@
     contours = conts,
     labels = if (!is.null(lbl)) as_image(lbl, colormode = "Grayscale", storage = "integer") else NULL,
     mask = if (!is.null(lbl)) (lbl > 0L) else matrix(FALSE, nrow = dims[1], ncol = dims[2]),
-    presence = vapply(parts, function(r) as.numeric(r$presence), numeric(1)),
-    features = tryCatch(poly_measures(conts), error = function(e) data.frame())
+    presence = vapply(parts, function(r) if (is.null(r$presence)) NA_real_ else as.numeric(r$presence), numeric(1)),
+    removed_cross_duplicates = sum(n_part) - nrow(boxes),
+    features = tryCatch(if (length(conts) > 0L) poly_measures(conts) else data.frame(), error = function(e) data.frame())
   )
 }

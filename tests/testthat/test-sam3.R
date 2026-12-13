@@ -103,3 +103,42 @@ test_that("SAM 3 runs from text and from exemplar boxes, reusing the image featu
                            conf_threshold = 0.3, verbose = FALSE)
   expect_true(is.data.frame(r3$boxes))
 })
+
+test_that(".sam3_merge_parts drops an object found by two concepts, keeping the best score", {
+  w <- 100L
+  h <- 60L
+  mk_part <- function(label, boxes, scores) {
+    lbl <- matrix(0L, nrow = w, ncol = h)
+    for (k in seq_len(nrow(boxes))) {
+      lbl[boxes[k, 1]:boxes[k, 3], boxes[k, 2]:boxes[k, 4]] <- k
+    }
+    conts <- lapply(seq_len(nrow(boxes)), function(k) {
+      b <- boxes[k, ]
+      cbind(c(b[1], b[3], b[3], b[1]), c(b[2], b[2], b[4], b[4]))
+    })
+    list(
+      boxes = data.frame(id = seq_len(nrow(boxes)), xmin = boxes[, 1], ymin = boxes[, 2],
+                         xmax = boxes[, 3], ymax = boxes[, 4], score = scores,
+                         label = label, stringsAsFactors = FALSE),
+      contours = conts,
+      labels = lbl,
+      presence = 0.9
+    )
+  }
+  # "cow": a real cow (5-30) and the sheep (60-80) found again with a lower score
+  cow <- mk_part("cow", rbind(c(5, 5, 30, 40), c(61, 11, 80, 39)), c(0.97, 0.93))
+  # "sheep": the sheep
+  sheep <- mk_part("sheep", rbind(c(60, 10, 80, 40)), 0.95)
+  out <- pliman:::.sam3_merge_parts(list(cow, sheep), c("cow", "sheep"), dims = c(w, h))
+  expect_equal(nrow(out$boxes), 2L)
+  expect_equal(sort(out$boxes$label), c("cow", "sheep"))
+  expect_equal(out$counts$count, c(1L, 1L))
+  expect_equal(out$removed_cross_duplicates, 1L)
+  expect_length(out$contours, 2L)
+  m <- matrix(as.integer(out$labels), nrow = w, ncol = h)
+  expect_equal(sort(unique(as.vector(m))), 0:2)
+  expect_equal(m[70, 25], 2L)   # the sheep pixels now carry the sheep instance id
+  # cross_iou = 1 keeps every instance
+  keep_all <- pliman:::.sam3_merge_parts(list(cow, sheep), c("cow", "sheep"), dims = c(w, h), cross_iou = 1)
+  expect_equal(nrow(keep_all$boxes), 3L)
+})
