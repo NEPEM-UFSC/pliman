@@ -211,3 +211,26 @@ test_that(".sam3_result cuts the exemplar strip off the masks", {
   expect_true(out$mask[30, 30])
   expect_length(out$contours, 1L)
 })
+
+test_that("options(pliman.sam3_precision) picks the graphs, strictly when asked", {
+  d <- tempfile("sam3_prec_")
+  dir.create(d)
+  on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  old <- options(pliman.sam3_precision = NULL)
+  on.exit(options(old), add = TRUE)
+  # sparse files above the minimum plausible sizes
+  fake <- function(f, size) {
+    con <- file(file.path(d, f), "wb"); seek(con, size); writeBin(as.raw(0L), con); close(con)
+  }
+  sizes <- c(vision = 3e8, text = 2e8, decoder = 1e7)
+  for (k in names(sizes)) fake(pliman:::.sam3_file_names("fp16")[[k]], sizes[[k]])
+  expect_equal(pliman:::.sam3_precision(), "fp16")
+  expect_match(pliman:::.resolve_sam3_files(d)$vision, "_fp16\\.onnx$")
+  options(pliman.sam3_precision = "fp32")
+  expect_equal(pliman:::.sam3_precision(), "fp32")
+  # fp32 asked: the fp16 set is a fallback, but not a strict match
+  expect_match(pliman:::.resolve_sam3_files(d)$vision, "_fp16\\.onnx$")
+  expect_null(pliman:::.resolve_sam3_files(d, strict = TRUE))
+  for (k in names(sizes)) fake(pliman:::.sam3_file_names("fp32")[[k]], sizes[[k]])
+  expect_match(pliman:::.resolve_sam3_files(d, strict = TRUE)$vision, "sam3_vision_encoder\\.onnx$")
+})

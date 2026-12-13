@@ -23,12 +23,21 @@
 # Minimum plausible sizes (bytes) of the graphs, to reject truncated downloads.
 .sam3_min_sizes <- c(vision = 2e8, text = 1e8, decoder = 5e6)
 
+# Precision of the SAM 3 graphs: options(pliman.sam3_precision = "fp16" (default) or "fp32").
+# fp16 is half the download (1.7 vs 3.4 GB) and fits small GPUs; fp32 is slightly faster on
+# the CPU (no fp16 kernels to cast around). Both give the same detections.
+.sam3_precision <- function() {
+  p <- tolower(as.character(getOption("pliman.sam3_precision", "fp16"))[1])
+  if (identical(p, "fp32")) "fp32" else "fp16"
+}
+
 # Paths of the SAM 3 graphs in `dir`: the precision from options(pliman.sam3_precision)
 # (default "fp16"), else the other one if only that is present. Returns NULL when no
 # complete set is found.
-.resolve_sam3_files <- function(dir = pliman_model_dir()) {
-  pref <- tolower(getOption("pliman.sam3_precision", "fp16"))
+.resolve_sam3_files <- function(dir = pliman_model_dir(), strict = FALSE) {
+  pref <- .sam3_precision()
   order <- if (identical(pref, "fp32")) c("fp32", "fp16") else c("fp16", "fp32")
+  if (isTRUE(strict)) order <- pref
   for (p in order) {
     paths <- file.path(dir, .sam3_file_names(p))
     names(paths) <- names(.sam3_file_names(p))
@@ -43,24 +52,25 @@
   NULL
 }
 
-# Downloads the fp16 graphs, the SAM License and the CLIP tokenizer files (SAM 3 uses
-# the CLIP BPE vocabulary of openai/clip-vit-base-patch32). Returns the vision encoder
-# path. Called by pliman_download_model("sam3").
+# Downloads the graphs of the chosen precision (.sam3_precision()), the SAM License and the
+# CLIP tokenizer files (SAM 3 uses the CLIP BPE vocabulary of openai/clip-vit-base-patch32).
+# Returns the vision encoder path. Called by pliman_download_model("sam3").
 .sam3_download <- function(dir = pliman_model_dir(), force = FALSE, verbose = TRUE) {
   dir <- pliman_model_dir(dir)
   if (!dir.exists(dir)) dir.create(dir, recursive = TRUE, showWarnings = FALSE)
   base_url <- pliman_models_base_url()
-  files <- .sam3_file_names("fp16")
+  precision <- .sam3_precision()
+  files <- .sam3_file_names(precision)
   lic_file <- file.path(dir, "sam3_LICENSE.txt")
   vocab_file <- file.path(dir, "clip_vocab.json")
   merges_file <- file.path(dir, "clip_merges.txt")
-  have <- .resolve_sam3_files(dir)
+  have <- .resolve_sam3_files(dir, strict = TRUE)
   tok_ok <- file.exists(vocab_file) && file.exists(merges_file)
   if (!isTRUE(force) && !is.null(have) && tok_ok && file.exists(lic_file)) {
     return(have$vision)
   }
   if (isTRUE(verbose)) {
-    cli::cli_alert_info("Downloading SAM 3 (vision encoder, text encoder and decoder, ~1.7 GB) to {.path {dir}}...")
+    cli::cli_alert_info("Downloading SAM 3 {precision} (vision encoder, text encoder and decoder, {if (precision == 'fp32') '~3.4' else '~1.7'} GB) to {.path {dir}}...")
     cli::cli_alert_warning(paste0(
       "The SAM 3 weights are distributed by Meta under the SAM License (not an open-source license): ",
       "commercial use is allowed, with restrictions (e.g. military, nuclear, ITAR-controlled uses). ",
@@ -83,7 +93,7 @@
     ok <- ok && .download_url_robust("https://huggingface.co/Xenova/clip-vit-base-patch32/raw/main/merges.txt",
                                      merges_file, min_size = 200000, progress = FALSE)
   }
-  have <- .resolve_sam3_files(dir)
+  have <- .resolve_sam3_files(dir, strict = TRUE)
   if (!ok || is.null(have)) {
     cli::cli_abort(c(
       "Failed to download SAM 3.",
@@ -231,10 +241,11 @@
   # SAM 2.1 is only needed for the clicks: release it so it does not stay in memory next to
   # SAM 3 (re-creating it for the next clicks takes a second or two).
   if (!isTRUE(getOption("pliman.sam3_keep_sam2", FALSE))) {
+    # (only the sessions: onnx_clear_encoder_cache_cpp() would also drop SAM 3's cached
+    # image features, and the SAM 2.1 features are a few MB)
     for (p in c(enc_path, dec_path)) {
       try(onnx_evict_session_cpp(normalizePath(p, winslash = "/", mustWork = FALSE)), silent = TRUE)
     }
-    try(onnx_clear_encoder_cache_cpp(), silent = TRUE)
   }
   if (length(out_b) == 0L) return(empty)
   list(boxes = do.call(rbind, out_b), polygons = out_p)
@@ -377,10 +388,20 @@
   text <- if (has_text) trimws(prompt[1]) else "visual"
   if (is.null(label)) label <- if (has_text) text else "object"
 
-  files <- .resolve_sam3_files(dir)
+  # the precision asked for in options(pliman.sam3_precision); if it cannot be downloaded
+  # (offline), the other precision already in `dir` is used
+  files <- .resolve_sam3_files(dir, strict = TRUE)
   if (is.null(files)) {
-    .sam3_download(dir = dir, verbose = verbose)
-    files <- .resolve_sam3_files(dir)
+    other <- .resolve_sam3_files(dir)
+    dl <- tryCatch(.sam3_download(dir = dir, verbose = verbose),
+                   error = function(e) if (is.null(other)) stop(e) else e)
+    files <- .resolve_sam3_files(dir, strict = TRUE)
+    if (is.null(files)) {
+      files <- other
+      if (isTRUE(verbose)) {
+        cli::cli_alert_warning("SAM 3 {.val {.sam3_precision()}} graphs unavailable ({conditionMessage(dl)}); using the ones in {.path {dir}}.")
+      }
+    }
   }
   tok <- .sam3_tokenize(text, dir = dir)
 
