@@ -177,8 +177,9 @@ are clicks on objects to exclude, and \code{memory} (in \code{...}) exemplar cro
 images (as kept by \code{\link[=yolo_dataset_export]{yolo_dataset_export()}}). \code{box_threshold} is the instance score
 threshold (\code{0.5} unless set). The weights (~1.7 GB, fp16) are downloaded on first use
 and are distributed by Meta under the SAM License (commercial use allowed, with
-restrictions). A GPU is strongly recommended: on the CPU the first pass on an image
-takes about a minute and needs about 6 GB of free RAM.
+restrictions). A GPU is strongly recommended (\code{engine = "gpu"}: DirectML on Windows; CUDA
+on Linux or CoreML on macOS after \code{\link[=pliman_gpu_provider]{pliman_gpu_provider()}}): on the CPU the first pass on
+an image takes about a minute and needs about 6 GB of free RAM.
 \item \code{"persam"}: One-shot visual exemplar segmentation guided by reference click points.
 \item \code{"u2netp"}, \code{"u2net"}: U2-Net salient foreground cutout (fast CPU-friendly default).
 \item \code{"ben2"}: Boundary-aware Enhanced Network (BEN2) for razor-sharp leaf margins, serrations, and roots.

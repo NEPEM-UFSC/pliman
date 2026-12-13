@@ -145,6 +145,28 @@
   list(boxes = m[ok, , drop = FALSE], labels = ifelse(lab[ok] == 0L, 0L, 1L))
 }
 
+# GPU for SAM 3 (and for the SAM 2.1 click conversion): on Windows through DirectML as the
+# other pliman models; on Linux and macOS when a GPU provider was chosen with
+# pliman_gpu_provider() ("cuda", "tensorrt", "coreml", "openvino") or PLIMAN_ONNX_LIB
+# points to a GPU build of ONNX Runtime. Otherwise the CPU is used, without the DirectML
+# warning that pliman_onnx_lib_path(engine = "gpu") prints outside Windows.
+.sam3_use_gpu <- function(want_gpu) {
+  if (!isTRUE(want_gpu)) return(FALSE)
+  if (.Platform$OS.type == "windows") return(TRUE)
+  if (nzchar(Sys.getenv("PLIMAN_ONNX_LIB", ""))) return(TRUE)
+  prov <- tolower(Sys.getenv("PLIMAN_GPU_PROVIDER", "auto"))
+  if (!prov %in% c("cuda", "tensorrt", "coreml", "openvino")) return(FALSE)
+  # CUDA / TensorRT need the CUDA build of ONNX Runtime (onnx_install(engine = "cuda"))
+  if (prov %in% c("cuda", "tensorrt") && is.null(.onnx_lib_override())) {
+    .warn_once("sam3_cuda_lib_missing", c(
+      "!" = "SAM 3: the CUDA build of ONNX Runtime is not installed; running on the CPU.",
+      "i" = "Install it with {.code onnx_install(engine = \"cuda\")} (needs the NVIDIA CUDA 12 and cuDNN 9 libraries)."
+    ))
+    return(FALSE)
+  }
+  TRUE
+}
+
 # Exemplar points (clicks) from c(x, y), a vector c(x1, ..., xn, y1, ..., yn) (as in
 # .run_persam()), or a 2-column matrix / data frame (x, y). Returns an n x 2 matrix.
 .sam3_parse_points <- function(points) {
@@ -181,13 +203,16 @@
                 polygons = list())
   if (nrow(pts) == 0L) return(empty)
   dir <- pliman_model_dir(dir)
-  use_gpu <- switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu"))
-  if (isTRUE(use_gpu) && .Platform$OS.type != "windows") use_gpu <- FALSE
+  use_gpu <- .sam3_use_gpu(switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu")))
   pliman_download_model(model = "sam2.1", dir = dir, verbose = verbose)
   enc_path <- .resolve_sam_encoder(dir, use_gpu)
   dec_path <- file.path(dir, "sam2.1.decoder.onnx")
-  lib <- pliman_onnx_lib_path(engine = if (use_gpu) "gpu" else "cpu")
-  if (is.null(lib) || !file.exists(lib)) lib <- onnx_install(engine = if (use_gpu) "gpu" else "cpu")
+  lib_for <- function(gpu) {
+    lib <- pliman_onnx_lib_path(engine = if (gpu) "gpu" else "cpu")
+    if (is.null(lib) || !file.exists(lib)) lib <- onnx_install(engine = if (gpu) "gpu" else "cpu")
+    normalizePath(lib, winslash = "/", mustWork = FALSE)
+  }
+  lib <- lib_for(use_gpu)
   dims <- dim(mat)
   orig_w <- dims[1]
   orig_h <- dims[2]
@@ -200,19 +225,28 @@
   out_b <- list()
   out_p <- list()
   for (k in seq_len(nrow(pts))) {
-    pred <- run_sam2_inference_cpp(
-      tensor_vec = tensor,
-      points_x = pts[k, 1] / orig_w * 1024,
-      points_y = pts[k, 2] / orig_h * 1024,
-      point_labels = 1L,
-      encoder_path = normalizePath(enc_path, winslash = "/", mustWork = FALSE),
-      decoder_path = normalizePath(dec_path, winslash = "/", mustWork = FALSE),
-      lib_path = normalizePath(lib, winslash = "/", mustWork = FALSE),
-      num_threads = as.integer(threads),
-      use_gpu = use_gpu,
-      device_id = as.integer(device_id),
-      mask_select = 1L  # the whole object, not the part under the click
-    )
+    run_click <- function(gpu, lib_path) {
+      run_sam2_inference_cpp(
+        tensor_vec = tensor,
+        points_x = pts[k, 1] / orig_w * 1024,
+        points_y = pts[k, 2] / orig_h * 1024,
+        point_labels = 1L,
+        encoder_path = normalizePath(enc_path, winslash = "/", mustWork = FALSE),
+        decoder_path = normalizePath(dec_path, winslash = "/", mustWork = FALSE),
+        lib_path = lib_path,
+        num_threads = as.integer(threads),
+        use_gpu = gpu,
+        device_id = as.integer(device_id),
+        mask_select = 1L  # the whole object, not the part under the click
+      )
+    }
+    pred <- tryCatch(run_click(use_gpu, lib), error = function(e) {
+      if (!isTRUE(use_gpu)) stop(e)
+      if (isTRUE(verbose)) cli::cli_alert_warning("SAM 2.1 on the GPU failed ({conditionMessage(e)}); using the CPU.")
+      use_gpu <<- FALSE
+      lib <<- lib_for(FALSE)
+      run_click(FALSE, lib)
+    })
     m <- .bilinear_resize_2d(pred, orig_w, orig_h) >= threshold
     if (!any(m)) next
     # keep only the connected region under the click (SAM 2.1 can add far-away fragments)
@@ -423,8 +457,7 @@
                                 mean = c(0.5, 0.5, 0.5), std = c(0.5, 0.5, 0.5),
                                 letterbox = FALSE)
 
-  want_gpu <- switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu"))
-  if (isTRUE(want_gpu) && .Platform$OS.type != "windows") want_gpu <- FALSE
+  want_gpu <- .sam3_use_gpu(switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu")))
   run <- function(gpu) {
     lib <- pliman_onnx_lib_path(engine = if (gpu) "gpu" else "cpu")
     run_sam3_cpp(

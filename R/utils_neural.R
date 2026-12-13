@@ -6718,8 +6718,9 @@ plot_yolo_heatmap <- function(img,
 #'     images (as kept by [yolo_dataset_export()]). `box_threshold` is the instance score
 #'     threshold (`0.5` unless set). The weights (~1.7 GB, fp16) are downloaded on first use
 #'     and are distributed by Meta under the SAM License (commercial use allowed, with
-#'     restrictions). A GPU is strongly recommended: on the CPU the first pass on an image
-#'     takes about a minute and needs about 6 GB of free RAM.
+#'     restrictions). A GPU is strongly recommended (`engine = "gpu"`: DirectML on Windows; CUDA
+#'     on Linux or CoreML on macOS after [pliman_gpu_provider()]): on the CPU the first pass on
+#'     an image takes about a minute and needs about 6 GB of free RAM.
 #'   * `"persam"`: One-shot visual exemplar segmentation guided by reference click points.
 #'   * `"u2netp"`, `"u2net"`: U2-Net salient foreground cutout (fast CPU-friendly default).
 #'   * `"ben2"`: Boundary-aware Enhanced Network (BEN2) for razor-sharp leaf margins, serrations, and roots.

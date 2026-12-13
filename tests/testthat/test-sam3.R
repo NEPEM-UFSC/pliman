@@ -234,3 +234,31 @@ test_that("options(pliman.sam3_precision) picks the graphs, strictly when asked"
   for (k in names(sizes)) fake(pliman:::.sam3_file_names("fp32")[[k]], sizes[[k]])
   expect_match(pliman:::.resolve_sam3_files(d, strict = TRUE)$vision, "sam3_vision_encoder\\.onnx$")
 })
+
+test_that("SAM 3 uses the GPU outside Windows only with a GPU provider", {
+  old <- Sys.getenv(c("PLIMAN_GPU_PROVIDER", "PLIMAN_ONNX_LIB"), unset = NA)
+  on.exit(for (k in names(old)) if (is.na(old[[k]])) Sys.unsetenv(k) else do.call(Sys.setenv, stats::setNames(list(old[[k]]), k)), add = TRUE)
+  Sys.unsetenv(c("PLIMAN_GPU_PROVIDER", "PLIMAN_ONNX_LIB"))
+  expect_false(pliman:::.sam3_use_gpu(FALSE))
+  if (.Platform$OS.type == "windows") {
+    expect_true(pliman:::.sam3_use_gpu(TRUE))
+  } else {
+    expect_false(pliman:::.sam3_use_gpu(TRUE))
+    for (p in c("coreml", "openvino")) {
+      Sys.setenv(PLIMAN_GPU_PROVIDER = p)
+      expect_true(pliman:::.sam3_use_gpu(TRUE))
+    }
+    Sys.setenv(PLIMAN_GPU_PROVIDER = "dml")
+    expect_false(pliman:::.sam3_use_gpu(TRUE))
+  }
+})
+
+test_that("SAM 3 stays on the CPU when CUDA is chosen but its ONNX Runtime build is missing", {
+  skip_on_os("windows")
+  old <- Sys.getenv(c("PLIMAN_GPU_PROVIDER", "PLIMAN_ONNX_LIB"), unset = NA)
+  on.exit(for (k in names(old)) if (is.na(old[[k]])) Sys.unsetenv(k) else do.call(Sys.setenv, stats::setNames(list(old[[k]]), k)), add = TRUE)
+  Sys.unsetenv("PLIMAN_ONNX_LIB")
+  Sys.setenv(PLIMAN_GPU_PROVIDER = "cuda")
+  skip_if(!is.null(pliman:::.onnx_lib_override()), "the CUDA build is installed")
+  expect_false(suppressMessages(pliman:::.sam3_use_gpu(TRUE)))
+})

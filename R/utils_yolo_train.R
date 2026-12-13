@@ -236,8 +236,9 @@
 #'     correction, so similar instances elsewhere on the image are fixed too. The weights
 #'     (~1.7 GB in fp16) are downloaded on first use and are distributed by Meta under the
 #'     SAM License (commercial use allowed, with restrictions), not under pliman's license. A
-#'     GPU is strongly recommended: on the CPU the first pass on an image takes about a
-#'     minute and needs about 6 GB of free RAM, while re-segmentations in the review reuse the
+#'     GPU is strongly recommended (`engine = "gpu"`: DirectML on Windows; CUDA on Linux or
+#'     CoreML on macOS after [pliman_gpu_provider()]): on the CPU the first pass on an image
+#'     takes about a minute and needs about 6 GB of free RAM, while re-segmentations in the review reuse the
 #'     cached image features (a few seconds each).
 #'   * Path to a trained YOLO `.onnx` model (e.g. `"capsulas_det.onnx"`): Assisted labeling / pseudo-labeling.
 #'   * `"ben2"`, `"u2netp"`, `"birefnet-lite"`: Salient foreground object auto-segmentation.
