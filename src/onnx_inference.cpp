@@ -2059,7 +2059,8 @@ Rcpp::NumericMatrix run_sam2_inference_cpp(Rcpp::NumericVector tensor_vec,
                                            std::string lib_path,
                                            int num_threads = 0,
                                            bool use_gpu = false,
-                                           int device_id = -1) {
+                                           int device_id = -1,
+                                           int mask_select = 0) {
   const OrtApi* ort = get_ort_api(lib_path);
 
   CachedSession cs_enc = get_or_create_cached_session(ort, encoder_path, num_threads, use_gpu, device_id);
@@ -2250,6 +2251,21 @@ Rcpp::NumericMatrix run_sam2_inference_cpp(Rcpp::NumericVector tensor_vec,
         if (score > best_score) {
           best_score = score;
           best_idx = m;
+        }
+      }
+      // mask_select = 1 (SAM 3 exemplars from clicks): the largest of the good masks, i.e. the
+      // whole object rather than the part under the click (a shirt instead of the person).
+      if (mask_select == 1 && num_masks > 1) {
+        float max_iou = -1e9f;
+        for (int m = 0; m < num_masks; ++m) max_iou = std::max(max_iou, iou_data[m]);
+        int best_area = -1;
+        for (int m = 0; m < num_masks; ++m) {
+          size_t offset = (size_t)m * mask_h * mask_w;
+          int fg_count = 0;
+          for (int j = 0; j < mask_h * mask_w; ++j) if (mask_data[offset + j] > 0.0f) fg_count++;
+          const float fg_ratio = (float)fg_count / (float)(mask_h * mask_w);
+          if (fg_ratio > 0.80f || iou_data[m] < max_iou - 0.15f) continue;
+          if (fg_count > best_area) { best_area = fg_count; best_idx = m; }
         }
       }
 
@@ -4823,8 +4839,17 @@ Rcpp::List run_sam3_cpp(Rcpp::NumericVector tensor_vec,
       Rcpp::stop("SAM 3 vision encoder input: " + err);
     }
     std::vector<OrtValue*> outs(out_n.size(), NULL);
-    OrtStatus* st = ort->Run(cs.session, NULL, in_n.data(), (const OrtValue* const*)&img_in.value, 1,
+    // The vision encoder's activations (global attention over 5,184 tokens) take several GB.
+    // Ask ONNX Runtime to give the CPU arena back after the run, so they are not kept while
+    // the decoder runs and the next images are prepared (the encoder runs once per image).
+    OrtRunOptions* vis_ro = NULL;
+    if (ort->CreateRunOptions(&vis_ro) == NULL && vis_ro != NULL) {
+      OrtStatus* cst = ort->AddRunConfigEntry(vis_ro, "memory.enable_memory_arena_shrinkage", "cpu:0");
+      if (cst != NULL) ort->ReleaseStatus(cst);
+    }
+    OrtStatus* st = ort->Run(cs.session, vis_ro, in_n.data(), (const OrtValue* const*)&img_in.value, 1,
                              out_n.data(), out_n.size(), outs.data());
+    if (vis_ro != NULL) ort->ReleaseRunOptions(vis_ro);
     ort->ReleaseValue(img_in.value);
     if (st != NULL) {
       std::string msg = ort->GetErrorMessage(st);

@@ -223,15 +223,22 @@
 #'   * `"persam"`: One-shot visual exemplar segmentation and detection (Roboflow-style 1-click auto-labeling).
 #'   * `"grounded-sam"`: Zero-shot text-prompted instance segmentation & detection.
 #'   * `"sam3"`: SAM 3 (Segment Anything with Concepts, Meta). Segments every instance of a
-#'     short English noun phrase (each element of `class_names`, or `prompt`) in one pass. In
-#'     the interactive review, boxes drawn with `a` become positive exemplars and instances
-#'     removed with `r` negative exemplars, and the image is re-segmented after each
-#'     correction, so similar instances elsewhere on the image are fixed too. Exemplars apply
-#'     to the image they were drawn on; the text carries the concept across images. The
-#'     weights (~1.7 GB in fp16) are downloaded on first use and are distributed by Meta under
-#'     the SAM License (commercial use allowed, with restrictions), not under pliman's
-#'     license. A GPU is strongly recommended: on the CPU each image takes several seconds or
-#'     more, while re-segmentations in the review reuse the cached image features.
+#'     concept in one pass. The concept is given as with PerSAM, by clicking 1 to 5 exemplar
+#'     objects (interactive, `prompt = NULL`) or with exemplar points in `prompt`, or by a
+#'     short English noun phrase (`prompt` as text, one per class). Each click is turned into
+#'     the object's box by SAM 2.1 and used as a SAM 3 exemplar. Exemplars are carried to the
+#'     next images by an exemplar memory: crops of the clicked exemplars and of the accepted
+#'     instances (up to `memory_size`, passed in `...`, default 3) are shown to SAM 3 next to
+#'     each new image, so with `prompt_mode = "first"` only the first image needs clicks.
+#'     Without exemplars, the class name is used as the text prompt. In the interactive
+#'     review, `e` (one click per missed object) and `a` (boxes) add positive exemplars and
+#'     `r` removes instances as negative exemplars, and the image is re-segmented after each
+#'     correction, so similar instances elsewhere on the image are fixed too. The weights
+#'     (~1.7 GB in fp16) are downloaded on first use and are distributed by Meta under the
+#'     SAM License (commercial use allowed, with restrictions), not under pliman's license. A
+#'     GPU is strongly recommended: on the CPU the first pass on an image takes about a
+#'     minute and needs about 6 GB of free RAM, while re-segmentations in the review reuse the
+#'     cached image features (a few seconds each).
 #'   * Path to a trained YOLO `.onnx` model (e.g. `"capsulas_det.onnx"`): Assisted labeling / pseudo-labeling.
 #'   * `"ben2"`, `"u2netp"`, `"birefnet-lite"`: Salient foreground object auto-segmentation.
 #'   * `NULL` (default): Uses classical computer vision segmentation via [analyze_objects()].
@@ -254,8 +261,10 @@
 #'   * For `model = "grounded-sam"`: Character text prompt (e.g. `"people"`, `"grain"`, `"leaf"`).
 #'     Defaults to `class_names` if not supplied.
 #'   * For `model = "sam3"`: one short English noun phrase per class (e.g. `"capsule"`,
-#'     `"yellow leaf"`), in the order of `class_names`. Defaults to `class_names`.
-#' @param prompt_mode Exemplar prompting mode when labeling multiple images with PerSAM:
+#'     `"yellow leaf"`), in the order of `class_names`; or exemplar points as for PerSAM
+#'     (`c(x, y)`, a matrix, or a named list per class) used on the first image. If `NULL`,
+#'     interactive sessions ask for exemplar clicks and others use `class_names` as text.
+#' @param prompt_mode Exemplar prompting mode when labeling multiple images with PerSAM or SAM 3:
 #'   * `"each"` (default for interactive): Prompts for exemplar clicks on each image.
 #'   * `"first"`: Prompts for exemplar clicks only on the first image, applying the points across all images.
 #' @param interactive Logical. If `TRUE`, activates the interactive visual labeling workflow in the plot window,
@@ -857,8 +866,10 @@ yolo_dataset_export <- function(img,
     } else if (is_grounded_sam) {
       paste0("Grounded-SAM (Text Prompt: '", if (is.character(prompt)) paste(prompt, collapse = ", ") else class_names[1], "')")
     } else if (is_sam3) {
-      paste0("SAM 3 (", if (isTRUE(interactive)) "Interactive, " else "", "Text Prompt: '",
-             if (is.character(prompt)) paste(prompt, collapse = ", ") else paste(class_names, collapse = ", "), "')")
+      paste0("SAM 3 (", if (isTRUE(interactive)) "Interactive, " else "",
+             if (is.character(prompt)) paste0("Text Prompt: '", paste(prompt, collapse = ", "), "'")
+             else if (!is.null(prompt) || isTRUE(interactive)) "Exemplar clicks + memory" else
+               paste0("Text Prompt: '", paste(class_names, collapse = ", "), "'"), ")")
     } else if (is_yolo) {
       if (identical(task, "segment") && !grepl("[-_]seg", tolower(model[1]))) {
         paste0("YOLO Detection + Meta SAM 2.1 Refinement (", basename(model[1]), ")")
@@ -886,6 +897,11 @@ yolo_dataset_export <- function(img,
   }
   accumulated_prototypes_list <- vector("list", length(class_names))
   names(accumulated_prototypes_list) <- class_names
+  # SAM 3 exemplar memory: crops of confirmed exemplars, reused on the next images
+  sam3_memory_list <- vector("list", length(class_names))
+  names(sam3_memory_list) <- class_names
+  sam3_memory_size <- max(1L, as.integer(if (!is.null(dots$memory_size)) dots$memory_size else
+    getOption("pliman.sam3_memory", 3L)))
   cached_pts_list <- vector("list", length(class_names))
   names(cached_pts_list) <- class_names
   if (!is.null(prompt)) {
@@ -1393,26 +1409,79 @@ yolo_dataset_export <- function(img,
       for (cl_idx in seq_along(class_names)) {
         curr_cl_name <- class_names[cl_idx]
         curr_cl_id <- class_id[cl_idx]
-        sam3_text <- if (is.character(prompt) && length(prompt) == length(class_names)) prompt[cl_idx] else curr_cl_name
-        # One SAM 3 pass for this class: the text plus the exemplars drawn (positive) and
-        # removed (negative) in the review of this image. The encoder output is cached,
-        # so only the prompt decoder runs again after the first pass.
+        user_text <- is.character(prompt) && length(prompt) == length(class_names)
+        cached_pts <- cached_pts_list[[cl_idx]]
+        curr_clicks <- NULL
+        # PerSAM-like exemplars: click the objects on the first image (prompt_mode = "first")
+        # or on every image ("each"); later images reuse the exemplar memory.
+        need_clicks <- !user_text && (
+          (is.null(sam3_memory_list[[cl_idx]]) && is.null(cached_pts)) ||
+            identical(prompt_mode, "each"))
+        if (!is.null(cached_pts) && i == 1L) {
+          curr_clicks <- .sam3_parse_points(cached_pts)
+        } else if (isTRUE(interactive) && need_clicks) {
+          if (isTRUE(verbose)) {
+            cli::cli_alert_info(paste0(
+              "Image {i}/{num_imgs} ({base_name}) - Class {cl_idx}/{length(class_names)} ({.val {curr_cl_name}}): ",
+              "click 1 to 5 exemplar instances, <Esc> when done",
+              if (is.null(sam3_memory_list[[cl_idx]])) " (<Esc> with no click uses the text {.val {curr_cl_name}})."
+              else " (<Esc> with no click uses the exemplar memory)."))
+          }
+          plot(curr_img)
+          if (length(img_boxes_list) > 0L) {
+            .render_overlay_annotations(boxes = do.call(rbind, img_boxes_list),
+                                        polygons = unlist(img_polys_list, recursive = FALSE),
+                                        cw = img_w, ch = img_h, alpha = 0.25, lwd = 1.5)
+          }
+          graphics::title(main = sprintf("Image [%d/%d] (%s) - Class [%d/%d] ('%s'): Click exemplars (<Esc> when done)",
+                                         i, num_imgs, base_name, cl_idx, length(class_names), curr_cl_name),
+                          col.main = "#0066cc", font.main = 2, cex.main = 1.05)
+          clk <- tryCatch(graphics::locator(n = 64, type = "p", col = "#FFFF00", pch = 19, cex = 1.3), error = function(e) NULL)
+          if (!is.null(clk) && length(clk$x) > 0L) {
+            curr_clicks <- cbind(clk$x, clk$y)
+            img_eff$exemplar_clicks <- img_eff$exemplar_clicks + nrow(curr_clicks)
+          }
+        }
+        has_exemplars <- !is.null(curr_clicks) || !is.null(sam3_memory_list[[cl_idx]])
+        # Text: the user's phrase for this class; else the class name, unless the class is
+        # given by exemplars (clicks or memory), where SAM 3 uses its visual-only prompt.
+        sam3_text <- if (user_text) prompt[cl_idx] else if (has_exemplars) NULL else curr_cl_name
+        # Clicks -> exemplar boxes once per image (SAM 2.1), reused by every re-run below.
+        click_boxes <- NULL
+        if (!is.null(curr_clicks) && nrow(.sam3_parse_points(curr_clicks)) > 0L) {
+          click_boxes <- tryCatch(
+            .sam3_points_to_boxes(c_num_arr, curr_clicks, engine = engine, sam_device = sam_device,
+                                  device_id = device_id, verbose = FALSE)$boxes,
+            error = function(e) {
+              cli::cli_alert_danger("SAM 2.1 could not turn the clicks into exemplars: {conditionMessage(e)}")
+              NULL
+            })
+          if (!is.null(click_boxes) && nrow(click_boxes) == 0L) click_boxes <- NULL
+        }
+        # One SAM 3 pass for this class: the text, the clicked exemplars, the exemplar memory
+        # and the exemplars drawn (positive) and removed (negative) in the review of this
+        # image. The encoder output is cached, so only the prompt decoder runs again after
+        # the first pass on an image.
         sam3_pass <- function(conf, positive = NULL, negative = NULL) {
-          bx <- NULL
-          lab <- integer(0)
+          bx <- if (!is.null(click_boxes)) click_boxes[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE] else NULL
+          lab <- rep(1L, NROW(bx))
           if (!is.null(positive) && NROW(positive) > 0L) {
-            bx <- positive[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE]
-            lab <- rep(1L, NROW(positive))
+            bx <- rbind(bx, positive[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE])
+            lab <- c(lab, rep(1L, NROW(positive)))
           }
           if (!is.null(negative) && NROW(negative) > 0L) {
             bx <- rbind(bx, negative[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE])
             lab <- c(lab, rep(0L, NROW(negative)))
+          }
+          if (is.null(sam3_text) && NROW(bx) == 0L && is.null(sam3_memory_list[[cl_idx]])) {
+            return(NULL)
           }
           .run_sam3(
             mat = c_num_arr,
             prompt = sam3_text,
             boxes = bx,
             box_labels = lab,
+            memory = sam3_memory_list[[cl_idx]],
             conf_threshold = conf,
             iou_threshold = iou_threshold,
             max_objects = max_objects,
@@ -1509,6 +1578,34 @@ yolo_dataset_export <- function(img,
           r_polys <- if (!is.null(rev$polygons)) rev$polygons else list()
           if (identical(rev$action, "stop")) stop_early <- TRUE
           accepted <- TRUE
+        }
+        # Exemplar memory for the next images (classes given by exemplars only): the clicked
+        # exemplars of this image first, then its accepted instances by confidence (boxes
+        # drawn in the review have conf = 1, so they come first). One slot keeps an older
+        # exemplar, so the memory follows changes along the images without forgetting.
+        if (!is.null(click_boxes) || !is.null(sam3_memory_list[[cl_idx]])) {
+          old_mem <- sam3_memory_list[[cl_idx]]
+          n_new <- if (is.null(old_mem)) sam3_memory_size else max(1L, sam3_memory_size - 1L)
+          cand <- if (nrow(r_boxes) > 0L) r_boxes[order(-r_boxes$conf), c("xmin", "ymin", "xmax", "ymax"), drop = FALSE] else NULL
+          src <- rbind(click_boxes[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE], cand)
+          # one crop per object: the clicked exemplar is usually also the top detection
+          if (!is.null(src) && nrow(src) > 1L) {
+            iou_b <- function(a, b) {
+              iw <- max(0, min(a[3], b[3]) - max(a[1], b[1])); ih <- max(0, min(a[4], b[4]) - max(a[2], b[2]))
+              u <- (a[3] - a[1]) * (a[4] - a[2]) + (b[3] - b[1]) * (b[4] - b[2]) - iw * ih
+              if (u > 0) iw * ih / u else 0
+            }
+            sm <- as.matrix(src)
+            keep_s <- 1L
+            for (q in 2:nrow(sm)) if (all(vapply(keep_s, function(k) iou_b(sm[q, ], sm[k, ]) < 0.5, logical(1)))) keep_s <- c(keep_s, q)
+            src <- src[keep_s, , drop = FALSE]
+          }
+          if (!is.null(src) && nrow(src) > 0L) {
+            src <- src[seq_len(min(n_new, nrow(src))), , drop = FALSE]
+            keep_old <- if (is.null(old_mem)) list() else old_mem[seq_len(min(length(old_mem), sam3_memory_size - nrow(src)))]
+            sam3_memory_list[[cl_idx]] <- .sam3_memory_add(if (length(keep_old)) keep_old else NULL,
+                                                           c_num_arr, src, max_n = sam3_memory_size)
+          }
         }
         if (isTRUE(filter_edge) && nrow(r_boxes) > 0L) {
           bw_px <- r_boxes$xmax - r_boxes$xmin

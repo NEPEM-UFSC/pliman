@@ -166,13 +166,19 @@ Defaults to \code{TRUE} unless \code{col_highlight} or \code{mask_color} is expl
 \item \code{"yolo26n-seg"} (or \code{"yolo26s-seg"}, \code{"yolo26m-seg"}, \code{"yolo26l-seg"}, \code{"yolo26x-seg"}): YOLO26 Instance Segmentation (real-time polygon mask & box detection, 80 COCO categories).
 \item \code{"stardist"} (or \code{"stardist-dsb2018"}): StarDist star-convex radial polygon segmentation for overlapping grains/cells.
 \item \code{"grounded-sam"}: Zero-shot open-vocabulary instance segmentation prompted by text.
-\item \code{"sam3"}: SAM 3 (Segment Anything with Concepts, Meta): every instance of a short English
-noun phrase given in \code{prompt} (several concepts separated by commas), or of exemplar boxes
-given as a data frame with \code{xmin}, \code{ymin}, \code{xmax}, \code{ymax} (and optionally \code{positive},
-\code{FALSE} for negative exemplars). \code{box_threshold} is the instance score threshold (\code{0.5}
-unless set). The weights (~1.7 GB, fp16) are downloaded on first use and are distributed
-by Meta under the SAM License (commercial use allowed, with restrictions). A GPU is
-strongly recommended.
+\item \code{"sam3"}: SAM 3 (Segment Anything with Concepts, Meta): every instance of a concept. The
+concept is given, as with \code{"persam"}, by exemplar clicks (\code{prompt = c(x, y)} or a 2-column
+matrix; with \code{prompt = NULL} or \code{"exemplar"} in an interactive session, click them on the
+plot), by exemplar boxes (\code{c(xmin, ymin, xmax, ymax)}, a 4-column matrix or a data frame
+with \code{xmin}, \code{ymin}, \code{xmax}, \code{ymax} and optionally \code{positive}, \code{FALSE} for negative
+exemplars), or by a short English noun phrase in \code{prompt} (several concepts separated by
+commas). Clicks are turned into exemplar boxes by SAM 2.1. \code{negative_points} (in \code{...})
+are clicks on objects to exclude, and \code{memory} (in \code{...}) exemplar crops from other
+images (as kept by \code{\link[=yolo_dataset_export]{yolo_dataset_export()}}). \code{box_threshold} is the instance score
+threshold (\code{0.5} unless set). The weights (~1.7 GB, fp16) are downloaded on first use
+and are distributed by Meta under the SAM License (commercial use allowed, with
+restrictions). A GPU is strongly recommended: on the CPU the first pass on an image
+takes about a minute and needs about 6 GB of free RAM.
 \item \code{"persam"}: One-shot visual exemplar segmentation guided by reference click points.
 \item \code{"u2netp"}, \code{"u2net"}: U2-Net salient foreground cutout (fast CPU-friendly default).
 \item \code{"ben2"}: Boundary-aware Enhanced Network (BEN2) for razor-sharp leaf margins, serrations, and roots.

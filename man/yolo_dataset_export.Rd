@@ -82,15 +82,22 @@ containing images to annotate.}
 \item \code{"persam"}: One-shot visual exemplar segmentation and detection (Roboflow-style 1-click auto-labeling).
 \item \code{"grounded-sam"}: Zero-shot text-prompted instance segmentation & detection.
 \item \code{"sam3"}: SAM 3 (Segment Anything with Concepts, Meta). Segments every instance of a
-short English noun phrase (each element of \code{class_names}, or \code{prompt}) in one pass. In
-the interactive review, boxes drawn with \code{a} become positive exemplars and instances
-removed with \code{r} negative exemplars, and the image is re-segmented after each
-correction, so similar instances elsewhere on the image are fixed too. Exemplars apply
-to the image they were drawn on; the text carries the concept across images. The
-weights (~1.7 GB in fp16) are downloaded on first use and are distributed by Meta under
-the SAM License (commercial use allowed, with restrictions), not under pliman's
-license. A GPU is strongly recommended: on the CPU each image takes several seconds or
-more, while re-segmentations in the review reuse the cached image features.
+concept in one pass. The concept is given as with PerSAM, by clicking 1 to 5 exemplar
+objects (interactive, \code{prompt = NULL}) or with exemplar points in \code{prompt}, or by a
+short English noun phrase (\code{prompt} as text, one per class). Each click is turned into
+the object's box by SAM 2.1 and used as a SAM 3 exemplar. Exemplars are carried to the
+next images by an exemplar memory: crops of the clicked exemplars and of the accepted
+instances (up to \code{memory_size}, passed in \code{...}, default 3) are shown to SAM 3 next to
+each new image, so with \code{prompt_mode = "first"} only the first image needs clicks.
+Without exemplars, the class name is used as the text prompt. In the interactive
+review, \code{e} (one click per missed object) and \code{a} (boxes) add positive exemplars and
+\code{r} removes instances as negative exemplars, and the image is re-segmented after each
+correction, so similar instances elsewhere on the image are fixed too. The weights
+(~1.7 GB in fp16) are downloaded on first use and are distributed by Meta under the
+SAM License (commercial use allowed, with restrictions), not under pliman's license. A
+GPU is strongly recommended: on the CPU the first pass on an image takes about a
+minute and needs about 6 GB of free RAM, while re-segmentations in the review reuse the
+cached image features (a few seconds each).
 \item Path to a trained YOLO \code{.onnx} model (e.g. \code{"capsulas_det.onnx"}): Assisted labeling / pseudo-labeling.
 \item \code{"ben2"}, \code{"u2netp"}, \code{"birefnet-lite"}: Salient foreground object auto-segmentation.
 \item \code{NULL} (default): Uses classical computer vision segmentation via \code{\link[=analyze_objects]{analyze_objects()}}.
@@ -123,10 +130,12 @@ prompts for clicks on the image.
 \item For \code{model = "grounded-sam"}: Character text prompt (e.g. \code{"people"}, \code{"grain"}, \code{"leaf"}).
 Defaults to \code{class_names} if not supplied.
 \item For \code{model = "sam3"}: one short English noun phrase per class (e.g. \code{"capsule"},
-\code{"yellow leaf"}), in the order of \code{class_names}. Defaults to \code{class_names}.
+\code{"yellow leaf"}), in the order of \code{class_names}; or exemplar points as for PerSAM
+(\code{c(x, y)}, a matrix, or a named list per class) used on the first image. If \code{NULL},
+interactive sessions ask for exemplar clicks and others use \code{class_names} as text.
 }}
 
-\item{prompt_mode}{Exemplar prompting mode when labeling multiple images with PerSAM:
+\item{prompt_mode}{Exemplar prompting mode when labeling multiple images with PerSAM or SAM 3:
 \itemize{
 \item \code{"each"} (default for interactive): Prompts for exemplar clicks on each image.
 \item \code{"first"}: Prompts for exemplar clicks only on the first image, applying the points across all images.

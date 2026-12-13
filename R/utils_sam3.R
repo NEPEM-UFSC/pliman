@@ -34,7 +34,10 @@
     names(paths) <- names(.sam3_file_names(p))
     sizes <- suppressWarnings(file.info(paths)$size)
     if (all(file.exists(paths)) && all(!is.na(sizes) & sizes > .sam3_min_sizes[names(paths)])) {
-      return(as.list(normalizePath(paths, winslash = "/")))
+      # normalizePath() drops the names, which .run_sam3() reads (files$vision, ...)
+      out <- as.list(normalizePath(paths, winslash = "/"))
+      names(out) <- names(paths)
+      return(out)
     }
   }
   NULL
@@ -132,15 +135,186 @@
   list(boxes = m[ok, , drop = FALSE], labels = ifelse(lab[ok] == 0L, 0L, 1L))
 }
 
+# Exemplar points (clicks) from c(x, y), a vector c(x1, ..., xn, y1, ..., yn) (as in
+# .run_persam()), or a 2-column matrix / data frame (x, y). Returns an n x 2 matrix.
+.sam3_parse_points <- function(points) {
+  if (is.null(points) || length(points) == 0L) return(matrix(numeric(0), ncol = 2))
+  if (is.list(points) && !is.data.frame(points) && all(c("x", "y") %in% names(points))) {
+    points <- cbind(points$x, points$y)
+  }
+  if (is.data.frame(points) || is.matrix(points)) {
+    m <- as.matrix(points)
+    if (!is.null(colnames(m)) && all(c("x", "y") %in% colnames(m))) m <- m[, c("x", "y"), drop = FALSE]
+    m <- matrix(as.numeric(m[, 1:2, drop = FALSE]), ncol = 2)
+  } else if (is.numeric(points) && length(points) %% 2L == 0L) {
+    half <- length(points) / 2L
+    m <- if (half == 1L) matrix(as.numeric(points), ncol = 2) else
+      cbind(as.numeric(points[seq_len(half)]), as.numeric(points[(half + 1L):length(points)]))
+  } else {
+    cli::cli_abort("Invalid exemplar points: use {.code c(x, y)} or a 2-column matrix/data frame (x, y).")
+  }
+  m[stats::complete.cases(m), , drop = FALSE]
+}
+
+# SAM 3 has no click head in the exported graphs, so a click becomes an exemplar box with
+# SAM 2.1 (the model behind PerSAM): the point gives the object's mask, and its bounding box
+# is the exemplar. The SAM 2.1 encoder output is cached in C++, so several clicks on the
+# same image encode it once. Returns a data frame (xmin, ymin, xmax, ymax) with one row per
+# click that hit an object, and the masks' contours (`polygons`, image pixels).
+.sam3_points_to_boxes <- function(mat, points, threshold = 0.5, threads = 0,
+                                  engine = c("gpu", "cpu"), sam_device = c("auto", "gpu", "cpu"),
+                                  device_id = -1, verbose = FALSE, dir = pliman_model_dir()) {
+  engine <- match.arg(engine)
+  sam_device <- match.arg(sam_device)
+  pts <- .sam3_parse_points(points)
+  empty <- list(boxes = data.frame(xmin = numeric(0), ymin = numeric(0), xmax = numeric(0), ymax = numeric(0)),
+                polygons = list())
+  if (nrow(pts) == 0L) return(empty)
+  dir <- pliman_model_dir(dir)
+  use_gpu <- switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu"))
+  if (isTRUE(use_gpu) && .Platform$OS.type != "windows") use_gpu <- FALSE
+  pliman_download_model(model = "sam2.1", dir = dir, verbose = verbose)
+  enc_path <- .resolve_sam_encoder(dir, use_gpu)
+  dec_path <- file.path(dir, "sam2.1.decoder.onnx")
+  lib <- pliman_onnx_lib_path(engine = if (use_gpu) "gpu" else "cpu")
+  if (is.null(lib) || !file.exists(lib)) lib <- onnx_install(engine = if (use_gpu) "gpu" else "cpu")
+  dims <- dim(mat)
+  orig_w <- dims[1]
+  orig_h <- dims[2]
+  tensor <- .preprocess_nchw(mat, target_size = 1024L, mean = c(0.485, 0.456, 0.406),
+                             std = c(0.229, 0.224, 0.225), letterbox = FALSE)
+  if (isTRUE(verbose)) {
+    cli::cli_progress_step(msg = "SAM 2.1: {nrow(pts)} click(s) to exemplar box(es)...",
+                           msg_done = "Exemplar boxes ready")
+  }
+  out_b <- list()
+  out_p <- list()
+  for (k in seq_len(nrow(pts))) {
+    pred <- run_sam2_inference_cpp(
+      tensor_vec = tensor,
+      points_x = pts[k, 1] / orig_w * 1024,
+      points_y = pts[k, 2] / orig_h * 1024,
+      point_labels = 1L,
+      encoder_path = normalizePath(enc_path, winslash = "/", mustWork = FALSE),
+      decoder_path = normalizePath(dec_path, winslash = "/", mustWork = FALSE),
+      lib_path = normalizePath(lib, winslash = "/", mustWork = FALSE),
+      num_threads = as.integer(threads),
+      use_gpu = use_gpu,
+      device_id = as.integer(device_id),
+      mask_select = 1L  # the whole object, not the part under the click
+    )
+    m <- .bilinear_resize_2d(pred, orig_w, orig_h) >= threshold
+    if (!any(m)) next
+    # keep only the connected region under the click (SAM 2.1 can add far-away fragments)
+    lab <- as_image(matrix(as.integer(m), nrow = orig_w, ncol = orig_h), colormode = "Grayscale", storage = "integer")
+    conts <- tryCatch(contour(lab), error = function(e) list())
+    xs <- which(rowSums(m) > 0)
+    ys <- which(colSums(m) > 0)
+    poly <- NULL
+    if (length(conts) > 0L) {
+      inside <- vapply(conts, function(cn) {
+        is.matrix(cn) && nrow(cn) >= 3L &&
+          pts[k, 1] >= min(cn[, 1]) && pts[k, 1] <= max(cn[, 1]) &&
+          pts[k, 2] >= min(cn[, 2]) && pts[k, 2] <= max(cn[, 2])
+      }, logical(1))
+      cand <- if (any(inside)) which(inside) else seq_along(conts)
+      areas <- vapply(conts[cand], function(cn) if (is.matrix(cn)) nrow(cn) else 0L, numeric(1))
+      poly <- conts[[cand[which.max(areas)]]]
+      xs <- range(poly[, 1])
+      ys <- range(poly[, 2])
+    }
+    out_b[[length(out_b) + 1L]] <- data.frame(xmin = max(0, min(xs) - 1), ymin = max(0, min(ys) - 1),
+                                              xmax = min(orig_w, max(xs)), ymax = min(orig_h, max(ys)))
+    out_p[[length(out_p) + 1L]] <- poly
+  }
+  if (isTRUE(verbose)) cli::cli_progress_done()
+  # SAM 2.1 is only needed for the clicks: release it so it does not stay in memory next to
+  # SAM 3 (re-creating it for the next clicks takes a second or two).
+  if (!isTRUE(getOption("pliman.sam3_keep_sam2", FALSE))) {
+    for (p in c(enc_path, dec_path)) {
+      try(onnx_evict_session_cpp(normalizePath(p, winslash = "/", mustWork = FALSE)), silent = TRUE)
+    }
+    try(onnx_clear_encoder_cache_cpp(), silent = TRUE)
+  }
+  if (length(out_b) == 0L) return(empty)
+  list(boxes = do.call(rbind, out_b), polygons = out_p)
+}
+
+# ---- Exemplar memory (one-shot transfer to the next images) ------------------------------
+# A SAM 3 exemplar box refers to the image it is drawn on. To reuse exemplars on other
+# images (as PerSAM reuses its prototypes), the crops of earlier exemplars are pasted on a
+# strip to the right of the new image and their boxes on the strip are given as positive
+# exemplars; detections on the strip are dropped. On a flax capsule image, three crops from
+# the top half found 12 of the 13 capsules of the bottom half, where the text "capsule"
+# alone found none.
+
+# Adds the crops of `boxes` (image pixels) of `mat` to the memory (a list of raw arrays,
+# most recent first), keeping at most `max_n` crops.
+.sam3_memory_add <- function(memory, mat, boxes, max_n = getOption("pliman.sam3_memory", 3L)) {
+  if (is.null(boxes) || NROW(boxes) == 0L) return(memory)
+  dims <- dim(mat)
+  bx <- as.matrix(as.data.frame(boxes)[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE])
+  new <- list()
+  for (k in seq_len(nrow(bx))) {
+    x1 <- max(1L, floor(bx[k, 1]) + 1L); x2 <- min(dims[1], ceiling(bx[k, 3]))
+    y1 <- max(1L, floor(bx[k, 2]) + 1L); y2 <- min(dims[2], ceiling(bx[k, 4]))
+    if (x2 - x1 < 3L || y2 - y1 < 3L) next
+    new[[length(new) + 1L]] <- mat[x1:x2, y1:y2, 1:3, drop = FALSE]
+  }
+  out <- c(new, memory)
+  if (length(out) > max_n) out <- out[seq_len(max_n)]
+  out
+}
+
+# Image + exemplar strip. Returns the canvas array, the strip boxes (canvas pixels) and the
+# width of the original image. Crops keep their scale unless the strip would be taller than
+# the image, in which case all of them are shrunk by the same factor.
+.sam3_canvas <- function(mat, memory, pad = 16L) {
+  dims <- dim(mat)
+  w <- dims[1]
+  h <- dims[2]
+  hs <- vapply(memory, function(a) dim(a)[2], numeric(1))
+  ws <- vapply(memory, function(a) dim(a)[1], numeric(1))
+  avail <- h - pad * (length(memory) + 1L)
+  sc <- min(1, avail / sum(hs), (w * 0.5) / max(ws))
+  if (!is.finite(sc) || sc <= 0) sc <- 1
+  rs <- function(a) {
+    if (sc >= 0.999) return(a)
+    nw <- max(4L, round(dim(a)[1] * sc)); nh <- max(4L, round(dim(a)[2] * sc))
+    a[pmax(1L, round(seq(1, dim(a)[1], length.out = nw))), pmax(1L, round(seq(1, dim(a)[2], length.out = nh))), , drop = FALSE]
+  }
+  crops <- lapply(memory, rs)
+  sw <- max(vapply(crops, function(a) dim(a)[1], numeric(1))) + 2L * pad
+  canvas <- array(as.raw(127L), dim = c(w + sw, h, 3L))
+  if (!is.raw(mat)) canvas <- array(if (max(mat, na.rm = TRUE) <= 1) 0.5 else 127, dim = c(w + sw, h, 3L))
+  canvas[seq_len(w), seq_len(h), ] <- mat[, , 1:3]
+  y <- pad
+  sb <- matrix(numeric(0), ncol = 4)
+  for (a in crops) {
+    x0 <- w + pad
+    canvas[x0 + seq_len(dim(a)[1]), y + seq_len(dim(a)[2]), ] <- a
+    sb <- rbind(sb, c(x0, y, x0 + dim(a)[1], y + dim(a)[2]))
+    y <- y + dim(a)[2] + pad
+  }
+  list(mat = canvas, boxes = sb, width = w)
+}
+
 # SAM 3 runner. `prompt` is a short English noun phrase ("capsule", "green leaf");
-# `boxes` are exemplars on this image (positive and/or negative, see .sam3_exemplars()).
-# With boxes only, the text "visual" is used, as in Meta's reference code. Returns the
-# list returned by .run_persam() (boxes, counts, summary, contours, labels, mask), plus
-# `presence` (probability that the concept is present at all) and `timing`.
+# `boxes` are exemplars on this image (positive and/or negative, see .sam3_exemplars());
+# `points` / `negative_points` are clicks on objects to find (or to exclude), turned into
+# exemplar boxes by SAM 2.1; `memory` holds exemplar crops from earlier images (see
+# .sam3_memory_add()). With exemplars only, the text "visual" is used, as in Meta's
+# reference code. With no prompt at all in an interactive session, the user clicks the
+# exemplars (as with PerSAM). Returns the list returned by .run_persam() (boxes, counts,
+# summary, contours, labels, mask), plus `presence`, `timing` and `exemplar_boxes` (the
+# exemplar boxes used on this image, image pixels).
 .run_sam3 <- function(mat,
                       prompt = NULL,
                       boxes = NULL,
                       box_labels = NULL,
+                      points = NULL,
+                      negative_points = NULL,
+                      memory = NULL,
                       conf_threshold = 0.5,
                       iou_threshold = 0.7,
                       max_objects = NULL,
@@ -164,10 +338,42 @@
   sam_device <- match.arg(sam_device)
   dir <- pliman_model_dir(dir)
   ex <- .sam3_exemplars(boxes, box_labels)
-  has_text <- is.character(prompt) && length(prompt) >= 1L && nzchar(trimws(prompt[1]))
-  if (!has_text && nrow(ex$boxes) == 0L) {
-    cli::cli_abort("SAM 3 needs a text {.arg prompt} (e.g. {.val capsule}) or exemplar {.arg boxes}.")
+  has_text <- is.character(prompt) && length(prompt) >= 1L && nzchar(trimws(prompt[1])) &&
+    !identical(tolower(trimws(prompt[1])), "exemplar")
+  has_memory <- is.list(memory) && length(memory) > 0L
+  pts <- .sam3_parse_points(points)
+  if (!has_text && nrow(ex$boxes) == 0L && nrow(pts) == 0L && !has_memory) {
+    if (!base::interactive()) {
+      cli::cli_abort("SAM 3 needs a text {.arg prompt} (e.g. {.val capsule}), exemplar clicks or exemplar {.arg boxes}.")
+    }
+    cli::cli_alert_info("Click on 1 or more exemplar object(s) in the plot window. Press <Esc> or right-click when finished.")
+    plot(as_image(mat))
+    clk <- tryCatch(graphics::locator(n = 512, type = "p", col = "cyan", pch = 19), error = function(e) NULL)
+    if (is.null(clk) || length(clk$x) == 0L) cli::cli_abort("No point selected.")
+    pts <- cbind(clk$x, clk$y)
   }
+  # clicks -> exemplar boxes (SAM 2.1)
+  sam2_args <- list(threads = threads, engine = engine, sam_device = sam_device,
+                    device_id = device_id, verbose = verbose, dir = dir)
+  if (nrow(pts) > 0L) {
+    pb <- do.call(.sam3_points_to_boxes, c(list(mat = mat, points = pts), sam2_args))$boxes
+    if (nrow(pb) == 0L) cli::cli_alert_warning("SAM 3: no object found under the click(s).")
+    ex$boxes <- rbind(ex$boxes, as.matrix(pb))
+    ex$labels <- c(ex$labels, rep(1L, nrow(pb)))
+  }
+  npts <- .sam3_parse_points(negative_points)
+  if (nrow(npts) > 0L) {
+    nb <- do.call(.sam3_points_to_boxes, c(list(mat = mat, points = npts), sam2_args))$boxes
+    ex$boxes <- rbind(ex$boxes, as.matrix(nb))
+    ex$labels <- c(ex$labels, rep(0L, nrow(nb)))
+  }
+  if (!has_text && nrow(ex$boxes) == 0L && !has_memory) {
+    cli::cli_abort("SAM 3 needs a text {.arg prompt} (e.g. {.val capsule}), exemplar clicks or exemplar {.arg boxes}.")
+  }
+  exemplar_boxes <- if (nrow(ex$boxes) > 0L) {
+    data.frame(xmin = ex$boxes[, 1], ymin = ex$boxes[, 2], xmax = ex$boxes[, 3], ymax = ex$boxes[, 4],
+               positive = ex$labels == 1L, row.names = NULL)
+  } else NULL
   text <- if (has_text) trimws(prompt[1]) else "visual"
   if (is.null(label)) label <- if (has_text) text else "object"
 
@@ -177,6 +383,16 @@
     files <- .resolve_sam3_files(dir)
   }
   tok <- .sam3_tokenize(text, dir = dir)
+
+  # exemplars from earlier images: strip of crops to the right of this image
+  crop_w <- NULL
+  if (has_memory) {
+    cv <- .sam3_canvas(mat, memory)
+    crop_w <- cv$width
+    mat <- cv$mat
+    ex$boxes <- rbind(ex$boxes, cv$boxes)
+    ex$labels <- c(ex$labels, rep(1L, nrow(cv$boxes)))
+  }
 
   dims <- dim(mat)
   orig_w <- dims[1]
@@ -227,15 +443,29 @@
     run(FALSE)
   })
   if (isTRUE(verbose)) cli::cli_progress_done()
-  .sam3_result(res, orig_w, orig_h, label = label, mask = mask, threshold = threshold,
-               fill_hull = fill_hull, filter = filter, erode = erode, dilate = dilate,
-               opening = opening, closing = closing, min_area = min_area)
+  if (!is.null(crop_w) && length(res$scores) > 0L) {
+    # drop what was found on the exemplar strip
+    cx <- (res$boxes[, 1] + res$boxes[, 3]) / 2
+    keep <- which(cx < crop_w)
+    res$boxes <- res$boxes[keep, , drop = FALSE]
+    res$boxes[, 3] <- pmin(res$boxes[, 3], crop_w)
+    res$scores <- res$scores[keep]
+    if (length(res$masks) > 0L) res$masks <- res$masks[keep]
+  }
+  out <- .sam3_result(res, orig_w, orig_h, label = label, mask = mask, threshold = threshold,
+                      fill_hull = fill_hull, filter = filter, erode = erode, dilate = dilate,
+                      opening = opening, closing = closing, min_area = min_area, crop_w = crop_w)
+  out$exemplar_boxes <- exemplar_boxes
+  out
 }
 
 # Converts the output of run_sam3_cpp() to the structure returned by .run_persam().
+# `crop_w`: the image is the first `crop_w` columns of a wider canvas (exemplar strip);
+# the label image and the masks are cut back to it.
 .sam3_result <- function(res, orig_w, orig_h, label = "object", mask = TRUE, threshold = 0.5,
                          fill_hull = TRUE, filter = 0, erode = 0, dilate = 0, opening = 0,
-                         closing = 0, min_area = 0) {
+                         closing = 0, min_area = 0, crop_w = NULL) {
+  out_w <- if (is.null(crop_w)) orig_w else crop_w
   n <- length(res$scores)
   boxes_df <- data.frame(
     id = seq_len(n),
@@ -254,7 +484,7 @@
     summary = paste0(n, noun, "'", label, "'"),
     contours = list(),
     labels = NULL,
-    mask = matrix(FALSE, nrow = orig_w, ncol = orig_h),
+    mask = matrix(FALSE, nrow = out_w, ncol = orig_h),
     presence = res$presence,
     timing = res$timing,
     features = data.frame()
@@ -273,6 +503,7 @@
     sub[win$m] <- as.integer(k)
     lbl[win$x, win$y] <- sub
   }
+  if (!is.null(crop_w)) lbl <- lbl[seq_len(crop_w), , drop = FALSE]
   labels_img <- as_image(lbl, colormode = "Grayscale", storage = "integer")
   conts <- contour(labels_img)
   valid <- which(vapply(seq_len(n), function(k) {
@@ -391,4 +622,82 @@
     removed_cross_duplicates = sum(n_part) - nrow(boxes),
     features = tryCatch(if (length(conts) > 0L) poly_measures(conts) else data.frame(), error = function(e) data.frame())
   )
+}
+
+# Splits a SAM 3 exemplar prompt into boxes and clicks: a data frame with xmin, ymin, xmax,
+# ymax (optionally `positive`), a 4-column matrix or c(xmin, ymin, xmax, ymax) are boxes;
+# c(x, y), a 2-column matrix or a data frame with x and y are clicks.
+.sam3_split_prompt <- function(prompt) {
+  out <- list(boxes = NULL, points = NULL)
+  if (is.null(prompt) || is.character(prompt)) return(out)
+  if (is.data.frame(prompt) && all(c("xmin", "ymin", "xmax", "ymax") %in% names(prompt))) {
+    out$boxes <- prompt
+  } else if (is.matrix(prompt) && ncol(prompt) == 4L) {
+    out$boxes <- prompt
+  } else if (is.numeric(prompt) && !is.matrix(prompt) && length(prompt) == 4L) {
+    out$boxes <- matrix(prompt, ncol = 4)
+  } else {
+    out$points <- prompt
+  }
+  out
+}
+
+# image_detect_dl(model = "sam3"): boxes of every instance of the text concept(s) and/or of
+# the exemplars, in the data frame returned by image_detect_dl() for YOLO models.
+.detect_sam3 <- function(mat, text = NULL, prompt = NULL, negative_points = NULL, memory = NULL,
+                         conf_threshold = 0.5, iou_threshold = 0.7, max_det = 0, threads = 0,
+                         engine = "cpu", device_id = -1, plot = TRUE, verbose = TRUE,
+                         dir = pliman_model_dir(), pad = 0, rainbow = TRUE, col = NULL, lwd = 2,
+                         cex = 1.5, badge_pad = 1, show_text = TRUE, show_conf = TRUE,
+                         show_class = TRUE, show_id = FALSE, show_box = TRUE, show_point = FALSE,
+                         point_size = 1, point_pch = 16, point_col = NULL, badge = TRUE,
+                         return_features = FALSE, feature_model = "yolo", plot_features = FALSE) {
+  sp <- .sam3_split_prompt(prompt)
+  args <- list(mat = mat, boxes = sp$boxes, points = sp$points, negative_points = negative_points,
+               memory = memory, conf_threshold = conf_threshold, iou_threshold = iou_threshold,
+               max_objects = if (is.null(max_det) || max_det <= 0) NULL else max_det,
+               mask = FALSE, threads = threads, engine = engine, device_id = device_id,
+               verbose = verbose, dir = dir)
+  res <- if (is.character(text) && is.null(sp$boxes) && is.null(sp$points) && is.null(memory)) {
+    do.call(.run_sam3_multi, c(list(prompts = text), args[-1L], list(mat = mat)))
+  } else {
+    do.call(.run_sam3, c(args, list(prompt = if (is.character(text)) text[1] else NULL)))
+  }
+  bx <- res$boxes
+  df_boxes <- if (is.null(bx) || nrow(bx) == 0L) {
+    data.frame(id = integer(0), xmin = numeric(0), ymin = numeric(0), xmax = numeric(0),
+               ymax = numeric(0), class = character(0), label = character(0), score = numeric(0),
+               stringsAsFactors = FALSE)
+  } else {
+    data.frame(id = seq_len(nrow(bx)), xmin = bx$xmin, ymin = bx$ymin, xmax = bx$xmax, ymax = bx$ymax,
+               class = as.character(bx$label), label = as.character(bx$label),
+               score = round(as.numeric(bx$score), 4), stringsAsFactors = FALSE)
+  }
+  if (!is.null(pad) && any(pad != 0) && nrow(df_boxes) > 0L) {
+    dims <- dim(mat)
+    df_boxes <- .apply_box_padding(df_boxes, pad = pad, orig_w = dims[1], orig_h = dims[2])
+  }
+  if (isTRUE(verbose)) {
+    if (nrow(df_boxes) > 0L) {
+      cli::cli_alert_success(paste0("pliman detected {.bold ", .format_detection_summary(df_boxes$class), "} in the image."))
+    } else {
+      cli::cli_alert_info("No objects detected above confidence threshold.")
+    }
+  }
+  if (isTRUE(plot)) {
+    plot(as_image(mat))
+    if (nrow(df_boxes) > 0L) {
+      pal <- .get_class_palette(labels = df_boxes$label, rainbow = rainbow, user_col = col)
+      .plot_yolo_bboxes(boxes = df_boxes, palette_colors = pal, lwd = lwd, cex = cex, pad = 0,
+                        badge_pad = badge_pad, show_text = show_text, show_conf = show_conf,
+                        show_class = show_class, show_id = show_id, show_box = show_box,
+                        show_point = show_point, point_size = point_size, point_pch = point_pch,
+                        point_col = point_col, badge = badge)
+    }
+  }
+  df_boxes <- .attach_features(df_boxes, mat = mat, boxes = df_boxes,
+                               return_features = return_features, feature_model = feature_model,
+                               plot_features = plot_features, verbose = verbose, dir = dir)
+  attr(df_boxes, "exemplar_boxes") <- res$exemplar_boxes
+  df_boxes
 }

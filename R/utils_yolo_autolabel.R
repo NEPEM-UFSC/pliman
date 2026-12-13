@@ -388,6 +388,7 @@
       cli::cli_bullets(c(
         "*" = paste0(cli::col_green("[Enter] / c"), ": Accept detections and proceed to {next_prompt}"),
         "*" = paste0(cli::col_green("r"), ": Remove false positives (click on masks/boxes, <Esc> when done); they become negative exemplars and the image is re-segmented"),
+        "*" = paste0(cli::col_green("e"), ": Click missed objects (1 click each, <Esc> when done); SAM 2.1 outlines them, they become positive exemplars and the image is re-segmented"),
         "*" = paste0(cli::col_green("a"), ": Add missed boxes (2 opposite corners per box, <Esc> when done); they become positive exemplars and the image is re-segmented"),
         "*" = paste0(cli::col_green("t <val>"), ": Adjust confidence threshold (e.g. {.code t 0.50} or {.code t 0.30})"),
         "*" = paste0(cli::col_green("s"), ": Start over on this image (drop the exemplars added in this review)"),
@@ -572,6 +573,48 @@
           cli::cli_alert_warning("No instance was close to the clicked point(s).")
         }
       }
+      next
+    }
+
+    # `e` (model = "sam3"): one click per missed object; SAM 2.1 turns each click into the
+    # object's box and outline, which are kept as annotations and used as positive exemplars.
+    if (is.function(rerun_fn) && ans %in% c("e", "exemplar", "click")) {
+      cli::cli_alert_info("Click on each missed object (one click per object). Press <Esc> or right-click when finished.")
+      clk <- tryCatch(graphics::locator(n = 64, type = "p", pch = 19, col = "#00FF66", cex = 1.3), error = function(e) NULL)
+      if (is.null(clk) || length(clk$x) == 0L) next
+      t_inf <- Sys.time()
+      cb <- tryCatch(
+        .sam3_points_to_boxes(c_num_arr, cbind(clk$x, clk$y), engine = engine,
+                              sam_device = if (identical(engine, "gpu")) "gpu" else "cpu",
+                              device_id = device_id, verbose = FALSE),
+        error = function(e) {
+          cli::cli_alert_warning("SAM 2.1 failed on the clicks: {conditionMessage(e)}")
+          NULL
+        })
+      rv_stats$infer_sec <- rv_stats$infer_sec + as.numeric(difftime(Sys.time(), t_inf, units = "secs"))
+      if (is.null(cb) || nrow(cb$boxes) == 0L) {
+        cli::cli_alert_warning("No object found under the click(s).")
+        next
+      }
+      add_df <- data.frame(cb$boxes, conf = 1.0, class_id = as.integer(class_id), class_name = label,
+                           label = label, stringsAsFactors = FALSE)
+      add_polys <- list()
+      if (identical(task, "segment")) {
+        for (pk in seq_along(cb$polygons)) {
+          cn <- cb$polygons[[pk]]
+          if (!is.matrix(cn) || nrow(cn) < 3L) next
+          gx <- cn[, 1] / cw; gy <- cn[, 2] / ch
+          if (length(gx) > 32L) {
+            idx <- round(seq(1, length(gx), length.out = 32))
+            gx <- gx[idx]; gy <- gy[idx]
+          }
+          add_polys[[length(add_polys) + 1L]] <- as.vector(rbind(gx, gy))
+        }
+      }
+      rv_stats$added <- rv_stats$added + nrow(add_df)
+      drawn_boxes <- if (is.null(drawn_boxes)) add_df else rbind(drawn_boxes, add_df)
+      drawn_polys <- c(drawn_polys, add_polys)
+      rerun_with_exemplars("Positive exemplars clicked")
       next
     }
 

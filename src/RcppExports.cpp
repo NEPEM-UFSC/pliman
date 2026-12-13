@@ -2532,8 +2532,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // run_sam2_inference_cpp
-Rcpp::NumericMatrix run_sam2_inference_cpp(Rcpp::NumericVector tensor_vec, Rcpp::NumericVector points_x, Rcpp::NumericVector points_y, Rcpp::IntegerVector point_labels, std::string encoder_path, std::string decoder_path, std::string lib_path, int num_threads, bool use_gpu, int device_id);
-RcppExport SEXP _pliman_run_sam2_inference_cpp(SEXP tensor_vecSEXP, SEXP points_xSEXP, SEXP points_ySEXP, SEXP point_labelsSEXP, SEXP encoder_pathSEXP, SEXP decoder_pathSEXP, SEXP lib_pathSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP) {
+Rcpp::NumericMatrix run_sam2_inference_cpp(Rcpp::NumericVector tensor_vec, Rcpp::NumericVector points_x, Rcpp::NumericVector points_y, Rcpp::IntegerVector point_labels, std::string encoder_path, std::string decoder_path, std::string lib_path, int num_threads, bool use_gpu, int device_id, int mask_select);
+RcppExport SEXP _pliman_run_sam2_inference_cpp(SEXP tensor_vecSEXP, SEXP points_xSEXP, SEXP points_ySEXP, SEXP point_labelsSEXP, SEXP encoder_pathSEXP, SEXP decoder_pathSEXP, SEXP lib_pathSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP, SEXP mask_selectSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -2547,7 +2547,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type num_threads(num_threadsSEXP);
     Rcpp::traits::input_parameter< bool >::type use_gpu(use_gpuSEXP);
     Rcpp::traits::input_parameter< int >::type device_id(device_idSEXP);
-    rcpp_result_gen = Rcpp::wrap(run_sam2_inference_cpp(tensor_vec, points_x, points_y, point_labels, encoder_path, decoder_path, lib_path, num_threads, use_gpu, device_id));
+    Rcpp::traits::input_parameter< int >::type mask_select(mask_selectSEXP);
+    rcpp_result_gen = Rcpp::wrap(run_sam2_inference_cpp(tensor_vec, points_x, points_y, point_labels, encoder_path, decoder_path, lib_path, num_threads, use_gpu, device_id, mask_select));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -4403,7 +4404,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_onnx_available_providers_cpp", (DL_FUNC) &_pliman_onnx_available_providers_cpp, 1},
     {"_pliman_onnx_api_version_cpp", (DL_FUNC) &_pliman_onnx_api_version_cpp, 0},
     {"_pliman_run_onnx_inference_cpp", (DL_FUNC) &_pliman_run_onnx_inference_cpp, 7},
-    {"_pliman_run_sam2_inference_cpp", (DL_FUNC) &_pliman_run_sam2_inference_cpp, 10},
+    {"_pliman_run_sam2_inference_cpp", (DL_FUNC) &_pliman_run_sam2_inference_cpp, 11},
     {"_pliman_run_grounding_dino_cpp", (DL_FUNC) &_pliman_run_grounding_dino_cpp, 12},
     {"_pliman_run_sam2_instances_cpp", (DL_FUNC) &_pliman_run_sam2_instances_cpp, 11},
     {"_pliman_run_sam2_persam_cpp", (DL_FUNC) &_pliman_run_sam2_persam_cpp, 20},

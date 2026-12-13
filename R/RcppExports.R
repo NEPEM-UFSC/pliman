@@ -1040,8 +1040,8 @@ run_onnx_inference_cpp <- function(tensor_vec, tensor_dims, model_path, lib_path
     .Call(`_pliman_run_onnx_inference_cpp`, tensor_vec, tensor_dims, model_path, lib_path, num_threads, use_gpu, device_id)
 }
 
-run_sam2_inference_cpp <- function(tensor_vec, points_x, points_y, point_labels, encoder_path, decoder_path, lib_path, num_threads = 0L, use_gpu = FALSE, device_id = -1L) {
-    .Call(`_pliman_run_sam2_inference_cpp`, tensor_vec, points_x, points_y, point_labels, encoder_path, decoder_path, lib_path, num_threads, use_gpu, device_id)
+run_sam2_inference_cpp <- function(tensor_vec, points_x, points_y, point_labels, encoder_path, decoder_path, lib_path, num_threads = 0L, use_gpu = FALSE, device_id = -1L, mask_select = 0L) {
+    .Call(`_pliman_run_sam2_inference_cpp`, tensor_vec, points_x, points_y, point_labels, encoder_path, decoder_path, lib_path, num_threads, use_gpu, device_id, mask_select)
 }
 
 run_grounding_dino_cpp <- function(pixel_values, input_ids, token_type_ids, attention_mask, model_path, lib_path, box_threshold = 0.25, text_threshold = 0.25, iou_threshold = 0.5, num_threads = 0L, use_gpu = FALSE, device_id = -1L) {

@@ -147,3 +147,67 @@ test_that(".sam3_merge_parts drops an object found by two concepts, keeping the 
   keep_all <- pliman:::.sam3_merge_parts(list(cow, sheep), c("cow", "sheep"), dims = c(w, h), cross_iou = 1)
   expect_equal(nrow(keep_all$boxes), 3L)
 })
+
+test_that(".sam3_parse_points reads the PerSAM point formats", {
+  expect_equal(pliman:::.sam3_parse_points(c(10, 20)), matrix(c(10, 20), ncol = 2))
+  # c(x1, x2, y1, y2), as in .run_persam()
+  expect_equal(pliman:::.sam3_parse_points(c(1, 2, 30, 40)), cbind(c(1, 2), c(30, 40)))
+  expect_equal(pliman:::.sam3_parse_points(data.frame(y = c(5, 6), x = c(1, 2))), cbind(c(1, 2), c(5, 6)))
+  expect_equal(pliman:::.sam3_parse_points(list(x = 3, y = 4)), matrix(c(3, 4), ncol = 2))
+  expect_equal(nrow(pliman:::.sam3_parse_points(NULL)), 0L)
+  expect_error(pliman:::.sam3_parse_points(c(1, 2, 3)))
+})
+
+test_that(".sam3_split_prompt separates clicks from boxes", {
+  sp <- pliman:::.sam3_split_prompt(c(10, 20))
+  expect_null(sp$boxes)
+  expect_equal(sp$points, c(10, 20))
+  sp <- pliman:::.sam3_split_prompt(c(1, 2, 30, 40))
+  expect_equal(dim(sp$boxes), c(1L, 4L))
+  expect_null(sp$points)
+  sp <- pliman:::.sam3_split_prompt(data.frame(xmin = 1, ymin = 2, xmax = 3, ymax = 4))
+  expect_true(is.data.frame(sp$boxes))
+  sp <- pliman:::.sam3_split_prompt(cbind(x = c(1, 2), y = c(3, 4)))
+  expect_null(sp$boxes)
+  expect_equal(nrow(sp$points), 2L)
+  sp <- pliman:::.sam3_split_prompt("capsule")
+  expect_null(sp$boxes)
+  expect_null(sp$points)
+})
+
+test_that("the exemplar memory keeps the newest crops and builds a strip next to the image", {
+  img <- array(as.raw(0L), dim = c(100L, 60L, 3L))
+  img[11:20, 11:30, ] <- as.raw(200L)          # object 1: 10 x 20 px
+  img[51:65, 21:30, ] <- as.raw(100L)          # object 2: 15 x 10 px
+  b <- data.frame(xmin = c(10, 50), ymin = c(10, 20), xmax = c(20, 65), ymax = c(30, 30))
+  mem <- pliman:::.sam3_memory_add(NULL, img, b, max_n = 3L)
+  expect_length(mem, 2L)
+  expect_equal(dim(mem[[1]]), c(10L, 20L, 3L))
+  expect_true(all(mem[[1]] == as.raw(200L)))
+  # newest first, at most max_n
+  mem2 <- pliman:::.sam3_memory_add(mem, img, b[2, ], max_n = 2L)
+  expect_length(mem2, 2L)
+  expect_equal(dim(mem2[[1]]), c(15L, 10L, 3L))
+  cv <- pliman:::.sam3_canvas(img, mem, pad = 4L)
+  expect_equal(cv$width, 100L)
+  expect_equal(dim(cv$mat)[2], 60L)            # same height as the image
+  expect_true(dim(cv$mat)[1] > 100L)           # strip to the right
+  expect_true(all(cv$mat[1:100, , ] == img))   # the image is untouched
+  expect_equal(nrow(cv$boxes), 2L)
+  expect_true(all(cv$boxes[, 1] >= 100))       # exemplar boxes are on the strip
+  sb <- cv$boxes[1, ]
+  expect_true(all(cv$mat[sb[1] + 1, sb[2] + 1, ] == as.raw(200L)))
+})
+
+test_that(".sam3_result cuts the exemplar strip off the masks", {
+  w <- 120L; h <- 80L; crop_w <- 90L
+  box <- matrix(c(12, 16, 60, 56), nrow = 1)
+  pm <- matrix(0, nrow = 288, ncol = 288)
+  pm[seq(floor(12 / w * 288), ceiling(60 / w * 288)), seq(floor(16 / h * 288), ceiling(56 / h * 288))] <- 1
+  res <- list(boxes = box, scores = 0.9, masks = list(pm), presence = 0.9, timing = c(vision = 0))
+  out <- pliman:::.sam3_result(res, w, h, label = "capsule", threshold = 0.5, crop_w = crop_w)
+  expect_equal(dim(out$mask), c(crop_w, h))
+  expect_equal(dim(out$labels)[1:2], c(crop_w, h))
+  expect_true(out$mask[30, 30])
+  expect_length(out$contours, 1L)
+})

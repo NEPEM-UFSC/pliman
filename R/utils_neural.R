@@ -6707,13 +6707,19 @@ plot_yolo_heatmap <- function(img,
 #'   * `"yolo26n-seg"` (or `"yolo26s-seg"`, `"yolo26m-seg"`, `"yolo26l-seg"`, `"yolo26x-seg"`): YOLO26 Instance Segmentation (real-time polygon mask & box detection, 80 COCO categories).
 #'   * `"stardist"` (or `"stardist-dsb2018"`): StarDist star-convex radial polygon segmentation for overlapping grains/cells.
 #'   * `"grounded-sam"`: Zero-shot open-vocabulary instance segmentation prompted by text.
-#'   * `"sam3"`: SAM 3 (Segment Anything with Concepts, Meta): every instance of a short English
-#'     noun phrase given in `prompt` (several concepts separated by commas), or of exemplar boxes
-#'     given as a data frame with `xmin`, `ymin`, `xmax`, `ymax` (and optionally `positive`,
-#'     `FALSE` for negative exemplars). `box_threshold` is the instance score threshold (`0.5`
-#'     unless set). The weights (~1.7 GB, fp16) are downloaded on first use and are distributed
-#'     by Meta under the SAM License (commercial use allowed, with restrictions). A GPU is
-#'     strongly recommended.
+#'   * `"sam3"`: SAM 3 (Segment Anything with Concepts, Meta): every instance of a concept. The
+#'     concept is given, as with `"persam"`, by exemplar clicks (`prompt = c(x, y)` or a 2-column
+#'     matrix; with `prompt = NULL` or `"exemplar"` in an interactive session, click them on the
+#'     plot), by exemplar boxes (`c(xmin, ymin, xmax, ymax)`, a 4-column matrix or a data frame
+#'     with `xmin`, `ymin`, `xmax`, `ymax` and optionally `positive`, `FALSE` for negative
+#'     exemplars), or by a short English noun phrase in `prompt` (several concepts separated by
+#'     commas). Clicks are turned into exemplar boxes by SAM 2.1. `negative_points` (in `...`)
+#'     are clicks on objects to exclude, and `memory` (in `...`) exemplar crops from other
+#'     images (as kept by [yolo_dataset_export()]). `box_threshold` is the instance score
+#'     threshold (`0.5` unless set). The weights (~1.7 GB, fp16) are downloaded on first use
+#'     and are distributed by Meta under the SAM License (commercial use allowed, with
+#'     restrictions). A GPU is strongly recommended: on the CPU the first pass on an image
+#'     takes about a minute and needs about 6 GB of free RAM.
 #'   * `"persam"`: One-shot visual exemplar segmentation guided by reference click points.
 #'   * `"u2netp"`, `"u2net"`: U2-Net salient foreground cutout (fast CPU-friendly default).
 #'   * `"ben2"`: Boundary-aware Enhanced Network (BEN2) for razor-sharp leaf margins, serrations, and roots.
@@ -7304,10 +7310,19 @@ image_segment_dl <- function(img,
 
   if (use_sam3 || use_persam || use_grounded_sam || use_yolo_seg || use_stardist) {
     if (use_sam3) {
-      sam3_boxes <- if (is.data.frame(prompt) || (is.matrix(prompt) && ncol(prompt) == 4L)) prompt else NULL
+      # prompt: text ("capsule", "cow, horse"), exemplar boxes (data frame xmin, ymin, xmax,
+      # ymax[, positive] / 4-column matrix / c(xmin, ymin, xmax, ymax)), exemplar clicks
+      # (c(x, y), 2-column matrix, data frame x, y) or NULL / "exemplar" to click them.
+      dots_s3 <- list(...)
+      sp3 <- .sam3_split_prompt(prompt)
+      sam3_boxes <- sp3$boxes
+      sam3_points <- if (!is.null(sp3$points)) sp3$points else dots_s3$exemplar_points
       sam3_args <- list(
         mat = mat,
         boxes = sam3_boxes,
+        points = sam3_points,
+        negative_points = dots_s3$negative_points,
+        memory = dots_s3$memory,
         conf_threshold = if (missing(box_threshold)) 0.5 else box_threshold,
         iou_threshold = if (missing(iou_threshold)) 0.7 else iou_threshold,
         max_objects = max_objects,
@@ -8912,6 +8927,11 @@ image_features_dl <- function(img,
 #'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a custom ONNX file. Defaults to `"yolo26n"`.
 #'   Options include `"yolo26n"`, `"yolo26s"`, `"yolo26m"`, `"yolo26l"`, `"yolo26x"`.
+#'   With `model = "sam3"` (SAM 3, Meta), every instance of a concept is detected: the concept
+#'   is a short English noun phrase in `labels` (several allowed) and/or exemplars passed in
+#'   `...` as `prompt` (clicks `c(x, y)` / 2-column matrix, or boxes
+#'   `c(xmin, ymin, xmax, ymax)` / data frame), as in [image_segment_dl()]. `conf_threshold`
+#'   defaults to `0.5` and `iou_threshold` to `0.7` for SAM 3.
 #' @param conf_threshold Minimum confidence score for candidate boxes (default 0.25).
 #' @param iou_threshold IoU threshold for Non-Maximum Suppression (default 0.40).
 #' @param labels Optional character vector of class names (defaults to standard 80 COCO classes).
@@ -9180,6 +9200,25 @@ image_detect_dl <- function(img,
     cli::cli_abort(c(
       "Model {.val {model[1]}} is a background removal / salient object segmentation model, not an object detector.",
       "i" = "Please use {.fn image_segment_dl} instead."
+    ))
+  }
+
+  # SAM 3: every instance of a text concept (`labels`, `classes` or `prompt`) and/or of
+  # exemplars on the image (`prompt` as clicks or boxes, see image_segment_dl()).
+  if (!is_url && tolower(model[1]) %in% c("sam3", "sam-3", "sam_3")) {
+    s3_text <- if (is.character(labels)) labels else if (is.character(classes)) classes else
+      if (is.character(dots$prompt)) dots$prompt else NULL
+    return(.detect_sam3(
+      mat = mat, text = s3_text, prompt = if (!is.character(dots$prompt)) dots$prompt else NULL,
+      negative_points = dots$negative_points, memory = dots$memory,
+      conf_threshold = if (missing(conf_threshold)) 0.5 else conf_threshold,
+      iou_threshold = if (missing(iou_threshold)) 0.7 else iou_threshold,
+      max_det = max_det, threads = threads, engine = engine, device_id = device_id,
+      plot = plot, verbose = verbose, dir = dir, pad = pad, rainbow = rainbow, col = col,
+      lwd = lwd, cex = cex, badge_pad = badge_pad, show_text = show_text, show_conf = show_conf,
+      show_class = show_class, show_id = show_id, show_box = show_box, show_point = show_point,
+      point_size = point_size, point_pch = point_pch, point_col = point_col, badge = badge,
+      return_features = return_features, feature_model = feature_model, plot_features = plot_features
     ))
   }
 
