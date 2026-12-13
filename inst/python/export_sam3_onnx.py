@@ -25,7 +25,13 @@ the other ops in onnxruntime's default block list stay in float32.
 Usage (needs a GPU only for speed; the weights are gated on Hugging Face, accept the
 SAM License at https://huggingface.co/facebook/sam3 and run `hf auth login` first):
 
-  pip install torch torchvision "transformers>=4.57" onnx onnxruntime onnxconverter-common
+  pip install torch torchvision "transformers==5.0.*" onnx onnxruntime onnxconverter-common
+
+The wrappers use transformers internals that changed after 5.0 (create_bidirectional_mask's
+`input_embeds` was renamed `inputs_embeds` in 5.3, and Sam3ViTRotaryEmbedding no longer takes
+end_x / end_y / scale in later 5.x releases), so pin transformers 5.0 for the export.
+Exporting the vision encoder in float32 traces attention over 5,184 tokens: it needs more than
+8 GB of RAM on the CPU (use a GPU or a larger machine).
   hf download facebook/sam3 --local-dir sam3-hf
   python export_sam3_onnx.py --model-path sam3-hf --output-dir sam3-onnx --fp16 \
       --validate image.jpg --text "capsule"
@@ -317,9 +323,10 @@ class GeometryEncoderWrapper(nn.Module):
 
         prompt_embeds = ge.prompt_layer_norm(ge.final_proj(prompt_embeds))
 
+        # positional: the keyword is `input_embeds` in transformers 5.0-5.2, `inputs_embeds` later
         prompt_attention_mask = create_bidirectional_mask(
-            config=ge.config,
-            input_embeds=prompt_embeds,
+            ge.config,
+            prompt_embeds,
             attention_mask=prompt_mask_internal,
         )
 
