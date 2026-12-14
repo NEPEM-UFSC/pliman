@@ -233,6 +233,43 @@ test_that("options(pliman.sam3_precision) picks the graphs, strictly when asked"
   expect_null(pliman:::.resolve_sam3_files(d, strict = TRUE))
   for (k in names(sizes)) fake(pliman:::.sam3_file_names("fp32")[[k]], sizes[[k]])
   expect_match(pliman:::.resolve_sam3_files(d, strict = TRUE)$vision, "sam3_vision_encoder\\.onnx$")
+  expect_equal(attr(pliman:::.resolve_sam3_files(d, strict = TRUE), "precision"), "fp32")
+  # int8: its own files, strict only when present; unknown values fall back to fp16
+  options(pliman.sam3_precision = "int8")
+  expect_equal(pliman:::.sam3_precision(), "int8")
+  expect_null(pliman:::.resolve_sam3_files(d, strict = TRUE))
+  for (k in names(sizes)) fake(pliman:::.sam3_file_names("int8")[[k]], sizes[[k]])
+  r8 <- pliman:::.resolve_sam3_files(d, strict = TRUE)
+  expect_match(r8$vision, "sam3_vision_encoder_int8\\.onnx$")
+  expect_equal(attr(r8, "precision"), "int8")
+  options(pliman.sam3_precision = "fp8")
+  expect_equal(pliman:::.sam3_precision(), "fp16")
+})
+
+test_that(".sam3_draw_boxes reads 2 corners per box, clips them and stops at <Esc>", {
+  clicks <- list(list(x = 110, y = 80), list(x = 10, y = 20),   # corners in any order
+                 list(x = 50, y = 50), list(x = 51, y = 51),    # < 3 px: ignored
+                 list(x = 300, y = 5), list(x = 150, y = 400),  # clipped to 200 x 300
+                 NULL)                                          # <Esc>
+  k <- 0L
+  local_mocked_bindings(locator = function(n = 1, ...) { k <<- k + 1L; clicks[[k]] }, .package = "graphics")
+  grDevices::png(tempfile(fileext = ".png"))
+  on.exit(grDevices::dev.off(), add = TRUE)
+  plot(1:10)
+  b <- pliman:::.sam3_draw_boxes(200, 300, verbose = FALSE)
+  expect_equal(nrow(b), 2L)
+  expect_equal(unlist(b[1, ]), c(xmin = 10, ymin = 20, xmax = 110, ymax = 80))
+  expect_equal(unlist(b[2, ]), c(xmin = 150, ymin = 5, xmax = 200, ymax = 300))
+  # <Esc> at once: an empty data frame with the box columns
+  local_mocked_bindings(locator = function(n = 1, ...) NULL, .package = "graphics")
+  e <- pliman:::.sam3_draw_boxes(200, 300, verbose = FALSE)
+  expect_equal(nrow(e), 0L)
+  expect_named(e, c("xmin", "ymin", "xmax", "ymax"))
+})
+
+test_that(".sam3_file_names names the int8 graphs", {
+  expect_equal(unname(pliman:::.sam3_file_names("int8")),
+               c("sam3_vision_encoder_int8.onnx", "sam3_text_encoder_fp16.onnx", "sam3_decoder_int8.onnx"))
 })
 
 test_that("SAM 3 uses the GPU outside Windows only with a GPU provider", {

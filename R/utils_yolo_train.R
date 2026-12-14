@@ -223,13 +223,14 @@
 #'   * `"persam"`: One-shot visual exemplar segmentation and detection (Roboflow-style 1-click auto-labeling).
 #'   * `"grounded-sam"`: Zero-shot text-prompted instance segmentation & detection.
 #'   * `"sam3"`: SAM 3 (Segment Anything with Concepts, Meta). Segments every instance of a
-#'     concept in one pass. The concept is given as with PerSAM, by clicking 1 to 5 exemplar
-#'     objects (interactive, `prompt = NULL`) or with exemplar points in `prompt`, or by a
-#'     short English noun phrase (`prompt` as text, one per class). Each click is turned into
-#'     the object's box by SAM 2.1 and used as a SAM 3 exemplar. Exemplars are carried to the
-#'     next images by an exemplar memory: crops of the clicked exemplars and of the accepted
+#'     concept in one pass. The concept is given by drawing a box around 1 to 5 exemplar
+#'     objects (interactive, `prompt = NULL`: 2 opposite corners per box, `<Esc>` when done),
+#'     by exemplar points in `prompt` (each point is turned into the object's box by SAM 2.1),
+#'     or by a short English noun phrase (`prompt` as text, one per class). The drawn boxes
+#'     are SAM 3 exemplars as they are, with no SAM 2.1 pass. Exemplars are carried to the
+#'     next images by an exemplar memory: crops of the exemplars and of the accepted
 #'     instances (up to `memory_size`, passed in `...`, default 3) are shown to SAM 3 next to
-#'     each new image, so with `prompt_mode = "first"` only the first image needs clicks.
+#'     each new image, so with `prompt_mode = "first"` only the first image needs exemplars.
 #'     Without exemplars, the class name is used as the text prompt. In the interactive
 #'     review, `e` (one click per missed object) and `a` (boxes) add positive exemplars and
 #'     `r` removes instances as negative exemplars, and the image is re-segmented after each
@@ -264,7 +265,7 @@
 #'   * For `model = "sam3"`: one short English noun phrase per class (e.g. `"capsule"`,
 #'     `"yellow leaf"`), in the order of `class_names`; or exemplar points as for PerSAM
 #'     (`c(x, y)`, a matrix, or a named list per class) used on the first image. If `NULL`,
-#'     interactive sessions ask for exemplar clicks and others use `class_names` as text.
+#'     interactive sessions ask for exemplar boxes and others use `class_names` as text.
 #' @param prompt_mode Exemplar prompting mode when labeling multiple images with PerSAM or SAM 3:
 #'   * `"each"` (default for interactive): Prompts for exemplar clicks on each image.
 #'   * `"first"`: Prompts for exemplar clicks only on the first image, applying the points across all images.
@@ -1424,15 +1425,16 @@ yolo_dataset_export <- function(img,
         need_clicks <- !user_text && (
           (is.null(sam3_memory_list[[cl_idx]]) && is.null(cached_pts)) ||
             identical(prompt_mode, "each"))
+        drawn_ex <- NULL
         if (!is.null(cached_pts) && i == 1L) {
           curr_clicks <- .sam3_parse_points(cached_pts)
         } else if (isTRUE(interactive) && need_clicks) {
           if (isTRUE(verbose)) {
             cli::cli_alert_info(paste0(
               "Image {i}/{num_imgs} ({base_name}) - Class {cl_idx}/{length(class_names)} ({.val {curr_cl_name}}): ",
-              "click 1 to 5 exemplar instances, <Esc> when done",
-              if (is.null(sam3_memory_list[[cl_idx]])) " (<Esc> with no click uses the text {.val {curr_cl_name}})."
-              else " (<Esc> with no click uses the exemplar memory)."))
+              "draw a box around 1 to 5 exemplar instances (2 opposite corners each), <Esc> when done",
+              if (is.null(sam3_memory_list[[cl_idx]])) " (<Esc> with no box uses the text {.val {curr_cl_name}})."
+              else " (<Esc> with no box uses the exemplar memory)."))
           }
           plot(curr_img)
           if (length(img_boxes_list) > 0L) {
@@ -1440,16 +1442,18 @@ yolo_dataset_export <- function(img,
                                         polygons = unlist(img_polys_list, recursive = FALSE),
                                         cw = img_w, ch = img_h, alpha = 0.25, lwd = 1.5)
           }
-          graphics::title(main = sprintf("Image [%d/%d] (%s) - Class [%d/%d] ('%s'): Click exemplars (<Esc> when done)",
+          graphics::title(main = sprintf("Image [%d/%d] (%s) - Class [%d/%d] ('%s'): Draw exemplar boxes (<Esc> when done)",
                                          i, num_imgs, base_name, cl_idx, length(class_names), curr_cl_name),
                           col.main = "#0066cc", font.main = 2, cex.main = 1.05)
-          clk <- tryCatch(graphics::locator(n = 64, type = "p", col = "#FFFF00", pch = 19, cex = 1.3), error = function(e) NULL)
-          if (!is.null(clk) && length(clk$x) > 0L) {
-            curr_clicks <- cbind(clk$x, clk$y)
-            img_eff$exemplar_clicks <- img_eff$exemplar_clicks + nrow(curr_clicks)
+          # SAM 3 takes exemplars as boxes: drawn directly, with no SAM 2.1 pass
+          drawn_ex <- .sam3_draw_boxes(img_w, img_h, verbose = verbose)
+          if (nrow(drawn_ex) > 0L) {
+            img_eff$exemplar_clicks <- img_eff$exemplar_clicks + 2L * nrow(drawn_ex)
+          } else {
+            drawn_ex <- NULL
           }
         }
-        has_exemplars <- !is.null(curr_clicks) || !is.null(sam3_memory_list[[cl_idx]])
+        has_exemplars <- !is.null(curr_clicks) || !is.null(drawn_ex) || !is.null(sam3_memory_list[[cl_idx]])
         # Text: the user's phrase for this class; else the class name, unless the class is
         # given by exemplars (clicks or memory), where SAM 3 uses its visual-only prompt.
         sam3_text <- if (user_text) prompt[cl_idx] else if (has_exemplars) NULL else curr_cl_name
@@ -1464,6 +1468,10 @@ yolo_dataset_export <- function(img,
               NULL
             })
           if (!is.null(click_boxes) && nrow(click_boxes) == 0L) click_boxes <- NULL
+        }
+        if (!is.null(drawn_ex)) {
+          click_boxes <- if (is.null(click_boxes)) drawn_ex else
+            rbind(click_boxes[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE], drawn_ex)
         }
         # One SAM 3 pass for this class: the text, the clicked exemplars, the exemplar memory
         # and the exemplars drawn (positive) and removed (negative) in the review of this

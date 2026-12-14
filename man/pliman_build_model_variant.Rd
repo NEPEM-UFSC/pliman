@@ -14,7 +14,7 @@ pliman_build_model_variant(
 }
 \arguments{
 \item{variant}{One or more of \code{"sam2.1-encoder-int8"}, \code{"sam2.1-encoder-fp16"},
-\code{"groundingdino-fp16"}.}
+\code{"groundingdino-fp16"}, \code{"sam3-int8"} (the last one only when named).}
 
 \item{dir}{Model directory. Defaults to \code{\link[=pliman_model_dir]{pliman_model_dir()}}.}
 
@@ -43,6 +43,12 @@ from the public FP16 export of the same model (onnx-community/grounding-dino-tin
 about 360 MB download) with its \code{GridSample} operators kept in FP32. It is picked
 automatically with the CUDA and TensorRT providers (see \code{\link[=pliman_gpu_provider]{pliman_gpu_provider()}}), or
 explicitly with \code{options(pliman.dino_model = "groundingdino-tiny_fp16.onnx")}.
+\item \code{"sam3-int8"} -> \code{sam3_vision_encoder_int8.onnx} and \code{sam3_decoder_int8.onnx}: SAM 3
+with dynamic INT8 weights in MatMul/Gemm, built from the fp32 graphs (downloaded
+first if missing, ~3.4 GB) by \code{inst/python/quantize_sam3_int8.py}, and used with the
+fp16 text encoder (in INT8 it lost most detections). Select it with
+\code{options(pliman.sam3_precision = "int8")}; it always runs on the CPU. Not built by
+default: name it in \code{variant}.
 }
 }
 \section{Measured effect (hardware dependent)}{

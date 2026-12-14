@@ -167,19 +167,28 @@ Defaults to \code{TRUE} unless \code{col_highlight} or \code{mask_color} is expl
 \item \code{"stardist"} (or \code{"stardist-dsb2018"}): StarDist star-convex radial polygon segmentation for overlapping grains/cells.
 \item \code{"grounded-sam"}: Zero-shot open-vocabulary instance segmentation prompted by text.
 \item \code{"sam3"}: SAM 3 (Segment Anything with Concepts, Meta): every instance of a concept. The
-concept is given, as with \code{"persam"}, by exemplar clicks (\code{prompt = c(x, y)} or a 2-column
-matrix; with \code{prompt = NULL} or \code{"exemplar"} in an interactive session, click them on the
-plot), by exemplar boxes (\code{c(xmin, ymin, xmax, ymax)}, a 4-column matrix or a data frame
-with \code{xmin}, \code{ymin}, \code{xmax}, \code{ymax} and optionally \code{positive}, \code{FALSE} for negative
-exemplars), or by a short English noun phrase in \code{prompt} (several concepts separated by
-commas). Clicks are turned into exemplar boxes by SAM 2.1. \code{negative_points} (in \code{...})
+concept is given by exemplar boxes (\code{c(xmin, ymin, xmax, ymax)}, a 4-column matrix or a
+data frame with \code{xmin}, \code{ymin}, \code{xmax}, \code{ymax} and optionally \code{positive}, \code{FALSE} for
+negative exemplars; with \code{prompt = NULL} or \code{"exemplar"} in an interactive session, draw
+them on the plot: 2 opposite corners per box, \verb{<Esc>} when done), by exemplar points
+(\code{prompt = c(x, y)} or a 2-column matrix, as with \code{"persam"}; each point is turned into
+the object's box by SAM 2.1), or by a short English noun phrase in \code{prompt} (several
+concepts separated by commas). \code{negative_points} (in \code{...})
 are clicks on objects to exclude, and \code{memory} (in \code{...}) exemplar crops from other
 images (as kept by \code{\link[=yolo_dataset_export]{yolo_dataset_export()}}). \code{box_threshold} is the instance score
 threshold (\code{0.5} unless set). The weights (~1.7 GB, fp16) are downloaded on first use
 and are distributed by Meta under the SAM License (commercial use allowed, with
 restrictions). A GPU is strongly recommended (\code{engine = "gpu"}: DirectML on Windows; CUDA
 on Linux or CoreML on macOS after \code{\link[=pliman_gpu_provider]{pliman_gpu_provider()}}): on the CPU the first pass on
-an image takes about a minute and needs about 6 GB of free RAM.
+an image takes about a minute and needs about 6 GB of free RAM. The precision is set with
+\code{options(pliman.sam3_precision = "fp16")} (default; for the GPU), \code{"fp32"} (~3.4 GB;
+faster than fp16 on the CPU) or \code{"int8"} (~1.2 GB; CPU only, the fastest on the CPU,
+built with \code{pliman_build_model_variant("sam3-int8")}). On an i7-9750H the vision encoder
+took 42 s (fp16), 24 s (fp32) and 17 s (int8) per image, with the same detections;
+the gain depends on the CPU. On DirectML, the other cached GPU sessions are released
+before SAM 3 runs (on a 4 GB GTX 1650, fp16 then took 6.7 s per image), and SAM 3 runs on
+the CPU when the GPU memory is still short (\code{options(pliman.sam3_vram_mb)}, default
+3500 MB), to avoid a device reset. GPU gains depend on the hardware.
 \item \code{"persam"}: One-shot visual exemplar segmentation guided by reference click points.
 \item \code{"u2netp"}, \code{"u2net"}: U2-Net salient foreground cutout (fast CPU-friendly default).
 \item \code{"ben2"}: Boundary-aware Enhanced Network (BEN2) for razor-sharp leaf margins, serrations, and roots.

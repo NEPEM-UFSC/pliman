@@ -6805,19 +6805,29 @@ plot_yolo_heatmap <- function(img,
 #'   * `"stardist"` (or `"stardist-dsb2018"`): StarDist star-convex radial polygon segmentation for overlapping grains/cells.
 #'   * `"grounded-sam"`: Zero-shot open-vocabulary instance segmentation prompted by text.
 #'   * `"sam3"`: SAM 3 (Segment Anything with Concepts, Meta): every instance of a concept. The
-#'     concept is given, as with `"persam"`, by exemplar clicks (`prompt = c(x, y)` or a 2-column
-#'     matrix; with `prompt = NULL` or `"exemplar"` in an interactive session, click them on the
-#'     plot), by exemplar boxes (`c(xmin, ymin, xmax, ymax)`, a 4-column matrix or a data frame
-#'     with `xmin`, `ymin`, `xmax`, `ymax` and optionally `positive`, `FALSE` for negative
-#'     exemplars), or by a short English noun phrase in `prompt` (several concepts separated by
-#'     commas). Clicks are turned into exemplar boxes by SAM 2.1. `negative_points` (in `...`)
+#'     concept is given by exemplar boxes (`c(xmin, ymin, xmax, ymax)`, a 4-column matrix or a
+#'     data frame with `xmin`, `ymin`, `xmax`, `ymax` and optionally `positive`, `FALSE` for
+#'     negative exemplars; with `prompt = NULL` or `"exemplar"` in an interactive session, draw
+#'     them on the plot: 2 opposite corners per box, `<Esc>` when done), by exemplar points
+#'     (`prompt = c(x, y)` or a 2-column matrix, as with `"persam"`; each point is turned into
+#'     the object's box by SAM 2.1), or by a short English noun phrase in `prompt` (several
+#'     concepts separated by commas). `negative_points` (in `...`)
 #'     are clicks on objects to exclude, and `memory` (in `...`) exemplar crops from other
 #'     images (as kept by [yolo_dataset_export()]). `box_threshold` is the instance score
 #'     threshold (`0.5` unless set). The weights (~1.7 GB, fp16) are downloaded on first use
 #'     and are distributed by Meta under the SAM License (commercial use allowed, with
 #'     restrictions). A GPU is strongly recommended (`engine = "gpu"`: DirectML on Windows; CUDA
 #'     on Linux or CoreML on macOS after [pliman_gpu_provider()]): on the CPU the first pass on
-#'     an image takes about a minute and needs about 6 GB of free RAM.
+#'     an image takes about a minute and needs about 6 GB of free RAM. The precision is set with
+#'     `options(pliman.sam3_precision = "fp16")` (default; for the GPU), `"fp32"` (~3.4 GB;
+#'     faster than fp16 on the CPU) or `"int8"` (~1.2 GB; CPU only, the fastest on the CPU,
+#'     built with `pliman_build_model_variant("sam3-int8")`). On an i7-9750H the vision encoder
+#'     took 42 s (fp16), 24 s (fp32) and 17 s (int8) per image, with the same detections;
+#'     the gain depends on the CPU. On DirectML, the other cached GPU sessions are released
+#'     before SAM 3 runs, and SAM 3 runs on the CPU when the GPU memory is still short
+#'     (`options(pliman.sam3_vram_mb)`, default 3500 MB), to avoid a device reset: a 4 GB
+#'     GPU is not enough (on a GTX 1650 the encoder failed with nothing else loaded), so use
+#'     `"int8"` on the CPU there. GPU gains depend on the hardware.
 #'   * `"persam"`: One-shot visual exemplar segmentation guided by reference click points.
 #'   * `"u2netp"`, `"u2net"`: U2-Net salient foreground cutout (fast CPU-friendly default).
 #'   * `"ben2"`: Boundary-aware Enhanced Network (BEN2) for razor-sharp leaf margins, serrations, and roots.

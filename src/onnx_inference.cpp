@@ -4842,13 +4842,28 @@ Rcpp::List run_sam3_cpp(Rcpp::NumericVector tensor_vec,
     // The vision encoder's activations (global attention over 5,184 tokens) take several GB.
     // Ask ONNX Runtime to give the CPU arena back after the run, so they are not kept while
     // the decoder runs and the next images are prepared (the encoder runs once per image).
+    // Only in CPU sessions: under DirectML (and other GPU providers) the cpu:0 allocator is
+    // not an arena, and the run fails with "... is not an arena based allocator: cpu:0".
+    const bool vis_on_cpu = (cs.meta == NULL) || !cs.meta->is_gpu;
     OrtRunOptions* vis_ro = NULL;
-    if (ort->CreateRunOptions(&vis_ro) == NULL && vis_ro != NULL) {
+    if (vis_on_cpu && ort->CreateRunOptions(&vis_ro) == NULL && vis_ro != NULL) {
       OrtStatus* cst = ort->AddRunConfigEntry(vis_ro, "memory.enable_memory_arena_shrinkage", "cpu:0");
       if (cst != NULL) ort->ReleaseStatus(cst);
     }
     OrtStatus* st = ort->Run(cs.session, vis_ro, in_n.data(), (const OrtValue* const*)&img_in.value, 1,
                              out_n.data(), out_n.size(), outs.data());
+    if (st != NULL && vis_ro != NULL) {
+      // The shrinkage option is only a memory hint: if the provider rejects it (an "arena"
+      // error), drop the partial outputs and run again without run options.
+      std::string msg0 = ort->GetErrorMessage(st);
+      if (msg0.find("arena") != std::string::npos) {
+        ort->ReleaseStatus(st);
+        sam3_release_values(ort, outs);
+        std::fill(outs.begin(), outs.end(), (OrtValue*)NULL);
+        st = ort->Run(cs.session, NULL, in_n.data(), (const OrtValue* const*)&img_in.value, 1,
+                      out_n.data(), out_n.size(), outs.data());
+      }
+    }
     if (vis_ro != NULL) ort->ReleaseRunOptions(vis_ro);
     ort->ReleaseValue(img_in.value);
     if (st != NULL) {

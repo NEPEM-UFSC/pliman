@@ -384,17 +384,6 @@
       "next image"
     }
 
-<<<<<<< HEAD
-    cli::cli_bullets(c(
-      "*" = paste0(cli::col_green("[Enter] / c"), ": Accept detections and proceed to {next_prompt}"),
-      "*" = paste0(cli::col_green("r"), ": Remove false positives (click on masks/boxes to delete, <Esc> when done)"),
-      "*" = paste0(cli::col_green("a"), ": Add missed boxes (click 2 opposite corners per box, <Esc> when done; proposals are kept, the boxes also update the memory)"),
-      "*" = paste0(cli::col_green("t <val>"), ": Adjust confidence threshold (e.g. {.code t 0.70} or {.code t 0.50})"),
-      "*" = paste0(cli::col_green("s"), ": Sample again (re-click exemplars and re-run PerSAM on this image)"),
-      "*" = paste0(cli::col_green("skip"), ": Skip / discard detections for this class and proceed to {next_prompt}"),
-      "*" = paste0(cli::col_green("q"), ": Quit / finish model fitting now with completed images")
-    ))
-=======
     if (is.function(rerun_fn)) {
       cli::cli_bullets(c(
         "*" = paste0(cli::col_green("[Enter] / c"), ": Accept detections and proceed to {next_prompt}"),
@@ -412,12 +401,11 @@
         "*" = paste0(cli::col_green("r"), ": Remove false positives (click on masks/boxes to delete, <Esc> when done)"),
         "*" = paste0(cli::col_green("a"), ": Add missed boxes (click 2 opposite corners per box, <Esc> when done; proposals are kept, the boxes also update the memory)"),
         "*" = paste0(cli::col_green("t <val>"), ": Adjust confidence threshold (e.g. {.code t 0.70} or {.code t 0.50})"),
-        "*" = paste0(cli::col_green("s"), ": Sample again (re-click exemplars and re-run PerSAM on this image; the memory is kept)"),
+        "*" = paste0(cli::col_green("s"), ": Sample again (re-click exemplars and re-run PerSAM on this image)"),
         "*" = paste0(cli::col_green("skip"), ": Skip / discard detections for this class and proceed to {next_prompt}"),
         "*" = paste0(cli::col_green("q"), ": Quit / finish model fitting now with completed images")
       ))
     }
->>>>>>> origin/feat/sam3
 
     ans <- tryCatch(
       tolower(trimws(readline(sprintf("Select action [Enter to proceed to %s]: ", next_prompt)))),

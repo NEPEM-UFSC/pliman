@@ -22,6 +22,11 @@ With --fp16 each graph is also written as *_fp16.onnx: weights and activations i
 float16, inputs and outputs kept in float32 (pliman converts either way). RoiAlign and
 the other ops in onnxruntime's default block list stay in float32.
 
+With --int8 the vision encoder and the decoder are also written as *_int8.onnx by
+quantize_sam3_int8.py (dynamic quantization: MatMul / Gemm weights in int8 per channel,
+activations quantized at run time); pliman pairs them with the fp16 text encoder (in INT8
+it lost most detections). The INT8 graphs are for the CPU; they do not save GPU memory.
+
 Usage (needs a GPU only for speed; the weights are gated on Hugging Face, accept the
 SAM License at https://huggingface.co/facebook/sam3 and run `hf auth login` first):
 
@@ -36,12 +41,12 @@ Exporting the vision encoder in float32 traces attention over 5,184 tokens: it n
   python export_sam3_onnx.py --model-path sam3-hf --output-dir sam3-onnx --fp16 \
       --validate image.jpg --text "capsule"
 
---validate runs the fp32 and fp16 graphs on the image with onnxruntime and reports
-how far the fp16 detections are from the fp32 ones; check it before publishing the
-fp16 files. The SAM License is copied next to the graphs as sam3_LICENSE.txt: it must
+--validate runs the fp32 graphs and each reduced precision written (fp16, int8) on the
+image with onnxruntime and reports how far their detections are from the fp32 ones;
+check it before publishing those files. The SAM License is copied next to the graphs as sam3_LICENSE.txt: it must
 travel with them (section 1.b.i).
 
-To publish for pliman, upload the *_fp16.onnx files and sam3_LICENSE.txt to the
+To publish for pliman, upload the graphs (*.onnx, *_fp16.onnx, *_int8.onnx) and sam3_LICENSE.txt to the
 NEPEM-UFSC/dl_models dataset on Hugging Face (pliman_models_base_url()).
 
 The model wrappers below come from the usls project's SAM 3 exporter
@@ -622,7 +627,9 @@ def _run(graph_dir: Path, suffix: str, pixels, ids, mask, providers, conf: float
     import onnxruntime as ort
 
     def sess(name):
-        return ort.InferenceSession(str(graph_dir / f"{GRAPH_NAMES[name]}{suffix}.onnx"), providers=providers)
+        # pliman's int8 set keeps the fp16 text encoder
+        sfx = "_fp16" if (name == "text" and suffix == "_int8") else suffix
+        return ort.InferenceSession(str(graph_dir / f"{GRAPH_NAMES[name]}{sfx}.onnx"), providers=providers)
 
     v = sess("vision").run(None, {"images": pixels})
     t = sess("text").run(None, {"input_ids": ids, "attention_mask": mask})
@@ -654,7 +661,8 @@ def _iou(a, b):
     return inter / union if union > 0 else 0.0
 
 
-def validate(graph_dir: Path, model_path: str, image: str, text: str, conf: float, device: str) -> None:
+def validate(graph_dir: Path, model_path: str, image: str, text: str, conf: float, device: str,
+             suffixes=("_fp16",)) -> None:
     from PIL import Image
     from transformers import AutoTokenizer
 
@@ -668,8 +676,14 @@ def validate(graph_dir: Path, model_path: str, image: str, text: str, conf: floa
     providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if device == "cuda" else ["CPUExecutionProvider"]
 
     b32, s32, m32 = _run(graph_dir, "", pixels, ids, mask, providers, conf)
-    b16, s16, m16 = _run(graph_dir, "_fp16", pixels, ids, mask, providers, conf)
-    print(f"Detections with score >= {conf}: fp32 {len(s32)}, fp16 {len(s16)}")
+    for suffix in suffixes:
+        _compare(graph_dir, suffix, pixels, ids, mask, providers, conf, b32, s32, m32)
+
+
+def _compare(graph_dir, suffix, pixels, ids, mask, providers, conf, b32, s32, m32):
+    name = suffix.lstrip("_")
+    b16, s16, m16 = _run(graph_dir, suffix, pixels, ids, mask, providers, conf)
+    print(f"Detections with score >= {conf}: fp32 {len(s32)}, {name} {len(s16)}")
     matched, box_ious, mask_ious, score_diffs = 0, [], [], []
     used = set()
     for i in range(len(b32)):
@@ -688,13 +702,13 @@ def validate(graph_dir: Path, model_path: str, image: str, text: str, conf: floa
             union = np.logical_or(m32[i], m16[best_j]).sum()
             mask_ious.append(inter / union if union else 1.0)
             score_diffs.append(abs(float(s32[i]) - float(s16[best_j])))
-    print(f"fp32 detections matched in fp16 (box IoU >= 0.5): {matched}/{len(b32)}")
+    print(f"fp32 detections matched in {name} (box IoU >= 0.5): {matched}/{len(b32)}")
     if matched:
         print(f"  mean box IoU {np.mean(box_ious):.3f}, mean mask IoU {np.mean(mask_ious):.3f}, "
               f"max score difference {np.max(score_diffs):.3f}")
     ok = len(b32) == len(b16) == matched and (not matched or (np.mean(mask_ious) > 0.9 and np.max(score_diffs) < 0.05))
-    print("fp16 graphs look equivalent to fp32." if ok else
-          "fp16 differs from fp32 on this image: inspect before publishing (or publish the fp32 graphs).")
+    print(f"{name} graphs look equivalent to fp32." if ok else
+          f"{name} differs from fp32 on this image: inspect before publishing (or publish the fp32 graphs).")
 
 
 def main():
@@ -707,10 +721,12 @@ def main():
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--image-size", type=int, default=1008, help="Square input size, multiple of 14")
     parser.add_argument("--fp16", action="store_true", help="Also write float16 copies (*_fp16.onnx)")
+    parser.add_argument("--int8", action="store_true",
+                        help="Also write int8 copies (*_int8.onnx, dynamic quantization, for the CPU)")
     parser.add_argument("--skip-export", action="store_true",
-                        help="Reuse float32 graphs already in --output-dir (fp16 / validation only)")
+                        help="Reuse float32 graphs already in --output-dir (fp16 / int8 / validation only)")
     parser.add_argument("--validate", type=str, default=None, metavar="IMAGE",
-                        help="Compare fp32 and fp16 detections on this image (needs --fp16 graphs)")
+                        help="Compare the fp32 detections on this image with the fp16 / int8 graphs written")
     parser.add_argument("--text", type=str, default="object", help="Text prompt used by --validate")
     parser.add_argument("--conf", type=float, default=0.5, help="Score threshold used by --validate")
     args = parser.parse_args()
@@ -744,6 +760,15 @@ def main():
             src = output_dir / f"{GRAPH_NAMES[m]}.onnx"
             convert_fp16(src, output_dir / f"{GRAPH_NAMES[m]}_fp16.onnx")
 
+    if args.int8:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from quantize_sam3_int8 import convert_int8
+        # the text encoder stays in fp16 in pliman's int8 set (see quantize_sam3_int8.py)
+        for m in [m for m in modules if m != "text"]:
+            src = output_dir / f"{GRAPH_NAMES[m]}.onnx"
+            convert_int8(src, output_dir / f"{GRAPH_NAMES[m]}_int8.onnx")
+
     lic = Path(args.model_path) / "LICENSE"
     if lic.exists():
         shutil.copyfile(lic, output_dir / "sam3_LICENSE.txt")
@@ -752,7 +777,8 @@ def main():
         print("LICENSE not found in --model-path: add the SAM License as sam3_LICENSE.txt before publishing.")
 
     if args.validate:
-        validate(output_dir, args.model_path, args.validate, args.text, args.conf, args.device)
+        suffixes = [s for s, on in (("_fp16", args.fp16), ("_int8", args.int8)) if on] or ["_fp16"]
+        validate(output_dir, args.model_path, args.validate, args.text, args.conf, args.device, suffixes)
 
 
 if __name__ == "__main__":

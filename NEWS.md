@@ -53,6 +53,21 @@
   * SAM 2.1 stays loaded between clicks (0.3 s per click on the CPU instead of 1.6 s when its session had to be created again); `options(pliman.sam3_keep_sam2 = FALSE)` releases it after each conversion on machines with little RAM.
   * Memory and time on the CPU: the first pass on an image takes about a minute and needs about 6 GB of free RAM (the vision encoder's global attention over 5,184 tokens, in fp16 or fp32 alike); re-runs on the same image reuse the cached features.
   * Fixed: `.resolve_sam3_files()` lost the graph names in `normalizePath()`, so every SAM 3 call failed with "Expecting a single string value".
+  * **Exemplar boxes are drawn, not clicked.** In interactive sessions, `image_segment_dl(model = "sam3", prompt = NULL)` and `yolo_dataset_export(model = "sam3")` ask for a box around each exemplar (2 opposite corners, `<Esc>` when done). SAM 3 takes exemplars as boxes, so the drawn boxes are used as they are: SAM 2.1 is no longer loaded for the prompt, which also avoids swapping SAM 2.1 and SAM 3 in and out of a small GPU. Exemplar points given in code (`prompt = c(x, y)`, `points`) are still turned into boxes by SAM 2.1, and so are the clicks of `e` in the review.
+  * **Three precisions**: `options(pliman.sam3_precision = "fp32" | "fp16" | "int8")` (default `"fp16"`). The new `"int8"` set has the vision encoder and decoder with dynamic INT8 weights in MatMul/Gemm and the fp16 text encoder (the text encoder in INT8 lost most detections). It always runs on the CPU. Build it locally with `pliman_build_model_variant("sam3-int8")` (Python with onnx and onnxruntime; quantizes the fp32 graphs with the new `inst/python/quantize_sam3_int8.py`), or `export_sam3_onnx.py --int8`. On an i7-9750H (12 threads, no VNNI), four flax photos with complex background and two exemplar boxes, CPU:
+
+    | | fp32 | fp16 | int8 |
+    |---|---|---|---|
+    | Files | 3.4 GB | 1.7 GB | 1.2 GB |
+    | Vision encoder | 23.7 s | 41.8 s | 16.8 s |
+    | Decoder | 3.3 s | 6.4 s | 3.0 s |
+    | Capsules found (fp32 = 132) | 132 | 132 | 132 |
+    | Mask IoU with fp32 | 1 | 0.994-0.999 | 0.986-0.995 |
+
+    Speed depends on the CPU: INT8 gains more where the CPU has VNNI instructions. fp16 is the slowest on the CPU (its kernels cast around fp16) and is meant for the GPU.
+  * GPU memory: before running the vision encoder on DirectML, the other cached GPU sessions are released and, when the free memory is still under the estimate (`options(pliman.sam3_vram_mb)`, default 3500 MB at 1008 px), SAM 3 runs on the CPU with a warning. On a 4 GB GTX 1650 (3345 MB budget) the fp16 encoder fails under DirectML even with nothing else loaded, and DirectML hung the device instead of failing cleanly; with the estimate, SAM 3 goes to the CPU there without trying the GPU (use `options(pliman.sam3_precision = "int8")` on such machines).
+  * After a DirectML failure of SAM 3 or of its SAM 2.1 click step, the cached sessions are dropped and the GPU is marked lost for the R session, as for the other models; the next clicks no longer return empty masks from the hung device. `pliman_clear_sessions()` re-enables the GPU.
+  * Fixed: the vision encoder's run option `memory.enable_memory_arena_shrinkage = "cpu:0"` made every DirectML run fail ("not an arena based allocator") and fall back to the CPU. It is now set only in CPU sessions, and a run rejected for it is repeated without run options.
 * **Segment Anything 2.1 (SAM 2.1)**: Full ONNX Runtime C++ execution for sub-pixel instance segmentation masks, zero-shot polygon extraction, and interactive exemplar prompting.
 * **PerSAM (Personalized Segment Anything)**: One-shot visual exemplar segmentation and high-density counting via multi-prototype max-pooling, dense stride-1 convolutional ZNCC matching, and ViT semantic guidance.
 * **Grounded-SAM & Open-Vocabulary Detection**: Zero-shot text-prompted instance segmentation and bounding box proposals combining Grounding DINO with SAM 2.1.

@@ -115,6 +115,12 @@ print(n_wrapped)
 #'   about 360 MB download) with its `GridSample` operators kept in FP32. It is picked
 #'   automatically with the CUDA and TensorRT providers (see [pliman_gpu_provider()]), or
 #'   explicitly with `options(pliman.dino_model = "groundingdino-tiny_fp16.onnx")`.
+#' * `"sam3-int8"` -> `sam3_vision_encoder_int8.onnx` and `sam3_decoder_int8.onnx`: SAM 3
+#'   with dynamic INT8 weights in MatMul/Gemm, built from the fp32 graphs (downloaded
+#'   first if missing, ~3.4 GB) by `inst/python/quantize_sam3_int8.py`, and used with the
+#'   fp16 text encoder (in INT8 it lost most detections). Select it with
+#'   `options(pliman.sam3_precision = "int8")`; it always runs on the CPU. Not built by
+#'   default: name it in `variant`.
 #'
 #' @section Measured effect (hardware dependent):
 #' On an Intel i7 (12 threads) with a GTX 1650, where FP32 was the fastest SAM encoder
@@ -136,7 +142,7 @@ print(n_wrapped)
 #' `onnx_clear_encoder_cache_cpp()`).
 #'
 #' @param variant One or more of `"sam2.1-encoder-int8"`, `"sam2.1-encoder-fp16"`,
-#'   `"groundingdino-fp16"`.
+#'   `"groundingdino-fp16"`, `"sam3-int8"` (the last one only when named).
 #' @param dir Model directory. Defaults to [pliman_model_dir()].
 #' @param overwrite Logical. Rebuild variants that already exist. Defaults to `FALSE`.
 #' @param dino_fp16_url Source of the FP16 Grounding DINO export.
@@ -162,15 +168,22 @@ pliman_build_model_variant <- function(variant = c("sam2.1-encoder-int8", "sam2.
       "grounding-dino-tiny-ONNX/resolve/main/onnx/model_fp16.onnx"
     )
   }
-  variant <- match.arg(variant, several.ok = TRUE)
+  variant <- match.arg(variant, choices = c("sam2.1-encoder-int8", "sam2.1-encoder-fp16",
+                                             "groundingdino-fp16", "sam3-int8"),
+                       several.ok = TRUE)
   dir <- pliman_model_dir(dir)
   rows <- list()
   for (v in variant) {
     out <- switch(v,
       "sam2.1-encoder-int8" = file.path(dir, "sam2.1.encoder_int8.onnx"),
       "sam2.1-encoder-fp16" = file.path(dir, "sam2.1.encoder_fp16.onnx"),
-      "groundingdino-fp16" = file.path(dir, "groundingdino-tiny_fp16.onnx")
+      "groundingdino-fp16" = file.path(dir, "groundingdino-tiny_fp16.onnx"),
+      "sam3-int8" = file.path(dir, "sam3_vision_encoder_int8.onnx")
     )
+    if (v == "sam3-int8") {
+      rows[[v]] <- .build_sam3_int8(dir, overwrite = overwrite, verbose = verbose)
+      next
+    }
     if (file.exists(out) && !isTRUE(overwrite)) {
       if (isTRUE(verbose)) cli::cli_alert_info("{.file {basename(out)}} already exists (use {.code overwrite = TRUE} to rebuild).")
       rows[[v]] <- data.frame(variant = v, path = out, size_mb = round(file.info(out)$size / 2^20, 1),
@@ -206,4 +219,41 @@ pliman_build_model_variant <- function(variant = c("sam2.1-encoder-int8", "sam2.
   rownames(res) <- NULL
   if (isTRUE(verbose)) print(res)
   invisible(res)
+}
+
+# SAM 3 INT8: the three graphs quantized from the fp32 ones by
+# inst/python/quantize_sam3_int8.py (written next to them in `dir`).
+.build_sam3_int8 <- function(dir, overwrite = FALSE, verbose = TRUE) {
+  outs <- file.path(dir, .sam3_file_names("int8"))
+  sizes <- suppressWarnings(file.info(outs)$size)
+  if (all(file.exists(outs)) && !isTRUE(overwrite)) {
+    if (isTRUE(verbose)) cli::cli_alert_info("SAM 3 INT8 graphs already exist (use {.code overwrite = TRUE} to rebuild).")
+    return(data.frame(variant = "sam3-int8", path = outs[1], size_mb = round(sum(sizes) / 2^20, 1),
+                      status = "already_exists", stringsAsFactors = FALSE))
+  }
+  script <- system.file("python", "quantize_sam3_int8.py", package = "pliman")
+  if (!nzchar(script)) cli::cli_abort("{.file quantize_sam3_int8.py} not found in the pliman installation.")
+  old <- options(pliman.sam3_precision = "fp32")
+  on.exit(options(old), add = TRUE)
+  .sam3_download(dir = dir, verbose = verbose)
+  options(old)
+  if (isTRUE(verbose)) {
+    cli::cli_progress_step("Quantizing the SAM 3 graphs to INT8 (several minutes, ~10 GB of RAM)...",
+                           msg_done = "Built the SAM 3 INT8 graphs")
+  }
+  .run_variant_python(paste(readLines(script, warn = FALSE), collapse = "\n"),
+                      c("--input-dir", normalizePath(dir, winslash = "/")), verbose = verbose)
+  # the int8 set uses the fp16 text encoder
+  txt <- outs[[2]]
+  if (!file.exists(txt) || isTRUE(file.info(txt)$size < .sam3_min_sizes[["text"]])) {
+    ok <- .download_url_robust(paste0(pliman_models_base_url(), basename(txt)), txt,
+                               min_size = .sam3_min_sizes[["text"]])
+    if (!isTRUE(ok)) cli::cli_abort("Failed to download {.file {basename(txt)}}.")
+  }
+  sizes <- suppressWarnings(file.info(outs)$size)
+  if (!all(file.exists(outs)) || any(is.na(sizes) | sizes < 1e6)) {
+    cli::cli_abort("Quantization produced no SAM 3 INT8 graphs in {.path {dir}}.")
+  }
+  data.frame(variant = "sam3-int8", path = outs[1], size_mb = round(sum(sizes) / 2^20, 1),
+             status = "built", stringsAsFactors = FALSE)
 }
