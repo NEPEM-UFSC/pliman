@@ -14,7 +14,8 @@ pliman_build_model_variant(
 }
 \arguments{
 \item{variant}{One or more of \code{"sam2.1-encoder-int8"}, \code{"sam2.1-encoder-fp16"},
-\code{"groundingdino-fp16"}, \code{"sam3-int8"} (the last one only when named).}
+\code{"groundingdino-fp16"}, \code{"sam3-int8"}, \code{"sam3-fp16-lowvram"} (the SAM 3 variants
+only when named).}
 
 \item{dir}{Model directory. Defaults to \code{\link[=pliman_model_dir]{pliman_model_dir()}}.}
 
@@ -49,26 +50,37 @@ first if missing, ~3.4 GB) by \code{inst/python/quantize_sam3_int8.py}, and used
 fp16 text encoder (in INT8 it lost most detections). Select it with
 \code{options(pliman.sam3_precision = "int8")}; it always runs on the CPU. Not built by
 default: name it in \code{variant}.
+\item \code{"sam3-fp16-lowvram"} -> updates \code{sam3_vision_encoder_fp16.onnx} in place via
+\code{inst/python/chunk_sam3_attention.py} to split the four global self-attention layers
+over 5,184 tokens into 24 query chunks (exact mathematical equivalence). Eliminates the
+~1.72 GB attention score/softmax spike so SAM 3 FP16 fits 4 GB GPUs (paired with
+automatic exclusive GPU session switching in \code{run_sam3_cpp()} on DXGI budgets < 4800 MB).
+Not built by default: name it in \code{variant}.
 }
 }
 \section{Measured effect (hardware dependent)}{
 
-On an Intel i7 (12 threads) with a GTX 1650, where FP32 was the fastest SAM encoder
-everywhere:\tabular{llll}{
-    \tab FP32 \tab INT8 \tab FP16 \cr
-   SAM encoder, CPU \tab 2.31 s \tab 2.31 s (mask IoU 0.995) \tab 5.75 s \cr
-   SAM encoder, DirectML \tab 0.36 s \tab 38 s, \strong{wrong masks} \tab 36.7 s \cr
-   SAM encoder, CUDA \tab 0.39 s \tab 4.65 s \tab 1.52 s \cr
-   Grounding DINO, CUDA \tab INT8: 3.2 s \tab  \tab \strong{1.75 s} \cr
-   Grounding DINO, DirectML \tab INT8: 0.8 s \tab  \tab 14.5 s \cr
+On an Intel i7-9750H (12 threads) with an NVIDIA GTX 1650 (4 GB VRAM, 3,345 MB DXGI
+budget), where unchunked SAM 3 FP16 crashed DirectML at \verb{/neck/fpn_layers.1/proj2/Conv}
+and FP32 was the fastest SAM 2.1 encoder:\tabular{lllll}{
+    \tab FP32 \tab INT8 \tab FP16 (unchunked) \tab FP16 (\code{sam3-fp16-lowvram}) \cr
+   SAM 2.1 encoder, CPU \tab 2.31 s \tab 2.31 s (mask IoU 0.995) \tab 5.75 s \tab — \cr
+   SAM 2.1 encoder, DirectML \tab 0.36 s \tab 38 s, \strong{wrong masks} \tab 36.7 s \tab — \cr
+   SAM 2.1 encoder, CUDA \tab 0.39 s \tab 4.65 s \tab 1.52 s \tab — \cr
+   Grounding DINO, CUDA \tab INT8: 3.2 s \tab  \tab \strong{1.75 s} \tab — \cr
+   Grounding DINO, DirectML \tab INT8: 0.8 s \tab  \tab 14.5 s \tab — \cr
+   SAM 3 (1008 px, \code{soybean_touch}), DirectML \tab — \tab — \tab failed (OOM) \tab \strong{~22–29 s} 1st call, \strong{~1.5 s} cached (~1,155 MB VRAM) \cr
+   SAM 3 (1008 px, \code{soybean_touch}), CPU \tab ~24 s \tab ~17 s \tab ~41–52 s \tab ~41–52 s \cr
 }
 
 
+Speedups and memory savings depend on GPU architecture and available VRAM: on GPUs
+with native FP16 Tensor Cores (RTX 20xx and newer) and >= 6 GB VRAM, chunking is much
+faster and \code{low_vram} session switching is disabled automatically (\verb{budget >= 4800 MB}).
 INT8 accelerates only on CPUs with VNNI/AMX instructions (recent Intel/AMD), so it is
-never used on the GPU (under DirectML it returned wrong masks). FP16 needs GPUs with
-native half-precision throughput (NVIDIA Tensor Cores: RTX 20xx and newer, T4,
-A-series); without them it can be many times slower because of casting. Measure on
-your own machine before switching (for example timing \code{\link[=image_segment_dl]{image_segment_dl()}} after
+never used on the GPU (under DirectML it returned wrong masks). FP16 without native
+Tensor Cores can be slower than FP32 due to casting overhead. Measure on your own
+machine before switching (for example timing \code{\link[=image_segment_dl]{image_segment_dl()}} after
 \code{onnx_clear_encoder_cache_cpp()}).
 }
 

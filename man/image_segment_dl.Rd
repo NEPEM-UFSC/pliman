@@ -166,6 +166,17 @@ Defaults to \code{TRUE} unless \code{col_highlight} or \code{mask_color} is expl
 \item \code{"yolo26n-seg"} (or \code{"yolo26s-seg"}, \code{"yolo26m-seg"}, \code{"yolo26l-seg"}, \code{"yolo26x-seg"}): YOLO26 Instance Segmentation (real-time polygon mask & box detection, 80 COCO categories).
 \item \code{"stardist"} (or \code{"stardist-dsb2018"}): StarDist star-convex radial polygon segmentation for overlapping grains/cells.
 \item \code{"grounded-sam"}: Zero-shot open-vocabulary instance segmentation prompted by text.
+\item \code{"efficientsam3"} (aliases \code{"efficient-sam3"}, \code{"esam3"}, \code{"sam3-fast"}): Distilled
+EfficientSAM3 (TinyViT-11M vision encoder + MobileCLIP-S0 text encoder paired
+with the SAM 3 decoder, ~397 MB total in FP32). Accepts the exact same text
+concepts and visual exemplar prompts/boxes as \code{"sam3"}, with \code{box_threshold}
+defaulting to \code{0.25} (lower to \code{0.20}--\code{0.22}, add a 2nd exemplar box, or
+crop large images when targeting small/camouflaged objects; use \code{"sam3"} for
+maximum recall on dense cluttered scenes).
+Runs natively in FP32 on CPU and DirectML GPUs (including 4 GB cards such as GTX 1650
+without session thrashing or FP16 casting penalties; GPU gains depend on hardware).
+Uses Apache-2.0 distilled code, Meta SAM License decoder weights, and Apple
+MobileCLIP-derived text encoder weights (verify upstream license terms).
 \item \code{"sam3"}: SAM 3 (Segment Anything with Concepts, Meta): every instance of a concept. The
 concept is given by exemplar boxes (\code{c(xmin, ymin, xmax, ymax)}, a 4-column matrix or a
 data frame with \code{xmin}, \code{ymin}, \code{xmax}, \code{ymax} and optionally \code{positive}, \code{FALSE} for
@@ -186,9 +197,10 @@ faster than fp16 on the CPU) or \code{"int8"} (~1.2 GB; CPU only, the fastest on
 built with \code{pliman_build_model_variant("sam3-int8")}). On an i7-9750H the vision encoder
 took 42 s (fp16), 24 s (fp32) and 17 s (int8) per image, with the same detections;
 the gain depends on the CPU. On DirectML, the other cached GPU sessions are released
-before SAM 3 runs (on a 4 GB GTX 1650, fp16 then took 6.7 s per image), and SAM 3 runs on
-the CPU when the GPU memory is still short (\code{options(pliman.sam3_vram_mb)}, default
-3500 MB), to avoid a device reset. GPU gains depend on the hardware.
+before SAM 3 runs, and SAM 3 runs on the CPU when the GPU memory is still short
+(\code{options(pliman.sam3_vram_mb)}, default 3500 MB), to avoid a device reset: a 4 GB
+GPU is not enough (on a GTX 1650 the encoder failed with nothing else loaded), so use
+\code{"int8"} on the CPU there. GPU gains depend on the hardware.
 \item \code{"persam"}: One-shot visual exemplar segmentation guided by reference click points.
 \item \code{"u2netp"}, \code{"u2net"}: U2-Net salient foreground cutout (fast CPU-friendly default).
 \item \code{"ben2"}: Boundary-aware Enhanced Network (BEN2) for razor-sharp leaf margins, serrations, and roots.

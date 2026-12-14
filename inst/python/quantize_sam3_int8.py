@@ -33,12 +33,16 @@ GRAPH_NAMES = {
     "vision": "sam3_vision_encoder",
     "text": "sam3_text_encoder",
     "decoder": "sam3_decoder",
+    "click": "sam3_click_decoder",
 }
 
 
 def convert_int8(src: Path, dst: Path, per_channel: bool = True, reduce_range: bool = False) -> None:
     """float32 graph -> int8 weights for MatMul / Gemm (dynamic quantization)."""
+    import onnx
     from onnxruntime.quantization import QuantType, quantize_dynamic
+
+    src_props = [(p.key, p.value) for p in onnx.load(str(src), load_external_data=False).metadata_props]
 
     # The float32 vision encoder is over the 2 GB protobuf limit, so the quantizer works
     # with external data in a temporary folder; the int8 result fits in a single file.
@@ -53,9 +57,13 @@ def convert_int8(src: Path, dst: Path, per_channel: bool = True, reduce_range: b
             weight_type=QuantType.QInt8,
             use_external_data_format=True,
         )
-        import onnx
 
         model = onnx.load(str(tmp_out), load_external_data=True)
+        del model.metadata_props[:]
+        for k, v in src_props:
+            p = model.metadata_props.add()
+            p.key = k
+            p.value = v
         onnx.save_model(model, str(dst))
         del model
     print(f"  int8: {dst.name} ({os.path.getsize(dst) / 2**20:.0f} MB)")
@@ -75,7 +83,11 @@ def main():
     src_dir = Path(args.input_dir)
     out_dir = Path(args.output_dir) if args.output_dir else src_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    for m in [args.module] if args.module else ["vision", "decoder"]:
+    modules = [args.module] if args.module else [
+        m for m in ("vision", "decoder", "click")
+        if m != "click" or (src_dir / f"{GRAPH_NAMES['click']}.onnx").exists()
+    ]
+    for m in modules:
         src = src_dir / f"{GRAPH_NAMES[m]}.onnx"
         print(f"Quantizing {src.name} ...")
         convert_int8(src, out_dir / f"{GRAPH_NAMES[m]}_int8.onnx",

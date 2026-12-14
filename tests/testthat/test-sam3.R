@@ -299,3 +299,197 @@ test_that("SAM 3 stays on the CPU when CUDA is chosen but its ONNX Runtime build
   skip_if(!is.null(pliman:::.onnx_lib_override()), "the CUDA build is installed")
   expect_false(suppressMessages(pliman:::.sam3_use_gpu(TRUE)))
 })
+
+test_that(".sam3_file_names optionally includes the click decoder", {
+  expect_equal(names(pliman:::.sam3_file_names("fp16", include_click = FALSE)),
+               c("vision", "text", "decoder"))
+  clk16 <- pliman:::.sam3_file_names("fp16", include_click = TRUE)
+  expect_equal(names(clk16), c("vision", "text", "decoder", "click"))
+  expect_equal(unname(clk16[["click"]]), "sam3_click_decoder_fp16.onnx")
+  expect_equal(unname(pliman:::.sam3_file_names("fp32", include_click = TRUE)[["click"]]),
+               "sam3_click_decoder.onnx")
+  expect_equal(unname(pliman:::.sam3_file_names("int8", include_click = TRUE)[["click"]]),
+               "sam3_click_decoder_int8.onnx")
+})
+
+test_that(".resolve_sam3_files attaches optional click decoder only when valid", {
+  d <- tempfile("sam3_clk_")
+  dir.create(d)
+  on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  old <- options(pliman.sam3_precision = "fp16")
+  on.exit(options(old), add = TRUE)
+  fake <- function(f, size) {
+    con <- file(file.path(d, f), "wb"); seek(con, size); writeBin(as.raw(0L), con); close(con)
+  }
+  sizes <- c(vision = 3e8, text = 2e8, decoder = 1e7)
+  for (k in names(sizes)) fake(pliman:::.sam3_file_names("fp16")[[k]], sizes[[k]])
+  r_no <- pliman:::.resolve_sam3_files(d)
+  expect_null(r_no$click)
+  # truncated click decoder is ignored
+  clk_name <- pliman:::.sam3_file_names("fp16", include_click = TRUE)[["click"]]
+  writeBin(raw(100), file.path(d, clk_name))
+  expect_null(pliman:::.resolve_sam3_files(d)$click)
+  fake(clk_name, 3e6)
+  expect_match(pliman:::.resolve_sam3_files(d)$click, "sam3_click_decoder_fp16\\.onnx$")
+})
+
+test_that(".sam3_vision_attn_chunks and .sam3_vram_need_mb parse metadata and respect options", {
+  f_plain <- tempfile(fileext = ".onnx")
+  f_chunk <- tempfile(fileext = ".onnx")
+  on.exit(unlink(c(f_plain, f_chunk)), add = TRUE)
+  writeBin(raw(128), f_plain)
+  key <- charToRaw("pliman.sam3_attn_chunks")
+  val <- charToRaw("24")
+  payload <- c(raw(64), as.raw(c(0x0a, length(key))), key, as.raw(c(0x12, length(val))), val)
+  writeBin(payload, f_chunk)
+
+  expect_equal(pliman:::.sam3_vision_attn_chunks(f_plain), 0L)
+  expect_equal(pliman:::.sam3_vision_attn_chunks(f_chunk), 24L)
+
+  old <- options(pliman.sam3_vram_mb = NULL)
+  on.exit(options(old), add = TRUE)
+  expect_equal(pliman:::.sam3_vram_need_mb(f_plain, size = 1008L), 3500)
+  expect_equal(pliman:::.sam3_vram_need_mb(f_chunk, size = 1008L), 2000)
+  options(pliman.sam3_vram_mb = 2800)
+  expect_equal(pliman:::.sam3_vram_need_mb(f_chunk, size = 1008L), 2800)
+})
+
+test_that(".sam3_mask_to_box_poly uses dim[1]=x (width) and dim[2]=y (height)", {
+  pred <- matrix(0.0, nrow = 100L, ncol = 60L)
+  pred[20:40, 10:25] <- 0.9
+  bp <- pliman:::.sam3_mask_to_box_poly(pred, pt = c(30, 18), orig_w = 100L, orig_h = 60L, threshold = 0.5)
+  expect_false(is.null(bp))
+  expect_true(bp$box$xmin >= 18 && bp$box$xmax <= 42)
+  expect_true(bp$box$ymin >= 8 && bp$box$ymax <= 27)
+  expect_true(is.matrix(bp$polygon) && nrow(bp$polygon) >= 4L)
+})
+
+# ---- EfficientSAM3 -----------------------------------------------------------------------
+
+test_that(".sam3_variant and .is_sam3_family distinguish SAM 3, EfficientSAM3, and others", {
+  expect_equal(pliman:::.sam3_variant("sam3"), "sam3")
+  expect_equal(pliman:::.sam3_variant("SAM-3"), "sam3")
+  expect_equal(pliman:::.sam3_variant("efficientsam3"), "efficientsam3")
+  expect_equal(pliman:::.sam3_variant("Efficient-SAM3"), "efficientsam3")
+  expect_equal(pliman:::.sam3_variant("esam3"), "efficientsam3")
+  expect_equal(pliman:::.sam3_variant("sam3-fast"), "efficientsam3")
+  expect_null(pliman:::.sam3_variant("yolo26n"))
+  expect_null(pliman:::.sam3_variant(NULL))
+  expect_true(pliman:::.is_sam3_family("efficientsam3"))
+  expect_false(pliman:::.is_sam3_family("sam2.1"))
+  expect_equal(pliman:::.sam3_default_conf("sam3"), 0.5)
+  expect_equal(pliman:::.sam3_default_conf("efficientsam3"), 0.25)
+})
+
+test_that("EfficientSAM3 file names, precision default (fp32), and resolver work cleanly", {
+  old <- options(pliman.efficientsam3_precision = NULL)
+  on.exit(options(old), add = TRUE)
+  expect_equal(pliman:::.sam3_precision("efficientsam3"), "fp32")
+  expect_equal(
+    unname(pliman:::.sam3_file_names("fp32", variant = "efficientsam3")),
+    c("efficientsam3_vision_encoder.onnx", "efficientsam3_text_encoder.onnx", "sam3_decoder.onnx")
+  )
+  expect_equal(
+    unname(pliman:::.sam3_file_names("fp16", variant = "efficientsam3")),
+    c("efficientsam3_vision_encoder_fp16.onnx", "efficientsam3_text_encoder_fp16.onnx", "sam3_decoder_fp16.onnx")
+  )
+  expect_equal(pliman:::.sam3_vram_need_mb(NULL, size = 1008L, variant = "efficientsam3"), 2300)
+
+  d <- tempfile("esam3_")
+  dir.create(d)
+  on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  expect_null(pliman:::.resolve_sam3_files(d, variant = "efficientsam3"))
+  fake <- function(f, size) {
+    con <- file(file.path(d, f), "wb"); seek(con, size); writeBin(as.raw(0L), con); close(con)
+  }
+  sizes <- c(vision = 6e7, text = 6e7, decoder = 1e7)
+  fns <- pliman:::.sam3_file_names("fp32", variant = "efficientsam3")
+  for (k in names(sizes)) fake(fns[[k]], sizes[[k]])
+  res <- pliman:::.resolve_sam3_files(d, strict = TRUE, variant = "efficientsam3")
+  expect_equal(attr(res, "precision"), "fp32")
+  expect_equal(attr(res, "variant"), "efficientsam3")
+  expect_null(res$click)
+  expect_match(res$vision, "efficientsam3_vision_encoder\\.onnx$")
+})
+
+test_that("EfficientSAM3 tokenizer uses 16-token MobileCLIP context padded with zeros to 32", {
+  skip_if_not(file.exists(file.path(pliman_model_dir(), "clip_vocab.json")), "CLIP vocabulary not cached")
+  tok <- pliman:::.sam3_tokenize("capsule", variant = "efficientsam3")
+  expect_length(tok$input_ids, 32L)
+  expect_length(tok$attention_mask, 32L)
+  expect_equal(tok$input_ids[1], 49406L)
+  n <- sum(tok$attention_mask)
+  expect_equal(tok$input_ids[n], 49407L)
+  expect_true(all(tok$input_ids[(n + 1L):32L] == 0L))
+  expect_true(all(tok$attention_mask[(n + 1L):32L] == 0L))
+
+  # Long prompt (>16 words) must truncate within 16 tokens with EOT at slot 16
+  long_p <- paste(rep("seed", 25), collapse = " ")
+  tok_long <- pliman:::.sam3_tokenize(long_p, variant = "efficientsam3")
+  expect_equal(sum(tok_long$attention_mask), 16L)
+  expect_equal(tok_long$input_ids[16], 49407L)
+  expect_true(all(tok_long$input_ids[17:32] == 0L))
+  expect_true(all(tok_long$attention_mask[17:32] == 0L))
+})
+
+skip_if_no_efficientsam3 <- function() {
+  files <- pliman:::.resolve_sam3_files(pliman_model_dir(), variant = "efficientsam3")
+  skip_if(is.null(files), "EfficientSAM3 graphs not cached")
+  lib <- tryCatch(pliman_onnx_lib_path(engine = "cpu"), error = function(e) NULL)
+  skip_if(is.null(lib) || !file.exists(lib), "ONNX Runtime library not installed")
+  invisible(files)
+}
+
+test_that("EfficientSAM3 integrates with image_segment_dl, image_detect_dl, and yolo_dataset_export", {
+  skip_if_no_efficientsam3()
+  soy <- image_pliman("soybean_touch.jpg")
+  eng <- if (.Platform$OS.type == "windows") "gpu" else "cpu"
+
+  seg <- image_segment_dl(soy, model = "efficientsam3", prompt = "seed",
+                          engine = eng, plot = FALSE, verbose = FALSE)
+  expect_true(is.list(seg))
+  expect_true(inherits(seg, "image_segment_dl"))
+  expect_true(length(seg$contours) >= 20L)
+  expect_true(is.matrix(seg$mask) || is.array(seg$mask))
+  expect_true(is.data.frame(seg$results) && nrow(seg$results) >= 20L)
+  expect_true(is.data.frame(seg$features) && nrow(seg$features) >= 20L)
+
+  det <- image_detect_dl(soy, model = "efficientsam3", labels = "seed",
+                         engine = eng, plot = FALSE, verbose = FALSE)
+  expect_true(is.data.frame(det))
+  expect_true(nrow(det) >= 20L)
+  expect_true(all(c("id", "xmin", "ymin", "xmax", "ymax", "class", "label", "score") %in% names(det)))
+
+  in_dir <- tempfile("esam3_in_")
+  out_det <- tempfile("esam3_det_")
+  out_seg <- tempfile("esam3_seg_")
+  dir.create(in_dir)
+  on.exit(unlink(c(in_dir, out_det, out_seg), recursive = TRUE), add = TRUE)
+  file.copy(system.file("tmp_images/soybean_touch.jpg", package = "pliman"),
+            file.path(in_dir, "soy1.jpg"))
+  if (!file.exists(file.path(in_dir, "soy1.jpg"))) {
+    image_export(soy, file.path(in_dir, "soy1.jpg"))
+  }
+
+  ds_det <- yolo_dataset_export(
+    img = in_dir, model = "efficientsam3", dir = out_det,
+    task = "detect", class_names = "seed", prompt = "seed",
+    split_ratio = c(1, 0, 0), interactive = FALSE,
+    engine = eng, move = FALSE, verbose = FALSE
+  )
+  lbl_det <- readLines(file.path(out_det, "labels", "train", "soy1.txt"), warn = FALSE)
+  expect_true(length(lbl_det) >= 20L)
+  expect_true(all(vapply(strsplit(lbl_det, "\\s+"), length, integer(1)) == 5L))
+  expect_true(file.exists(file.path(out_det, "data.yaml")))
+
+  ds_seg <- yolo_dataset_export(
+    img = in_dir, model = "efficientsam3", dir = out_seg,
+    task = "segment", class_names = "seed", prompt = "seed",
+    split_ratio = c(1, 0, 0), interactive = FALSE,
+    engine = eng, move = FALSE, verbose = FALSE
+  )
+  lbl_seg <- readLines(file.path(out_seg, "labels", "train", "soy1.txt"), warn = FALSE)
+  expect_true(length(lbl_seg) >= 20L)
+  expect_true(all(vapply(strsplit(lbl_seg, "\\s+"), length, integer(1)) >= 7L))
+  expect_true(file.exists(file.path(out_seg, "data.yaml")))
+})

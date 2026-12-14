@@ -15,8 +15,7 @@ yolo_dataset_export(
   prompt = NULL,
   prompt_mode = c("first", "each"),
   interactive = !is.null(model) && is.character(model) && ((identical(tolower(model[1]),
-    "persam") && is.null(prompt)) || tolower(model[1]) \%in\% c("sam3", "sam-3",
-    "sam_3")) && base::interactive(),
+    "persam") && is.null(prompt)) || .is_sam3_family(model)) && base::interactive(),
   sim_threshold = 0.7,
   min_dist = 20,
   box_threshold = 0.25,
@@ -82,6 +81,16 @@ containing images to annotate.}
 \item \code{"manual"} (or \code{"box"}, \code{"boxes"}, \code{"draw"}): Pure manual bounding box labeling. Click 2 opposite corners per box with zero AI models, zero downloads, and instant response.
 \item \code{"persam"}: One-shot visual exemplar segmentation and detection (Roboflow-style 1-click auto-labeling).
 \item \code{"grounded-sam"}: Zero-shot text-prompted instance segmentation & detection.
+\item \code{"efficientsam3"} (aliases \code{"efficient-sam3"}, \code{"esam3"}): Distilled EfficientSAM3
+(TinyViT-11M + MobileCLIP-S0 + SAM 3 decoder, ~397 MB total in FP32). Supports
+the same text concepts, exemplar boxes/clicks, exemplar memory, and both
+\code{task = "detect"} and \code{task = "segment"} as \code{"sam3"}, running natively in FP32 on
+CPU and DirectML GPUs (e.g. ~1.3 s/image on a 4 GB GTX 1650; GPU gains depend on
+hardware). Default \code{box_threshold} is \code{0.25} (try \code{0.20}--\code{0.22} or 2 exemplar
+boxes for small/camouflaged objects; use \code{"sam3"} when maximum recall on tiny
+camouflaged targets matters more than speed). Uses Apache-2.0 distilled code,
+Meta SAM License decoder weights, and
+Apple MobileCLIP-derived text weights (check upstream terms).
 \item \code{"sam3"}: SAM 3 (Segment Anything with Concepts, Meta). Segments every instance of a
 concept in one pass. The concept is given by drawing a box around 1 to 5 exemplar
 objects (interactive, \code{prompt = NULL}: 2 opposite corners per box, \verb{<Esc>} when done),
@@ -132,10 +141,12 @@ assigns sequential IDs (0, 1, ...) matching \code{class_names}.}
 prompts for clicks on the image.
 \item For \code{model = "grounded-sam"}: Character text prompt (e.g. \code{"people"}, \code{"grain"}, \code{"leaf"}).
 Defaults to \code{class_names} if not supplied.
-\item For \code{model = "sam3"}: one short English noun phrase per class (e.g. \code{"capsule"},
-\code{"yellow leaf"}), in the order of \code{class_names}; or exemplar points as for PerSAM
-(\code{c(x, y)}, a matrix, or a named list per class) used on the first image. If \code{NULL},
-interactive sessions ask for exemplar boxes and others use \code{class_names} as text.
+\item For \code{model = "sam3"} or \code{"efficientsam3"}: one short English noun phrase per class (e.g.
+\code{"capsule"}, \code{"yellow leaf"}), in the order of \code{class_names}; or exemplar boxes
+(\code{c(xmin, ymin, xmax, ymax)} / 4-column matrix / data frame) or exemplar points as for
+PerSAM (\code{c(x, y)}, 2-column matrix, or named list per class) used on the first image.
+If \code{NULL}, interactive sessions ask for exemplar boxes and others use \code{class_names} as
+text.
 }}
 
 \item{prompt_mode}{Exemplar prompting mode when labeling multiple images with PerSAM or SAM 3:
@@ -146,8 +157,8 @@ interactive sessions ask for exemplar boxes and others use \code{class_names} as
 
 \item{interactive}{Logical. If \code{TRUE}, activates the interactive visual labeling workflow in the plot window,
 allowing the user to click exemplars, review instant detections with confidence tags, and confirm or adjust.
-Defaults to \code{TRUE} if \code{model = "persam"} and \code{prompt = NULL}, or if \code{model = "sam3"}, and R is
-running interactively.}
+Defaults to \code{TRUE} if \code{model = "persam"} and \code{prompt = NULL}, or if \code{model} is \code{"sam3"}
+or \code{"efficientsam3"}, and R is running interactively.}
 
 \item{sim_threshold}{Numeric cosine similarity threshold in \verb{[0, 1]} for \code{model = "persam"}. Defaults to \code{0.70} (raise it towards \code{0.80} if similar background textures are proposed, lower it towards \code{0.60} to recover shadowed or atypical instances).}
 
@@ -155,7 +166,8 @@ running interactively.}
 
 \item{box_threshold}{Bounding box confidence threshold for Grounded-SAM or YOLO models. Defaults to \code{0.25}.
 For \code{model = "sam3"} it is the instance score threshold (the detection score times the
-probability that the concept is present), \code{0.5} unless set.}
+probability that the concept is present): \code{0.5} unless set (\code{0.25} for
+\code{model = "efficientsam3"}).}
 
 \item{text_threshold}{Text confidence threshold for Grounded-SAM. Defaults to \code{0.25}.}
 

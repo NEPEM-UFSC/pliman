@@ -767,6 +767,9 @@ struct Sam3VisionFeatures {
   std::string path;
   std::vector<float> feat[4];          // fpn_feat_0, fpn_feat_1, fpn_feat_2, fpn_pos_2
   std::vector<int64_t> dims[4];
+  bool has_tracker = false;
+  std::vector<float> tracker_feat[3];  // embedding, high0, high1
+  std::vector<int64_t> tracker_dims[3];
   uint64_t last_used = 0;
 };
 struct Sam3TextFeatures {
@@ -4776,6 +4779,171 @@ static void sam3_release_values(const OrtApi* ort, std::vector<OrtValue*>& vals)
 
 static inline float sam3_sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 
+// Evicts cached GPU ONNX sessions matching `model_path` without disturbing the
+// SAM 3 feature caches (`g_sam3_vision_cache` / `g_sam3_text_cache`).
+static void sam3_evict_path_sessions(const OrtApi* ort, const std::string& model_path) {
+  if (ort == NULL || model_path.empty()) return;
+  const std::string prefix = model_path + "_th_";
+  std::vector<std::string> victims;
+  for (std::map<std::string, CachedSession>::const_iterator it = g_session_cache.begin();
+       it != g_session_cache.end(); ++it) {
+    if (it->first.rfind(prefix, 0) != 0) continue;
+    auto mit = g_session_meta.find(it->first);
+    if (mit != g_session_meta.end() && mit->second && mit->second->is_gpu) {
+      victims.push_back(it->first);
+    }
+  }
+  for (size_t i = 0; i < victims.size(); ++i) {
+    evict_cached_session_by_key(ort, victims[i]);
+  }
+}
+
+// Runs SAM 3's vision encoder (or reuses cached features for the same tensor and path).
+// Stores the 4 concept FPN outputs plus, when present in the graph, the 3 tracker
+// outputs (`embedding`, `high0`, `high1`) used by run_sam3_click_cpp().
+static Sam3VisionFeatures* sam3_get_vision_features(const OrtApi* ort,
+                                                    Rcpp::NumericVector tensor_vec,
+                                                    int img_h,
+                                                    int img_w,
+                                                    const std::string& vision_path,
+                                                    int num_threads,
+                                                    bool use_gpu,
+                                                    int device_id,
+                                                    bool* out_cached,
+                                                    double* out_sec,
+                                                    bool low_vram = false,
+                                                    const std::vector<std::string>* evict_before = NULL) {
+  std::string err;
+  const size_t n_img = (size_t)3 * (size_t)img_h * (size_t)img_w;
+  std::vector<float> img_values;
+  sexp_to_float(tensor_vec, img_values, n_img);
+  if (img_values.size() != n_img) Rcpp::stop("SAM 3: the image tensor does not match 3 x %d x %d.", img_h, img_w);
+  const uint64_t img_hash = hash_bytes64(img_values.data(), n_img * sizeof(float));
+
+  for (size_t i = 0; i < g_sam3_vision_cache.size(); ++i) {
+    Sam3VisionFeatures& e = g_sam3_vision_cache[i];
+    if (e.valid && e.tensor_hash == img_hash && e.tensor_size == n_img && e.path == vision_path) {
+      e.last_used = ++g_sam3_tick;
+      if (out_cached) *out_cached = true;
+      if (out_sec) *out_sec = 0.0;
+      return &e;
+    }
+  }
+  if (out_cached) *out_cached = false;
+
+  if (use_gpu && low_vram && evict_before != NULL) {
+    for (size_t i = 0; i < evict_before->size(); ++i) {
+      sam3_evict_path_sessions(ort, (*evict_before)[i]);
+    }
+  }
+
+  auto t0 = std::chrono::steady_clock::now();
+  CachedSession cs = get_or_create_cached_session(ort, vision_path, num_threads, use_gpu, device_id);
+  std::vector<std::string> in_s, out_s;
+  std::vector<const char*> in_n, out_n;
+  get_session_io_names(ort, cs.session, in_s, in_n, out_s, out_n);
+  if (in_n.empty() || out_n.size() < 4) Rcpp::stop("SAM 3 vision encoder: expected 1 input and at least 4 outputs.");
+  Sam3Input img_in;
+  const std::vector<int64_t> img_dims = { 1, 3, (int64_t)img_h, (int64_t)img_w };
+  if (!sam3_float_input(ort, cs.mem_info, session_input_type(ort, cs.session, 0),
+                        img_values.data(), n_img, img_dims, img_in, &err)) {
+    Rcpp::stop("SAM 3 vision encoder input: " + err);
+  }
+  std::vector<OrtValue*> outs(out_n.size(), NULL);
+  const bool vis_on_cpu = (cs.meta == NULL) || !cs.meta->is_gpu;
+  OrtRunOptions* vis_ro = NULL;
+  if (vis_on_cpu && ort->CreateRunOptions(&vis_ro) == NULL && vis_ro != NULL) {
+    OrtStatus* cst = ort->AddRunConfigEntry(vis_ro, "memory.enable_memory_arena_shrinkage", "cpu:0");
+    if (cst != NULL) ort->ReleaseStatus(cst);
+  }
+  OrtStatus* st = ort->Run(cs.session, vis_ro, in_n.data(), (const OrtValue* const*)&img_in.value, 1,
+                           out_n.data(), out_n.size(), outs.data());
+  if (st != NULL && vis_ro != NULL) {
+    std::string msg0 = ort->GetErrorMessage(st);
+    if (msg0.find("arena") != std::string::npos) {
+      ort->ReleaseStatus(st);
+      sam3_release_values(ort, outs);
+      std::fill(outs.begin(), outs.end(), (OrtValue*)NULL);
+      st = ort->Run(cs.session, NULL, in_n.data(), (const OrtValue* const*)&img_in.value, 1,
+                    out_n.data(), out_n.size(), outs.data());
+    }
+  }
+  if (vis_ro != NULL) ort->ReleaseRunOptions(vis_ro);
+  ort->ReleaseValue(img_in.value);
+  if (st != NULL) {
+    std::string msg = ort->GetErrorMessage(st);
+    ort->ReleaseStatus(st);
+    sam3_release_values(ort, outs);
+    Rcpp::stop("SAM 3 vision encoder failed: " + msg);
+  }
+
+  size_t cap = 2;
+  const char* ev = std::getenv("PLIMAN_SAM3_CACHE");
+  if (ev != NULL) {
+    long v = std::strtol(ev, NULL, 10);
+    if (v >= 1 && v <= 16) cap = (size_t)v;
+  }
+  Sam3VisionFeatures* slot = NULL;
+  for (size_t i = 0; i < g_sam3_vision_cache.size() && slot == NULL; ++i)
+    if (!g_sam3_vision_cache[i].valid) slot = &g_sam3_vision_cache[i];
+  if (slot == NULL && g_sam3_vision_cache.size() < cap) {
+    g_sam3_vision_cache.push_back(Sam3VisionFeatures());
+    slot = &g_sam3_vision_cache.back();
+  }
+  if (slot == NULL) {
+    slot = &g_sam3_vision_cache[0];
+    for (size_t i = 1; i < g_sam3_vision_cache.size(); ++i)
+      if (g_sam3_vision_cache[i].last_used < slot->last_used) slot = &g_sam3_vision_cache[i];
+  }
+
+  static const char* want_names[4] = { "fpn_feat_0", "fpn_feat_1", "fpn_feat_2", "fpn_pos_2" };
+  bool ok = true;
+  for (int k = 0; k < 4 && ok; ++k) {
+    const int idx = sam3_name_index(out_s, want_names[k], k);
+    ok = (idx >= 0) && sam3_value_to_float(ort, outs[idx], slot->feat[k], slot->dims[k]);
+  }
+
+  slot->has_tracker = false;
+  for (int k = 0; k < 3; ++k) { slot->tracker_feat[k].clear(); slot->tracker_dims[k].clear(); }
+  if (ok) {
+    static const char* trk_names[3] = { "embedding", "high0", "high1" };
+    int trk_idx[3];
+    bool all_trk = true;
+    for (int k = 0; k < 3; ++k) {
+      trk_idx[k] = sam3_name_index(out_s, trk_names[k], -1);
+      if (trk_idx[k] < 0) all_trk = false;
+    }
+    if (all_trk) {
+      bool trk_ok = true;
+      for (int k = 0; k < 3 && trk_ok; ++k) {
+        trk_ok = sam3_value_to_float(ort, outs[trk_idx[k]], slot->tracker_feat[k], slot->tracker_dims[k]);
+      }
+      slot->has_tracker = trk_ok;
+      if (!trk_ok) {
+        for (int k = 0; k < 3; ++k) { slot->tracker_feat[k].clear(); slot->tracker_dims[k].clear(); }
+      }
+    }
+  }
+
+  sam3_release_values(ort, outs);
+  if (use_gpu && low_vram) {
+    // Release the vision GPU session once features are copied to RAM so decoder (~1.15 GB)
+    // never shares limited 4 GB VRAM with vision (~1.45 GB).
+    sam3_evict_path_sessions(ort, vision_path);
+  }
+  if (!ok) {
+    slot->valid = false;
+    Rcpp::stop("SAM 3 vision encoder: could not read the FPN outputs.");
+  }
+  slot->tensor_hash = img_hash;
+  slot->tensor_size = n_img;
+  slot->path = vision_path;
+  slot->last_used = ++g_sam3_tick;
+  slot->valid = true;
+  if (out_sec) *out_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  return slot;
+}
+
 // Text prompt and exemplar boxes -> instances. `boxes` are exemplars in original image
 // pixels (x1, y1, x2, y2) with `box_labels` 1 (positive) or 0 (negative); with no box the
 // decoder gets the "no geometry" placeholder. Returns the kept detections sorted by
@@ -4802,114 +4970,24 @@ Rcpp::List run_sam3_cpp(Rcpp::NumericVector tensor_vec,
                         bool return_masks = true,
                         int num_threads = 0,
                         bool use_gpu = false,
-                        int device_id = -1) {
+                        int device_id = -1,
+                        bool text_use_gpu = true,
+                        bool low_vram = false) {
   const OrtApi* ort = get_ort_api(lib_path);
   std::string err;
 
   // ---- 1. Vision features (cached by image tensor + encoder path) -------------------
-  const size_t n_img = (size_t)3 * (size_t)img_h * (size_t)img_w;
-  std::vector<float> img_values;
-  sexp_to_float(tensor_vec, img_values, n_img);
-  if (img_values.size() != n_img) Rcpp::stop("SAM 3: the image tensor does not match 3 x %d x %d.", img_h, img_w);
-  const uint64_t img_hash = hash_bytes64(img_values.data(), n_img * sizeof(float));
-
-  Sam3VisionFeatures* vis = NULL;
-  for (size_t i = 0; i < g_sam3_vision_cache.size(); ++i) {
-    Sam3VisionFeatures& e = g_sam3_vision_cache[i];
-    if (e.valid && e.tensor_hash == img_hash && e.tensor_size == n_img && e.path == vision_path) {
-      e.last_used = ++g_sam3_tick;
-      vis = &e;
-      break;
-    }
-  }
-  const bool vision_cached = (vis != NULL);
+  bool vision_cached = false;
   double vision_sec = 0.0, text_sec = 0.0, decoder_sec = 0.0;
-
-  if (vis == NULL) {
-    auto t0 = std::chrono::steady_clock::now();
-    CachedSession cs = get_or_create_cached_session(ort, vision_path, num_threads, use_gpu, device_id);
-    std::vector<std::string> in_s, out_s;
-    std::vector<const char*> in_n, out_n;
-    get_session_io_names(ort, cs.session, in_s, in_n, out_s, out_n);
-    if (in_n.empty() || out_n.size() < 4) Rcpp::stop("SAM 3 vision encoder: expected 1 input and 4 outputs.");
-    Sam3Input img_in;
-    const std::vector<int64_t> img_dims = { 1, 3, (int64_t)img_h, (int64_t)img_w };
-    if (!sam3_float_input(ort, cs.mem_info, session_input_type(ort, cs.session, 0),
-                          img_values.data(), n_img, img_dims, img_in, &err)) {
-      Rcpp::stop("SAM 3 vision encoder input: " + err);
-    }
-    std::vector<OrtValue*> outs(out_n.size(), NULL);
-    // The vision encoder's activations (global attention over 5,184 tokens) take several GB.
-    // Ask ONNX Runtime to give the CPU arena back after the run, so they are not kept while
-    // the decoder runs and the next images are prepared (the encoder runs once per image).
-    // Only in CPU sessions: under DirectML (and other GPU providers) the cpu:0 allocator is
-    // not an arena, and the run fails with "... is not an arena based allocator: cpu:0".
-    const bool vis_on_cpu = (cs.meta == NULL) || !cs.meta->is_gpu;
-    OrtRunOptions* vis_ro = NULL;
-    if (vis_on_cpu && ort->CreateRunOptions(&vis_ro) == NULL && vis_ro != NULL) {
-      OrtStatus* cst = ort->AddRunConfigEntry(vis_ro, "memory.enable_memory_arena_shrinkage", "cpu:0");
-      if (cst != NULL) ort->ReleaseStatus(cst);
-    }
-    OrtStatus* st = ort->Run(cs.session, vis_ro, in_n.data(), (const OrtValue* const*)&img_in.value, 1,
-                             out_n.data(), out_n.size(), outs.data());
-    if (st != NULL && vis_ro != NULL) {
-      // The shrinkage option is only a memory hint: if the provider rejects it (an "arena"
-      // error), drop the partial outputs and run again without run options.
-      std::string msg0 = ort->GetErrorMessage(st);
-      if (msg0.find("arena") != std::string::npos) {
-        ort->ReleaseStatus(st);
-        sam3_release_values(ort, outs);
-        std::fill(outs.begin(), outs.end(), (OrtValue*)NULL);
-        st = ort->Run(cs.session, NULL, in_n.data(), (const OrtValue* const*)&img_in.value, 1,
-                      out_n.data(), out_n.size(), outs.data());
-      }
-    }
-    if (vis_ro != NULL) ort->ReleaseRunOptions(vis_ro);
-    ort->ReleaseValue(img_in.value);
-    if (st != NULL) {
-      std::string msg = ort->GetErrorMessage(st);
-      ort->ReleaseStatus(st);
-      sam3_release_values(ort, outs);
-      Rcpp::stop("SAM 3 vision encoder failed: " + msg);
-    }
-    // Slot: a free one, a new one under the capacity, or the least recently used.
-    size_t cap = 2;
-    const char* ev = std::getenv("PLIMAN_SAM3_CACHE");
-    if (ev != NULL) {
-      long v = std::strtol(ev, NULL, 10);
-      if (v >= 1 && v <= 16) cap = (size_t)v;
-    }
-    Sam3VisionFeatures* slot = NULL;
-    for (size_t i = 0; i < g_sam3_vision_cache.size() && slot == NULL; ++i)
-      if (!g_sam3_vision_cache[i].valid) slot = &g_sam3_vision_cache[i];
-    if (slot == NULL && g_sam3_vision_cache.size() < cap) {
-      g_sam3_vision_cache.push_back(Sam3VisionFeatures());
-      slot = &g_sam3_vision_cache.back();
-    }
-    if (slot == NULL) {
-      slot = &g_sam3_vision_cache[0];
-      for (size_t i = 1; i < g_sam3_vision_cache.size(); ++i)
-        if (g_sam3_vision_cache[i].last_used < slot->last_used) slot = &g_sam3_vision_cache[i];
-    }
-    static const char* want_names[4] = { "fpn_feat_0", "fpn_feat_1", "fpn_feat_2", "fpn_pos_2" };
-    bool ok = true;
-    for (int k = 0; k < 4 && ok; ++k) {
-      const int idx = sam3_name_index(out_s, want_names[k], k);
-      ok = (idx >= 0) && sam3_value_to_float(ort, outs[idx], slot->feat[k], slot->dims[k]);
-    }
-    sam3_release_values(ort, outs);
-    if (!ok) {
-      slot->valid = false;
-      Rcpp::stop("SAM 3 vision encoder: could not read the FPN outputs.");
-    }
-    slot->tensor_hash = img_hash;
-    slot->tensor_size = n_img;
-    slot->path = vision_path;
-    slot->last_used = ++g_sam3_tick;
-    slot->valid = true;
-    vis = slot;
-    vision_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::vector<std::string> evict_paths;
+  if (use_gpu && low_vram) {
+    evict_paths.push_back(decoder_path);
+    evict_paths.push_back(text_path);
   }
+  Sam3VisionFeatures* vis = sam3_get_vision_features(
+    ort, tensor_vec, img_h, img_w, vision_path, num_threads, use_gpu, device_id,
+    &vision_cached, &vision_sec, low_vram, &evict_paths
+  );
 
   // ---- 2. Text features (cached by text encoder + token ids) -------------------------
   const int L = (int)input_ids.size();
@@ -4923,7 +5001,8 @@ Rcpp::List run_sam3_cpp(Rcpp::NumericVector tensor_vec,
     txt->last_used = ++g_sam3_tick;
   } else {
     auto t0 = std::chrono::steady_clock::now();
-    CachedSession cs = get_or_create_cached_session(ort, text_path, num_threads, use_gpu, device_id);
+    const bool run_text_gpu = use_gpu && text_use_gpu && !low_vram;
+    CachedSession cs = get_or_create_cached_session(ort, text_path, num_threads, run_text_gpu, device_id);
     std::vector<std::string> in_s, out_s;
     std::vector<const char*> in_n, out_n;
     get_session_io_names(ort, cs.session, in_s, in_n, out_s, out_n);
@@ -5134,11 +5213,188 @@ Rcpp::List run_sam3_cpp(Rcpp::NumericVector tensor_vec,
     Rcpp::Named("n_queries") = (int)Q,
     Rcpp::Named("n_exemplars") = (lab_v.size() == 1 && lab_v[0] == -10) ? 0 : (int)lab_v.size(),
     Rcpp::Named("vision_cached") = vision_cached,
+    Rcpp::Named("has_tracker") = vis->has_tracker,
     Rcpp::Named("timing") = Rcpp::NumericVector::create(
       Rcpp::Named("vision") = vision_sec,
       Rcpp::Named("text") = text_sec,
       Rcpp::Named("decoder") = decoder_sec)
   );
+}
+
+// Interactive click prompting with SAM 3's own tracker click decoder, reusing the unified
+// vision encoder cache (`embedding`, `high0`, `high1`) so no SAM 2.1 encoding is needed.
+// Returns a mw x mh probability matrix indexed (x, y), matching run_sam2_inference_cpp().
+// [[Rcpp::export]]
+Rcpp::NumericMatrix run_sam3_click_cpp(Rcpp::NumericVector tensor_vec,
+                                       int img_h,
+                                       int img_w,
+                                       Rcpp::NumericVector points_x,
+                                       Rcpp::NumericVector points_y,
+                                       Rcpp::IntegerVector point_labels,
+                                       std::string vision_path,
+                                       std::string click_decoder_path,
+                                       std::string lib_path,
+                                       int num_threads = 0,
+                                       bool use_gpu = false,
+                                       int device_id = -1,
+                                       int mask_select = 1,
+                                       bool low_vram = false) {
+  const int N = (int)points_x.size();
+  if (N < 1 || points_y.size() != N || point_labels.size() != N) {
+    Rcpp::stop("SAM 3 click decoder: points_x, points_y, and point_labels must have the same non-zero length.");
+  }
+
+  const OrtApi* ort = get_ort_api(lib_path);
+  bool vision_cached = false;
+  double vision_sec = 0.0;
+  std::vector<std::string> evict_paths;
+  if (use_gpu && low_vram) {
+    evict_paths.push_back(click_decoder_path);
+  }
+  Sam3VisionFeatures* vis = sam3_get_vision_features(
+    ort, tensor_vec, img_h, img_w, vision_path, num_threads, use_gpu, device_id,
+    &vision_cached, &vision_sec, low_vram, &evict_paths
+  );
+  if (!vis->has_tracker) {
+    Rcpp::stop("SAM 3 vision encoder does not include tracker outputs (embedding, high0, high1).");
+  }
+
+  std::vector<float> pt_coords((size_t)N * 2);
+  std::vector<int64_t> pt_labs((size_t)N);
+  for (int i = 0; i < N; ++i) {
+    pt_coords[(size_t)i * 2] = (float)points_x[i];
+    pt_coords[(size_t)i * 2 + 1] = (float)points_y[i];
+    pt_labs[i] = (int64_t)point_labels[i];
+  }
+  const std::vector<int64_t> pc_dims = { 1, (int64_t)N, 2 };
+  const std::vector<int64_t> pl_dims = { 1, (int64_t)N };
+
+  CachedSession cs_c = get_or_create_cached_session(ort, click_decoder_path, num_threads, use_gpu, device_id);
+  std::vector<std::string> cin_s, cout_s;
+  std::vector<const char*> cin_n, cout_n;
+  get_session_io_names(ort, cs_c.session, cin_s, cin_n, cout_s, cout_n);
+  if (cin_n.size() < 5 || cout_n.size() < 2) {
+    Rcpp::stop("SAM 3 click decoder: expected 5 inputs and at least 2 outputs.");
+  }
+
+  static const char* click_in_names[5] = { "embedding", "high0", "high1", "point_coords", "point_labels" };
+  std::vector<Sam3Input> ch(cin_n.size());
+  std::vector<OrtValue*> cins(cin_n.size(), NULL);
+  std::string err;
+  for (int slot = 0; slot < 5; ++slot) {
+    const int k = sam3_name_index(cin_s, click_in_names[slot], slot);
+    if (k < 0 || cins[k] != NULL) {
+      sam3_release_values(ort, cins);
+      Rcpp::stop(std::string("SAM 3 click decoder: input '") + click_in_names[slot] + "' not found.");
+    }
+    const ONNXTensorElementDataType want = session_input_type(ort, cs_c.session, k);
+    bool ok = false;
+    if (slot < 3) {
+      ok = sam3_float_input(ort, cs_c.mem_info, want, vis->tracker_feat[slot].data(),
+                            vis->tracker_feat[slot].size(), vis->tracker_dims[slot], ch[k], &err);
+    } else if (slot == 3) {
+      ok = sam3_float_input(ort, cs_c.mem_info, want, pt_coords.data(), pt_coords.size(), pc_dims, ch[k], &err);
+    } else {
+      ok = sam3_int_input(ort, cs_c.mem_info, want, pt_labs, pl_dims, ch[k], &err);
+    }
+    if (!ok) {
+      sam3_release_values(ort, cins);
+      Rcpp::stop(std::string("SAM 3 click decoder input '") + click_in_names[slot] + "': " + err);
+    }
+    cins[k] = ch[k].value;
+  }
+
+  std::vector<OrtValue*> couts(cout_n.size(), NULL);
+  OrtStatus* st_c = ort->Run(cs_c.session, NULL, cin_n.data(), (const OrtValue* const*)cins.data(), cins.size(),
+                             cout_n.data(), cout_n.size(), couts.data());
+  sam3_release_values(ort, cins);
+  if (st_c != NULL) {
+    std::string msg = ort->GetErrorMessage(st_c);
+    ort->ReleaseStatus(st_c);
+    sam3_release_values(ort, couts);
+    Rcpp::stop("SAM 3 click decoder failed: " + msg);
+  }
+
+  std::vector<float> masks_v, iou_v;
+  std::vector<int64_t> masks_d, iou_d;
+  const bool ok_out =
+    sam3_value_to_float(ort, couts[sam3_name_index(cout_s, "pred_masks", 0)], masks_v, masks_d) &&
+    sam3_value_to_float(ort, couts[sam3_name_index(cout_s, "iou_scores", 1)], iou_v, iou_d);
+  sam3_release_values(ort, couts);
+  if (!ok_out || masks_d.size() < 2) {
+    Rcpp::stop("SAM 3 click decoder: could not read mask outputs.");
+  }
+
+  const int mh = (int)masks_d[masks_d.size() - 2];
+  const int mw = (int)masks_d[masks_d.size() - 1];
+  const size_t mplane = (size_t)std::max(0, mh) * (size_t)std::max(0, mw);
+  const int M = (mplane > 0) ? (int)(masks_v.size() / mplane) : 0;
+  if (mh <= 0 || mw <= 0 || M < 1 || (int)iou_v.size() < M) {
+    Rcpp::stop("SAM 3 click decoder: invalid mask tensor dimensions.");
+  }
+
+  int start_m = 0;
+  int end_m = M - 1;
+  if (M == 4) {
+    if (N == 1) {
+      start_m = 1;
+      end_m = 3;
+    } else {
+      size_t pos_hi = 0, pos_lo = 0;
+      for (size_t j = 0; j < mplane; ++j) {
+        if (masks_v[j] > 1.0f) pos_hi++;
+        if (masks_v[j] > -1.0f) pos_lo++;
+      }
+      const float stab = (pos_lo > 0) ? ((float)pos_hi / (float)pos_lo) : 1.0f;
+      if (stab >= 0.95f) {
+        start_m = 0;
+        end_m = 0;
+      } else {
+        start_m = 1;
+        end_m = 3;
+      }
+    }
+  }
+
+  int best_idx = start_m;
+  float best_score = -1e9f;
+  std::vector<int> fg_counts(M, 0);
+  std::vector<float> fg_ratios(M, 0.0f);
+  for (int m = start_m; m <= end_m; ++m) {
+    const float* ptr = &masks_v[(size_t)m * mplane];
+    int fg = 0;
+    for (size_t j = 0; j < mplane; ++j) if (ptr[j] > 0.0f) fg++;
+    fg_counts[m] = fg;
+    fg_ratios[m] = (float)fg / (float)mplane;
+    float sc = iou_v[m] - ((fg_ratios[m] > 0.80f) ? 3.0f : 0.0f);
+    if (sc > best_score) {
+      best_score = sc;
+      best_idx = m;
+    }
+  }
+
+  // mask_select = 1: pick largest whole-object mask among high-IoU candidates.
+  if (mask_select == 1 && end_m > start_m) {
+    float max_iou = -1e9f;
+    for (int m = start_m; m <= end_m; ++m) max_iou = std::max(max_iou, iou_v[m]);
+    int best_area = -1;
+    for (int m = start_m; m <= end_m; ++m) {
+      if (fg_ratios[m] > 0.80f || iou_v[m] < max_iou - 0.15f) continue;
+      if (fg_counts[m] > best_area) {
+        best_area = fg_counts[m];
+        best_idx = m;
+      }
+    }
+  }
+
+  Rcpp::NumericMatrix out_mat(mw, mh);
+  const float* sel = &masks_v[(size_t)best_idx * mplane];
+  for (int y = 0; y < mh; ++y) {
+    for (int x = 0; x < mw; ++x) {
+      out_mat(x, y) = sam3_sigmoid(sel[(size_t)y * mw + x]);
+    }
+  }
+  return out_mat;
 }
 
 // Negative (background) PerSAM prototypes from a reviewed image, built once every object

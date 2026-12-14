@@ -982,6 +982,14 @@ pliman_available_models <- function(dir = pliman_model_dir(), refresh = FALSE) {
       url = paste0(base_url, "sam3_vision_encoder_fp16.onnx")
     ),
     list(
+      name = "efficientsam3",
+      description = "EfficientSAM3 (TinyViT-11M + MobileCLIP-S0, FP32): fast text- and exemplar-prompted instance segmentation and detection (1008x1008)",
+      size_mb = 397,
+      input_size = 1008,
+      filename = "efficientsam3_vision_encoder.onnx",
+      url = paste0(base_url, "efficientsam3_vision_encoder.onnx")
+    ),
+    list(
       name = "persam",
       description = "PerSAM: One-shot visual exemplar instance segmentation and counting via SAM 2.1 embeddings (1024x1024)",
       size_mb = 120.2,
@@ -1779,8 +1787,8 @@ pliman_download_model <- function(model = "u2netp",
     row <- models_df[match_idx[1], ]
     actual_model <- row$model
 
-    if (actual_model %in% c("sam3")) {
-      return(.sam3_download(dir = dir, force = force, verbose = verbose))
+    if (actual_model %in% c("sam3", "efficientsam3")) {
+      return(.sam3_download(dir = dir, force = force, verbose = verbose, variant = actual_model))
     }
 
     if (actual_model %in% c("sam2.1", "persam", "per-sam")) {
@@ -2066,6 +2074,25 @@ pliman_remove_model <- function(model = NULL,
     # Composite models with multiple auxiliary assets
     if (resolved_m %in% c("sam2.1", "persam", "per-sam")) {
       candidate_files <- c("sam2.1.encoder.onnx", "sam2.1.decoder.onnx")
+    } else if (identical(resolved_m, "sam3")) {
+      candidate_files <- c(
+        "sam3_vision_encoder.onnx", "sam3_vision_encoder_fp16.onnx", "sam3_vision_encoder_int8.onnx",
+        "sam3_text_encoder.onnx", "sam3_text_encoder_fp16.onnx",
+        "sam3_click_decoder.onnx", "sam3_click_decoder_fp16.onnx", "sam3_click_decoder_int8.onnx"
+      )
+      has_esam <- any(file.exists(file.path(dir, c("efficientsam3_vision_encoder.onnx", "efficientsam3_vision_encoder_fp16.onnx"))))
+      if (!has_esam) {
+        candidate_files <- c(candidate_files, "sam3_decoder.onnx", "sam3_decoder_fp16.onnx", "sam3_decoder_int8.onnx")
+      }
+    } else if (identical(resolved_m, "efficientsam3")) {
+      candidate_files <- c(
+        "efficientsam3_vision_encoder.onnx", "efficientsam3_vision_encoder_fp16.onnx",
+        "efficientsam3_text_encoder.onnx", "efficientsam3_text_encoder_fp16.onnx"
+      )
+      has_sam3 <- any(file.exists(file.path(dir, c("sam3_vision_encoder.onnx", "sam3_vision_encoder_fp16.onnx", "sam3_vision_encoder_int8.onnx"))))
+      if (!has_sam3) {
+        candidate_files <- c(candidate_files, "sam3_decoder.onnx", "sam3_decoder_fp16.onnx")
+      }
     } else if (resolved_m %in% c("grounded-sam", "grounding-dino")) {
       candidate_files <- c("groundingdino-tiny.onnx", "vocab.txt")
     } else if (resolved_m %in% c("clip", "clip-vit-b32", "clip-vit-base-patch32")) {
@@ -6804,6 +6831,17 @@ plot_yolo_heatmap <- function(img,
 #'   * `"yolo26n-seg"` (or `"yolo26s-seg"`, `"yolo26m-seg"`, `"yolo26l-seg"`, `"yolo26x-seg"`): YOLO26 Instance Segmentation (real-time polygon mask & box detection, 80 COCO categories).
 #'   * `"stardist"` (or `"stardist-dsb2018"`): StarDist star-convex radial polygon segmentation for overlapping grains/cells.
 #'   * `"grounded-sam"`: Zero-shot open-vocabulary instance segmentation prompted by text.
+#'   * `"efficientsam3"` (aliases `"efficient-sam3"`, `"esam3"`, `"sam3-fast"`): Distilled
+#'     EfficientSAM3 (TinyViT-11M vision encoder + MobileCLIP-S0 text encoder paired
+#'     with the SAM 3 decoder, ~397 MB total in FP32). Accepts the exact same text
+#'     concepts and visual exemplar prompts/boxes as `"sam3"`, with `box_threshold`
+#'     defaulting to `0.25` (lower to `0.20`--`0.22`, add a 2nd exemplar box, or
+#'     crop large images when targeting small/camouflaged objects; use `"sam3"` for
+#'     maximum recall on dense cluttered scenes).
+#'     Runs natively in FP32 on CPU and DirectML GPUs (including 4 GB cards such as GTX 1650
+#'     without session thrashing or FP16 casting penalties; GPU gains depend on hardware).
+#'     Uses Apache-2.0 distilled code, Meta SAM License decoder weights, and Apple
+#'     MobileCLIP-derived text encoder weights (verify upstream license terms).
 #'   * `"sam3"`: SAM 3 (Segment Anything with Concepts, Meta): every instance of a concept. The
 #'     concept is given by exemplar boxes (`c(xmin, ymin, xmax, ymax)`, a 4-column matrix or a
 #'     data frame with `xmin`, `ymin`, `xmax`, `ymax` and optionally `positive`, `FALSE` for
@@ -7141,7 +7179,7 @@ image_segment_dl <- function(img,
   }
   engine <- match.arg(engine)
   mask_specified <- !missing(mask)
-  if (!mask_specified && isTRUE(show_point) && !isTRUE(show_text) && !isTRUE(show_conf) && !isTRUE(show_class) && !isTRUE(bbox)) {
+  if (!mask_specified && isTRUE(show_point) && !isTRUE(show_text) && !isTRUE(show_conf) && !isTRUE(show_class) && !isTRUE(bbox) && !isTRUE(show_box)) {
     mask <- FALSE
   }
   dots <- list(...)
@@ -7242,7 +7280,7 @@ image_segment_dl <- function(img,
     return(res)
   }
 
-  if (!isTRUE(mask) && !isTRUE(bbox)) {
+  if (!isTRUE(mask) && !isTRUE(bbox) && !isTRUE(show_box)) {
     cli::cli_abort("At least one of {.arg mask} or {.arg bbox} must be TRUE.")
   }
 
@@ -7266,7 +7304,7 @@ image_segment_dl <- function(img,
   non_yolo_models <- c(
     "u2netp", "u2net", "birefnet-lite", "birefnet", "isnet-general-use", "isnet",
     "rmbg-1.4", "rmbg-2.0", "rmbg", "silueta", "withoutbg", "ben2", "ben",
-    "sam2.1", "sam", "sam3", "grounded-sam", "persam", "stardist", "star-dist",
+    "sam2.1", "sam", "sam3", "efficientsam3", "grounded-sam", "persam", "stardist", "star-dist",
     "depth-anything-v2", "depth-anything-v3-small", "depth-anything-v3-base", "dinov2", "realesrgan-compact",
     "yolov8s-world", "yolo-world", "yoloworld", "yolov8s-worldv2"
   )
@@ -7345,7 +7383,8 @@ image_segment_dl <- function(img,
   # Grounded-SAM, PerSAM, YOLO-Seg, and StarDist instance segmentation
   is_text_prompt <- is.character(prompt) && length(prompt) >= 1 && !all(prompt %in% c("center", "box", "exemplar"))
   is_sam_model <- grepl("sam", model, ignore.case = TRUE)
-  use_sam3 <- tolower(model[1]) %in% c("sam3", "sam-3", "sam_3")
+  sam3_variant <- .sam3_variant(model)
+  use_sam3 <- !is.null(sam3_variant)
   use_persam <- !use_sam3 && (isTRUE(exemplar) || (model == "persam") || (is_sam_model && identical(prompt, "exemplar")))
   use_grounded_sam <- !use_sam3 && !use_persam && ((model == "grounded-sam") || (is_sam_model && is_text_prompt))
 
@@ -7411,7 +7450,7 @@ image_segment_dl <- function(img,
     if (!has_dedicated_gpu && !tolower(Sys.getenv("PLIMAN_GPU_PROVIDER", "auto")) %in% c("cuda", "tensorrt", "coreml", "openvino")) {
       engine <- "cpu"
       if (isTRUE(verbose)) {
-        cli::cli_alert_info("No dedicated GPU found: using {.code engine = 'cpu'} for {if (use_grounded_sam) 'Grounded-SAM' else if (use_sam3) 'SAM 3' else 'PerSAM'}.")
+        cli::cli_alert_info("No dedicated GPU found: using {.code engine = 'cpu'} for {if (use_grounded_sam) 'Grounded-SAM' else if (use_sam3) .sam3_display_name(sam3_variant) else 'PerSAM'}.")
       }
     }
   }
@@ -7431,7 +7470,7 @@ image_segment_dl <- function(img,
         points = sam3_points,
         negative_points = dots_s3$negative_points,
         memory = dots_s3$memory,
-        conf_threshold = if (missing(box_threshold)) 0.5 else box_threshold,
+        conf_threshold = if (missing(box_threshold)) .sam3_default_conf(sam3_variant) else box_threshold,
         iou_threshold = if (missing(iou_threshold)) 0.7 else iou_threshold,
         max_objects = max_objects,
         threshold = threshold,
@@ -7448,7 +7487,8 @@ image_segment_dl <- function(img,
         sam_device = sam_device,
         device_id = device_id,
         verbose = verbose,
-        dir = dir
+        dir = dir,
+        variant = sam3_variant
       )
       gs_res <- if (is.null(sam3_boxes) && is.character(prompt)) {
         do.call(.run_sam3_multi, c(list(prompts = prompt), sam3_args[-1L], list(mat = mat)))
@@ -7647,8 +7687,13 @@ image_segment_dl <- function(img,
     }
 
     if (nrow(gs_res$boxes) == 0L && isTRUE(verbose)) {
-      cli::cli_alert_warning("No objects were detected above the confidence threshold ({.code box_threshold = {box_threshold}}).")
-      cli::cli_alert_info("Tip: If the model was trained for few epochs (e.g. 3), try {.code box_threshold = 0.01} or train for 30-50 epochs so the model learns confident scores.")
+      eff_thr <- if (use_sam3 && missing(box_threshold)) .sam3_default_conf(sam3_variant) else box_threshold
+      cli::cli_alert_warning("No objects were detected above the confidence threshold ({.code box_threshold = {eff_thr}}).")
+      if (use_sam3) {
+        cli::cli_alert_info("Tip: Try lowering {.code box_threshold} (e.g. {.code 0.20}), adding another exemplar box, or using {.code model = \"sam3\"} / cropping dense images.")
+      } else {
+        cli::cli_alert_info("Tip: If the model was trained for few epochs (e.g. 3), try {.code box_threshold = 0.01} or train for 30-50 epochs so the model learns confident scores.")
+      }
     }
 
     if (!isTRUE(mask) && (isTRUE(bbox) || isTRUE(show_point))) {
@@ -7712,7 +7757,7 @@ image_segment_dl <- function(img,
       if (isTRUE(plot)) {
         p_dots <- .filter_plot_dots(dots)
         do.call(graphics::plot, c(list(out_img), p_dots))
-        if (isTRUE(bbox) && nrow(gs_res$boxes) > 0) {
+        if ((if (!is.null(show_box)) isTRUE(show_box) else isTRUE(bbox)) && nrow(gs_res$boxes) > 0) {
           num_inst <- nrow(gs_res$boxes)
           palette_colors <- .get_class_palette(
             labels = gs_res$boxes$label,
@@ -7793,7 +7838,7 @@ image_segment_dl <- function(img,
       if (isTRUE(plot)) {
         p_dots <- .filter_plot_dots(dots)
         do.call(graphics::plot, c(list(out), p_dots))
-        if ((isTRUE(bbox) || isTRUE(show_point) || !isTRUE(mask)) && nrow(gs_res$boxes) > 0) {
+        if ((isTRUE(bbox) || isTRUE(show_box) || isTRUE(show_point) || !isTRUE(mask)) && nrow(gs_res$boxes) > 0) {
           num_inst <- nrow(gs_res$boxes)
           palette_colors <- .get_class_palette(
             labels = gs_res$boxes$label,
@@ -7958,7 +8003,7 @@ image_segment_dl <- function(img,
             .plot_highlight_polygons(flat_conts, flat_pal, alpha = alpha, border = border, lwd = lwd, bbox = FALSE)
           }
 
-          if (isTRUE(bbox) || isTRUE(show_point) || !isTRUE(mask)) {
+          if (isTRUE(bbox) || isTRUE(show_box) || isTRUE(show_point) || !isTRUE(mask)) {
             .plot_yolo_bboxes(
               boxes = gs_res$boxes,
               palette_colors = palette_colors,
@@ -8240,7 +8285,7 @@ image_segment_dl <- function(img,
         cur_hl <- if (!is.null(mask_color)) mask_color else if (col_highlight_specified) col_highlight else if (!is.null(dots$col)) dots$col else col_highlight
         pal <- rep_len(cur_hl, length(conts))
       }
-      .plot_highlight_polygons(conts, pal, alpha = alpha, border = border, lwd = lwd, bbox = bbox)
+      .plot_highlight_polygons(conts, pal, alpha = alpha, border = border, lwd = lwd, bbox = if (!is.null(show_box)) isTRUE(show_box) else isTRUE(bbox))
       if (isTRUE(verbose)) {
         cli::cli_progress_done()
       }
@@ -9035,11 +9080,13 @@ image_features_dl <- function(img,
 #'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a custom ONNX file. Defaults to `"yolo26n"`.
 #'   Options include `"yolo26n"`, `"yolo26s"`, `"yolo26m"`, `"yolo26l"`, `"yolo26x"`.
-#'   With `model = "sam3"` (SAM 3, Meta), every instance of a concept is detected: the concept
-#'   is a short English noun phrase in `labels` (several allowed) and/or exemplars passed in
-#'   `...` as `prompt` (clicks `c(x, y)` / 2-column matrix, or boxes
-#'   `c(xmin, ymin, xmax, ymax)` / data frame), as in [image_segment_dl()]. `conf_threshold`
-#'   defaults to `0.5` and `iou_threshold` to `0.7` for SAM 3.
+#'   With `model = "sam3"` (SAM 3, Meta) or `model = "efficientsam3"` (distilled FP32
+#'   EfficientSAM3, aliases `"efficient-sam3"`, `"esam3"`), every instance of a concept is
+#'   detected without computing masks: the concept is a short English noun phrase in `labels`
+#'   (several allowed) and/or exemplars passed in `...` as `prompt` (clicks `c(x, y)` /
+#'   2-column matrix, or boxes `c(xmin, ymin, xmax, ymax)` / data frame), as in
+#'   [image_segment_dl()]. `iou_threshold` defaults to `0.7` (`conf_threshold` defaults to
+#'   `0.5` for `"sam3"` and `0.25` for `"efficientsam3"`).
 #' @param conf_threshold Minimum confidence score for candidate boxes (default 0.25).
 #' @param iou_threshold IoU threshold for Non-Maximum Suppression (default 0.40).
 #' @param labels Optional character vector of class names (defaults to standard 80 COCO classes).
@@ -9311,22 +9358,24 @@ image_detect_dl <- function(img,
     ))
   }
 
-  # SAM 3: every instance of a text concept (`labels`, `classes` or `prompt`) and/or of
-  # exemplars on the image (`prompt` as clicks or boxes, see image_segment_dl()).
-  if (!is_url && tolower(model[1]) %in% c("sam3", "sam-3", "sam_3")) {
+  # SAM 3 / EfficientSAM3: every instance of a text concept (`labels`, `classes` or
+  # `prompt`) and/or of exemplars on the image (`prompt` as clicks or boxes).
+  sam3_variant <- if (!is_url && is.character(model)) .sam3_variant(model) else NULL
+  if (!is.null(sam3_variant)) {
     s3_text <- if (is.character(labels)) labels else if (is.character(classes)) classes else
       if (is.character(dots$prompt)) dots$prompt else NULL
     return(.detect_sam3(
       mat = mat, text = s3_text, prompt = if (!is.character(dots$prompt)) dots$prompt else NULL,
       negative_points = dots$negative_points, memory = dots$memory,
-      conf_threshold = if (missing(conf_threshold)) 0.5 else conf_threshold,
+      conf_threshold = if (missing(conf_threshold)) .sam3_default_conf(sam3_variant) else conf_threshold,
       iou_threshold = if (missing(iou_threshold)) 0.7 else iou_threshold,
       max_det = max_det, threads = threads, engine = engine, device_id = device_id,
       plot = plot, verbose = verbose, dir = dir, pad = pad, rainbow = rainbow, col = col,
       lwd = lwd, cex = cex, badge_pad = badge_pad, show_text = show_text, show_conf = show_conf,
       show_class = show_class, show_id = show_id, show_box = show_box, show_point = show_point,
       point_size = point_size, point_pch = point_pch, point_col = point_col, badge = badge,
-      return_features = return_features, feature_model = feature_model, plot_features = plot_features
+      return_features = return_features, feature_model = feature_model, plot_features = plot_features,
+      variant = sam3_variant
     ))
   }
 

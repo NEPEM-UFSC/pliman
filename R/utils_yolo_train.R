@@ -222,6 +222,16 @@
 #'   * `"manual"` (or `"box"`, `"boxes"`, `"draw"`): Pure manual bounding box labeling. Click 2 opposite corners per box with zero AI models, zero downloads, and instant response.
 #'   * `"persam"`: One-shot visual exemplar segmentation and detection (Roboflow-style 1-click auto-labeling).
 #'   * `"grounded-sam"`: Zero-shot text-prompted instance segmentation & detection.
+#'   * `"efficientsam3"` (aliases `"efficient-sam3"`, `"esam3"`): Distilled EfficientSAM3
+#'     (TinyViT-11M + MobileCLIP-S0 + SAM 3 decoder, ~397 MB total in FP32). Supports
+#'     the same text concepts, exemplar boxes/clicks, exemplar memory, and both
+#'     `task = "detect"` and `task = "segment"` as `"sam3"`, running natively in FP32 on
+#'     CPU and DirectML GPUs (e.g. ~1.3 s/image on a 4 GB GTX 1650; GPU gains depend on
+#'     hardware). Default `box_threshold` is `0.25` (try `0.20`--`0.22` or 2 exemplar
+#'     boxes for small/camouflaged objects; use `"sam3"` when maximum recall on tiny
+#'     camouflaged targets matters more than speed). Uses Apache-2.0 distilled code,
+#'     Meta SAM License decoder weights, and
+#'     Apple MobileCLIP-derived text weights (check upstream terms).
 #'   * `"sam3"`: SAM 3 (Segment Anything with Concepts, Meta). Segments every instance of a
 #'     concept in one pass. The concept is given by drawing a box around 1 to 5 exemplar
 #'     objects (interactive, `prompt = NULL`: 2 opposite corners per box, `<Esc>` when done),
@@ -262,22 +272,25 @@
 #'     prompts for clicks on the image.
 #'   * For `model = "grounded-sam"`: Character text prompt (e.g. `"people"`, `"grain"`, `"leaf"`).
 #'     Defaults to `class_names` if not supplied.
-#'   * For `model = "sam3"`: one short English noun phrase per class (e.g. `"capsule"`,
-#'     `"yellow leaf"`), in the order of `class_names`; or exemplar points as for PerSAM
-#'     (`c(x, y)`, a matrix, or a named list per class) used on the first image. If `NULL`,
-#'     interactive sessions ask for exemplar boxes and others use `class_names` as text.
+#'   * For `model = "sam3"` or `"efficientsam3"`: one short English noun phrase per class (e.g.
+#'     `"capsule"`, `"yellow leaf"`), in the order of `class_names`; or exemplar boxes
+#'     (`c(xmin, ymin, xmax, ymax)` / 4-column matrix / data frame) or exemplar points as for
+#'     PerSAM (`c(x, y)`, 2-column matrix, or named list per class) used on the first image.
+#'     If `NULL`, interactive sessions ask for exemplar boxes and others use `class_names` as
+#'     text.
 #' @param prompt_mode Exemplar prompting mode when labeling multiple images with PerSAM or SAM 3:
 #'   * `"each"` (default for interactive): Prompts for exemplar clicks on each image.
 #'   * `"first"`: Prompts for exemplar clicks only on the first image, applying the points across all images.
 #' @param interactive Logical. If `TRUE`, activates the interactive visual labeling workflow in the plot window,
 #'   allowing the user to click exemplars, review instant detections with confidence tags, and confirm or adjust.
-#'   Defaults to `TRUE` if `model = "persam"` and `prompt = NULL`, or if `model = "sam3"`, and R is
-#'   running interactively.
+#'   Defaults to `TRUE` if `model = "persam"` and `prompt = NULL`, or if `model` is `"sam3"`
+#'   or `"efficientsam3"`, and R is running interactively.
 #' @param sim_threshold Numeric cosine similarity threshold in `[0, 1]` for `model = "persam"`. Defaults to `0.70` (raise it towards `0.80` if similar background textures are proposed, lower it towards `0.60` to recover shadowed or atypical instances).
 #' @param min_dist Minimum distance (in pixels) between detected objects/peaks for PerSAM exemplar segmentation. Defaults to `20`.
 #' @param box_threshold Bounding box confidence threshold for Grounded-SAM or YOLO models. Defaults to `0.25`.
 #'   For `model = "sam3"` it is the instance score threshold (the detection score times the
-#'   probability that the concept is present), `0.5` unless set.
+#'   probability that the concept is present): `0.5` unless set (`0.25` for
+#'   `model = "efficientsam3"`).
 #' @param text_threshold Text confidence threshold for Grounded-SAM. Defaults to `0.25`.
 #' @param iou_threshold Non-Maximum Suppression (NMS) IoU threshold. Defaults to `0.50`.
 #' @param feat_res Feature map resolution for PerSAM (`64`, `256` (default), `"sr"`, or `1024`).
@@ -454,7 +467,7 @@ yolo_dataset_export <- function(img,
                                 class_id = NULL,
                                 prompt = NULL,
                                 prompt_mode = c("first", "each"),
-                                interactive = !is.null(model) && is.character(model) && ((identical(tolower(model[1]), "persam") && is.null(prompt)) || tolower(model[1]) %in% c("sam3", "sam-3", "sam_3")) && base::interactive(),
+                                interactive = !is.null(model) && is.character(model) && ((identical(tolower(model[1]), "persam") && is.null(prompt)) || .is_sam3_family(model)) && base::interactive(),
                                 sim_threshold = 0.70,
                                 min_dist = 20,
                                 box_threshold = 0.25,
@@ -762,9 +775,10 @@ yolo_dataset_export <- function(img,
   is_manual <- m_lower %in% c("manual", "box", "boxes", "draw", "none") || identical(tolower(as.character(annotations)[1]), "manual")
   is_persam <- !is_manual && m_lower %in% c("persam", "per-sam", "sam-exemplar")
   is_grounded_sam <- !is_manual && m_lower %in% c("grounded-sam", "grounded_sam")
-  is_sam3 <- !is_manual && m_lower %in% c("sam3", "sam-3", "sam_3")
-  # SAM 3 score threshold: box_threshold when given, else SAM 3's usual 0.5.
-  sam3_conf <- if (missing(box_threshold)) 0.5 else box_threshold
+  sam3_variant <- if (!is_manual && !is.null(model) && is.character(model)) .sam3_variant(model) else NULL
+  is_sam3 <- !is.null(sam3_variant)
+  # SAM 3 / EfficientSAM3 score threshold: box_threshold when given, else calibrated default.
+  sam3_conf <- if (missing(box_threshold)) .sam3_default_conf(if (is_sam3) sam3_variant else "sam3") else box_threshold
   is_yolo <- !is_manual && !is_persam && !is_grounded_sam && !is_sam3 && nzchar(m_lower) && (
     grepl("yolo", m_lower) || grepl("\\.(onnx|pt)$", model[1]) || file.exists(model[1])
   )
@@ -872,9 +886,9 @@ yolo_dataset_export <- function(img,
     } else if (is_grounded_sam) {
       paste0("Grounded-SAM (Text Prompt: '", if (is.character(prompt)) paste(prompt, collapse = ", ") else class_names[1], "')")
     } else if (is_sam3) {
-      paste0("SAM 3 (", if (isTRUE(interactive)) "Interactive, " else "",
+      paste0(.sam3_display_name(sam3_variant), " (", if (isTRUE(interactive)) "Interactive, " else "",
              if (is.character(prompt)) paste0("Text Prompt: '", paste(prompt, collapse = ", "), "'")
-             else if (!is.null(prompt) || isTRUE(interactive)) "Exemplar clicks + memory" else
+             else if (!is.null(prompt) || isTRUE(interactive)) "Exemplar prompts + memory" else
                paste0("Text Prompt: '", paste(class_names, collapse = ", "), "'"), ")")
     } else if (is_yolo) {
       if (identical(task, "segment") && !grepl("[-_]seg", tolower(model[1]))) {
@@ -934,7 +948,11 @@ yolo_dataset_export <- function(img,
   ann_mode <- if (is_manual) "manual" else if (is_persam) {
     if (isTRUE(interactive)) "persam-interactive" else "persam"
   } else if (is_sam3) {
-    if (isTRUE(interactive)) "sam3-interactive" else "sam3"
+    if (identical(sam3_variant, "efficientsam3")) {
+      if (isTRUE(interactive)) "efficientsam3-interactive" else "efficientsam3"
+    } else {
+      if (isTRUE(interactive)) "sam3-interactive" else "sam3"
+    }
   } else if (is_grounded_sam) "grounded-sam" else if (is_yolo) "yolo" else if (is_salient) "salient" else "classical"
   show_pb <- isTRUE(verbose) && !is_manual && !((is_persam || is_sam3) && isTRUE(interactive))
   pb <- if (show_pb) {
@@ -1426,8 +1444,18 @@ yolo_dataset_export <- function(img,
           (is.null(sam3_memory_list[[cl_idx]]) && is.null(cached_pts)) ||
             identical(prompt_mode, "each"))
         drawn_ex <- NULL
+        pre_boxes <- NULL
         if (!is.null(cached_pts) && i == 1L) {
-          curr_clicks <- .sam3_parse_points(cached_pts)
+          sp_cached <- .sam3_split_prompt(cached_pts)
+          if (!is.null(sp_cached$boxes)) {
+            bx_c <- .sam3_exemplars(sp_cached$boxes)$boxes
+            if (nrow(bx_c) > 0L) {
+              pre_boxes <- data.frame(xmin = bx_c[, 1], ymin = bx_c[, 2], xmax = bx_c[, 3], ymax = bx_c[, 4])
+            }
+          }
+          if (!is.null(sp_cached$points)) {
+            curr_clicks <- .sam3_parse_points(sp_cached$points)
+          }
         } else if (isTRUE(interactive) && need_clicks) {
           if (isTRUE(verbose)) {
             cli::cli_alert_info(paste0(
@@ -1445,7 +1473,7 @@ yolo_dataset_export <- function(img,
           graphics::title(main = sprintf("Image [%d/%d] (%s) - Class [%d/%d] ('%s'): Draw exemplar boxes (<Esc> when done)",
                                          i, num_imgs, base_name, cl_idx, length(class_names), curr_cl_name),
                           col.main = "#0066cc", font.main = 2, cex.main = 1.05)
-          # SAM 3 takes exemplars as boxes: drawn directly, with no SAM 2.1 pass
+          # SAM 3 / EfficientSAM3 take exemplars as boxes directly
           drawn_ex <- .sam3_draw_boxes(img_w, img_h, verbose = verbose)
           if (nrow(drawn_ex) > 0L) {
             img_eff$exemplar_clicks <- img_eff$exemplar_clicks + 2L * nrow(drawn_ex)
@@ -1453,30 +1481,33 @@ yolo_dataset_export <- function(img,
             drawn_ex <- NULL
           }
         }
-        has_exemplars <- !is.null(curr_clicks) || !is.null(drawn_ex) || !is.null(sam3_memory_list[[cl_idx]])
+        has_exemplars <- !is.null(curr_clicks) || !is.null(pre_boxes) || !is.null(drawn_ex) || !is.null(sam3_memory_list[[cl_idx]])
         # Text: the user's phrase for this class; else the class name, unless the class is
-        # given by exemplars (clicks or memory), where SAM 3 uses its visual-only prompt.
+        # given by exemplars (clicks, boxes or memory), where visual-only mode is used.
         sam3_text <- if (user_text) prompt[cl_idx] else if (has_exemplars) NULL else curr_cl_name
-        # Clicks -> exemplar boxes once per image (SAM 2.1), reused by every re-run below.
-        click_boxes <- NULL
+        # Clicks -> exemplar boxes once per image, reused by every re-run below.
+        click_boxes <- pre_boxes
         if (!is.null(curr_clicks) && nrow(.sam3_parse_points(curr_clicks)) > 0L) {
-          click_boxes <- tryCatch(
+          pt_boxes <- tryCatch(
             .sam3_points_to_boxes(c_num_arr, curr_clicks, engine = engine, sam_device = sam_device,
-                                  device_id = device_id, verbose = FALSE)$boxes,
+                                  device_id = device_id, verbose = FALSE, variant = sam3_variant)$boxes,
             error = function(e) {
-              cli::cli_alert_danger("SAM 2.1 could not turn the clicks into exemplars: {conditionMessage(e)}")
+              cli::cli_alert_danger("Could not turn the clicks into exemplars: {conditionMessage(e)}")
               NULL
             })
-          if (!is.null(click_boxes) && nrow(click_boxes) == 0L) click_boxes <- NULL
+          if (!is.null(pt_boxes) && nrow(pt_boxes) > 0L) {
+            click_boxes <- if (is.null(click_boxes)) pt_boxes else
+              rbind(click_boxes[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE],
+                    pt_boxes[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE])
+          }
         }
         if (!is.null(drawn_ex)) {
           click_boxes <- if (is.null(click_boxes)) drawn_ex else
             rbind(click_boxes[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE], drawn_ex)
         }
-        # One SAM 3 pass for this class: the text, the clicked exemplars, the exemplar memory
-        # and the exemplars drawn (positive) and removed (negative) in the review of this
-        # image. The encoder output is cached, so only the prompt decoder runs again after
-        # the first pass on an image.
+        # One SAM 3 / EfficientSAM3 pass for this class: the text, the exemplar boxes/clicks,
+        # the exemplar memory and the exemplars drawn (positive) and removed (negative) in
+        # the review of this image. The encoder output is cached across re-runs.
         sam3_pass <- function(conf, positive = NULL, negative = NULL) {
           bx <- if (!is.null(click_boxes)) click_boxes[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE] else NULL
           lab <- rep(1L, NROW(bx))
@@ -1505,7 +1536,8 @@ yolo_dataset_export <- function(img,
             engine = engine,
             sam_device = sam_device,
             device_id = device_id,
-            verbose = FALSE
+            verbose = FALSE,
+            variant = sam3_variant
           )
         }
         to_boxes <- function(res) {
@@ -1528,7 +1560,8 @@ yolo_dataset_export <- function(img,
         while (!accepted) {
           t_inf <- Sys.time()
           s3 <- tryCatch(sam3_pass(curr_conf_sam3), error = function(e) {
-            cli::cli_alert_danger("SAM 3 failed on {.val {base_name}} ({.val {curr_cl_name}}): {conditionMessage(e)}")
+            disp_s3 <- .sam3_display_name(sam3_variant)
+            cli::cli_alert_danger("{disp_s3} failed on {.val {base_name}} ({.val {curr_cl_name}}): {conditionMessage(e)}")
             NULL
           })
           img_eff$infer_sec <- img_eff$infer_sec + as.numeric(difftime(Sys.time(), t_inf, units = "secs"))
