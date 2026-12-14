@@ -11,7 +11,9 @@ Authors@R:
     person(, "IPOL Image Processing On Line", role = "cph",
            comment = "Canny edge detector (src/tools.c, src/canny.h)"),
     person("Daniel", "Hepper", role = "cph",
-           comment = "Bitmap fonts (src/font8x8_basic.h, src/font8x16.h)"))
+           comment = "Bitmap fonts (src/font8x8_basic.h, src/font8x16.h)"),
+    person(, "Jamjamjon", role = "cph",
+           comment = "SAM 3 ONNX export wrappers (inst/python/export_sam3_onnx.py), from usls"))
 Description: An all-in-one computer vision and machine learning ecosystem for
     plant phenomics, digital agriculture, and phytopathometry (Olivoto, 2022
     <doi:10.1111/2041-210X.13803>; Olivoto et al., 2022

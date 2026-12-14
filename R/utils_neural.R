@@ -974,6 +974,14 @@ pliman_available_models <- function(dir = pliman_model_dir(), refresh = FALSE) {
       url = paste0(base_url, "groundingdino-tiny.onnx")
     ),
     list(
+      name = "sam3",
+      description = "SAM 3 (Segment Anything with Concepts, Meta, SAM License): text- and exemplar-prompted instance segmentation (1008x1008, fp16)",
+      size_mb = 1650,
+      input_size = 1008,
+      filename = "sam3_vision_encoder_fp16.onnx",
+      url = paste0(base_url, "sam3_vision_encoder_fp16.onnx")
+    ),
+    list(
       name = "persam",
       description = "PerSAM: One-shot visual exemplar instance segmentation and counting via SAM 2.1 embeddings (1024x1024)",
       size_mb = 120.2,
@@ -1770,6 +1778,10 @@ pliman_download_model <- function(model = "u2netp",
 
     row <- models_df[match_idx[1], ]
     actual_model <- row$model
+
+    if (actual_model %in% c("sam3")) {
+      return(.sam3_download(dir = dir, force = force, verbose = verbose))
+    }
 
     if (actual_model %in% c("sam2.1", "persam", "per-sam")) {
       enc_file <- file.path(dir, "sam2.1.encoder.onnx")
@@ -3076,9 +3088,9 @@ setup_onnx <- function(models = c("u2netp", "yolo26s", "dinov2"),
                              dir = pliman_model_dir()) {
   if (grepl("^sam-?3", tolower(model[1]))) {
     cli::cli_abort(c(
-      "SAM 3 / 3.1 is not supported.",
-      "x" = "SAM 3.1 does not provide an interactive ONNX prompt decoder (point/box prompt mask generator).",
-      "i" = "Please use {.val 'sam2.1'} (or {.val 'persam'} / {.val 'grounded-sam'})."
+      "SAM 3 is not available for single-object point/box masks.",
+      "x" = "pliman runs SAM 3's concept decoder (text and exemplar boxes -> all matching instances), not its tracker decoder.",
+      "i" = "Use {.code image_segment_dl(model = 'sam3', prompt = 'your concept')} or {.code yolo_dataset_export(model = 'sam3')}; for one object from a click use {.val 'sam2.1'}."
     ))
   }
   engine <- match.arg(engine)
@@ -6792,6 +6804,20 @@ plot_yolo_heatmap <- function(img,
 #'   * `"yolo26n-seg"` (or `"yolo26s-seg"`, `"yolo26m-seg"`, `"yolo26l-seg"`, `"yolo26x-seg"`): YOLO26 Instance Segmentation (real-time polygon mask & box detection, 80 COCO categories).
 #'   * `"stardist"` (or `"stardist-dsb2018"`): StarDist star-convex radial polygon segmentation for overlapping grains/cells.
 #'   * `"grounded-sam"`: Zero-shot open-vocabulary instance segmentation prompted by text.
+#'   * `"sam3"`: SAM 3 (Segment Anything with Concepts, Meta): every instance of a concept. The
+#'     concept is given, as with `"persam"`, by exemplar clicks (`prompt = c(x, y)` or a 2-column
+#'     matrix; with `prompt = NULL` or `"exemplar"` in an interactive session, click them on the
+#'     plot), by exemplar boxes (`c(xmin, ymin, xmax, ymax)`, a 4-column matrix or a data frame
+#'     with `xmin`, `ymin`, `xmax`, `ymax` and optionally `positive`, `FALSE` for negative
+#'     exemplars), or by a short English noun phrase in `prompt` (several concepts separated by
+#'     commas). Clicks are turned into exemplar boxes by SAM 2.1. `negative_points` (in `...`)
+#'     are clicks on objects to exclude, and `memory` (in `...`) exemplar crops from other
+#'     images (as kept by [yolo_dataset_export()]). `box_threshold` is the instance score
+#'     threshold (`0.5` unless set). The weights (~1.7 GB, fp16) are downloaded on first use
+#'     and are distributed by Meta under the SAM License (commercial use allowed, with
+#'     restrictions). A GPU is strongly recommended (`engine = "gpu"`: DirectML on Windows; CUDA
+#'     on Linux or CoreML on macOS after [pliman_gpu_provider()]): on the CPU the first pass on
+#'     an image takes about a minute and needs about 6 GB of free RAM.
 #'   * `"persam"`: One-shot visual exemplar segmentation guided by reference click points.
 #'   * `"u2netp"`, `"u2net"`: U2-Net salient foreground cutout (fast CPU-friendly default).
 #'   * `"ben2"`: Boundary-aware Enhanced Network (BEN2) for razor-sharp leaf margins, serrations, and roots.
@@ -7230,7 +7256,7 @@ image_segment_dl <- function(img,
   non_yolo_models <- c(
     "u2netp", "u2net", "birefnet-lite", "birefnet", "isnet-general-use", "isnet",
     "rmbg-1.4", "rmbg-2.0", "rmbg", "silueta", "withoutbg", "ben2", "ben",
-    "sam2.1", "sam", "grounded-sam", "persam", "stardist", "star-dist",
+    "sam2.1", "sam", "sam3", "grounded-sam", "persam", "stardist", "star-dist",
     "depth-anything-v2", "depth-anything-v3-small", "depth-anything-v3-base", "dinov2", "realesrgan-compact",
     "yolov8s-world", "yolo-world", "yoloworld", "yolov8s-worldv2"
   )
@@ -7266,14 +7292,6 @@ image_segment_dl <- function(img,
     }
   } else if (!is_url) {
     model <- resolved_stem
-  }
-
-  if (!is_url && grepl("^sam-?3", tolower(model_raw))) {
-    cli::cli_abort(c(
-      "SAM 3 / 3.1 is not supported.",
-      "x" = "SAM 3.1 does not provide an interactive ONNX prompt decoder (point/box prompt mask generator).",
-      "i" = "Please use {.val 'sam2.1'} (or {.val 'persam'} / {.val 'grounded-sam'})."
-    ))
   }
 
   if (!is_url && grepl("[-_]cls", tolower(model))) {
@@ -7317,8 +7335,9 @@ image_segment_dl <- function(img,
   # Grounded-SAM, PerSAM, YOLO-Seg, and StarDist instance segmentation
   is_text_prompt <- is.character(prompt) && length(prompt) >= 1 && !all(prompt %in% c("center", "box", "exemplar"))
   is_sam_model <- grepl("sam", model, ignore.case = TRUE)
-  use_persam <- isTRUE(exemplar) || (model == "persam") || (is_sam_model && identical(prompt, "exemplar"))
-  use_grounded_sam <- !use_persam && ((model == "grounded-sam") || (is_sam_model && is_text_prompt))
+  use_sam3 <- tolower(model[1]) %in% c("sam3", "sam-3", "sam_3")
+  use_persam <- !use_sam3 && (isTRUE(exemplar) || (model == "persam") || (is_sam_model && identical(prompt, "exemplar")))
+  use_grounded_sam <- !use_sam3 && !use_persam && ((model == "grounded-sam") || (is_sam_model && is_text_prompt))
 
   if (grepl("world", tolower(model[1]))) {
     if (isTRUE(bbox) && !isTRUE(mask)) {
@@ -7371,7 +7390,7 @@ image_segment_dl <- function(img,
   # is built (.run_grounded_sam()), and a GPU session that still fails to build falls
   # back to the CPU with a warning. Only machines without a dedicated GPU (integrated
   # graphics sharing system memory, or no DirectX 12 adapter) default to the CPU.
-  if (!engine_specified && (use_grounded_sam || use_persam)) {
+  if (!engine_specified && (use_grounded_sam || use_persam || use_sam3)) {
     gpu_info <- .gpu_info_cached()
     has_dedicated_gpu <- FALSE
     if (!is.null(gpu_info) && isTRUE(gpu_info$available) && length(gpu_info$vram_mb) > 0) {
@@ -7382,13 +7401,51 @@ image_segment_dl <- function(img,
     if (!has_dedicated_gpu && !tolower(Sys.getenv("PLIMAN_GPU_PROVIDER", "auto")) %in% c("cuda", "tensorrt", "coreml", "openvino")) {
       engine <- "cpu"
       if (isTRUE(verbose)) {
-        cli::cli_alert_info("No dedicated GPU found: using {.code engine = 'cpu'} for {if (use_grounded_sam) 'Grounded-SAM' else 'PerSAM'}.")
+        cli::cli_alert_info("No dedicated GPU found: using {.code engine = 'cpu'} for {if (use_grounded_sam) 'Grounded-SAM' else if (use_sam3) 'SAM 3' else 'PerSAM'}.")
       }
     }
   }
 
-  if (use_persam || use_grounded_sam || use_yolo_seg || use_stardist) {
-    if (use_persam) {
+  if (use_sam3 || use_persam || use_grounded_sam || use_yolo_seg || use_stardist) {
+    if (use_sam3) {
+      # prompt: text ("capsule", "cow, horse"), exemplar boxes (data frame xmin, ymin, xmax,
+      # ymax[, positive] / 4-column matrix / c(xmin, ymin, xmax, ymax)), exemplar clicks
+      # (c(x, y), 2-column matrix, data frame x, y) or NULL / "exemplar" to click them.
+      dots_s3 <- list(...)
+      sp3 <- .sam3_split_prompt(prompt)
+      sam3_boxes <- sp3$boxes
+      sam3_points <- if (!is.null(sp3$points)) sp3$points else dots_s3$exemplar_points
+      sam3_args <- list(
+        mat = mat,
+        boxes = sam3_boxes,
+        points = sam3_points,
+        negative_points = dots_s3$negative_points,
+        memory = dots_s3$memory,
+        conf_threshold = if (missing(box_threshold)) 0.5 else box_threshold,
+        iou_threshold = if (missing(iou_threshold)) 0.7 else iou_threshold,
+        max_objects = max_objects,
+        threshold = threshold,
+        fill_hull = fill_hull,
+        filter = filter,
+        erode = erode,
+        dilate = dilate,
+        opening = opening,
+        closing = closing,
+        min_area = min_area,
+        mask = mask,
+        threads = threads,
+        engine = engine,
+        sam_device = sam_device,
+        device_id = device_id,
+        verbose = verbose,
+        dir = dir
+      )
+      gs_res <- if (is.null(sam3_boxes) && is.character(prompt)) {
+        do.call(.run_sam3_multi, c(list(prompts = prompt), sam3_args[-1L], list(mat = mat)))
+      } else {
+        do.call(.run_sam3, c(sam3_args, list(prompt = if (is.character(prompt)) prompt[1] else NULL)))
+      }
+    } else if (use_persam) {
       if (!missing(box_threshold) && missing(sim_threshold)) {
         sim_threshold <- box_threshold
       }
@@ -8968,6 +9025,11 @@ image_features_dl <- function(img,
 #'   list of images. A character vector of paths is processed in batch, as a list.
 #' @param model Model name or path to a custom ONNX file. Defaults to `"yolo26n"`.
 #'   Options include `"yolo26n"`, `"yolo26s"`, `"yolo26m"`, `"yolo26l"`, `"yolo26x"`.
+#'   With `model = "sam3"` (SAM 3, Meta), every instance of a concept is detected: the concept
+#'   is a short English noun phrase in `labels` (several allowed) and/or exemplars passed in
+#'   `...` as `prompt` (clicks `c(x, y)` / 2-column matrix, or boxes
+#'   `c(xmin, ymin, xmax, ymax)` / data frame), as in [image_segment_dl()]. `conf_threshold`
+#'   defaults to `0.5` and `iou_threshold` to `0.7` for SAM 3.
 #' @param conf_threshold Minimum confidence score for candidate boxes (default 0.25).
 #' @param iou_threshold IoU threshold for Non-Maximum Suppression (default 0.40).
 #' @param labels Optional character vector of class names (defaults to standard 80 COCO classes).
@@ -9236,6 +9298,25 @@ image_detect_dl <- function(img,
     cli::cli_abort(c(
       "Model {.val {model[1]}} is a background removal / salient object segmentation model, not an object detector.",
       "i" = "Please use {.fn image_segment_dl} instead."
+    ))
+  }
+
+  # SAM 3: every instance of a text concept (`labels`, `classes` or `prompt`) and/or of
+  # exemplars on the image (`prompt` as clicks or boxes, see image_segment_dl()).
+  if (!is_url && tolower(model[1]) %in% c("sam3", "sam-3", "sam_3")) {
+    s3_text <- if (is.character(labels)) labels else if (is.character(classes)) classes else
+      if (is.character(dots$prompt)) dots$prompt else NULL
+    return(.detect_sam3(
+      mat = mat, text = s3_text, prompt = if (!is.character(dots$prompt)) dots$prompt else NULL,
+      negative_points = dots$negative_points, memory = dots$memory,
+      conf_threshold = if (missing(conf_threshold)) 0.5 else conf_threshold,
+      iou_threshold = if (missing(iou_threshold)) 0.7 else iou_threshold,
+      max_det = max_det, threads = threads, engine = engine, device_id = device_id,
+      plot = plot, verbose = verbose, dir = dir, pad = pad, rainbow = rainbow, col = col,
+      lwd = lwd, cex = cex, badge_pad = badge_pad, show_text = show_text, show_conf = show_conf,
+      show_class = show_class, show_id = show_id, show_box = show_box, show_point = show_point,
+      point_size = point_size, point_pch = point_pch, point_col = point_col, badge = badge,
+      return_features = return_features, feature_model = feature_model, plot_features = plot_features
     ))
   }
 

@@ -195,7 +195,15 @@
                                              next_class_name = NULL,
                                              prior_boxes = NULL,
                                              prior_polygons = NULL,
-                                             max_prototypes = 48L) {
+                                             max_prototypes = 48L,
+                                             rerun_fn = NULL) {
+  # `rerun_fn` (used by model = "sam3" in yolo_dataset_export()) re-segments the image
+  # from the review's own exemplars: function(conf, positive, negative) returning a list
+  # with `boxes` (xmin, ymin, xmax, ymax, score) and `contours`, like .run_persam().
+  # When given, the boxes drawn with `a` become positive exemplars and the instances
+  # removed with `r` negative ones, and the image is re-segmented after each of `a`, `r`
+  # and `t`, so a correction also fixes similar instances elsewhere on the image. Without
+  # it the PerSAM behaviour below is unchanged.
   if (is.null(pre_proto) && !is.null(latest_proto)) {
     pre_proto <- latest_proto
   }
@@ -236,6 +244,125 @@
   drawn_boxes <- NULL
   drawn_polys <- list()
 
+  # Replaces the current instances with a new inference result: proposals at the
+  # center of a removed instance are dropped (removals stay removed) and the boxes drawn
+  # with `a` are kept, replacing any proposal centered inside them.
+  merge_rerun <- function(new_pres) {
+    if (!is.null(new_pres) && !is.null(new_pres$boxes) && nrow(new_pres$boxes) > 0L) {
+      nbx <- data.frame(
+        xmin = as.numeric(new_pres$boxes$xmin),
+        ymin = as.numeric(new_pres$boxes$ymin),
+        xmax = as.numeric(new_pres$boxes$xmax),
+        ymax = as.numeric(new_pres$boxes$ymax),
+        conf = round(as.numeric(new_pres$boxes$score), 3),
+        class_id = as.integer(class_id),
+        class_name = label,
+        label = label,
+        stringsAsFactors = FALSE
+      )
+      npl <- list()
+      for (ci in seq_along(new_pres$contours)) {
+        cnt <- new_pres$contours[[ci]]
+        if (is.matrix(cnt) && nrow(cnt) >= 3L) {
+          gx <- cnt[, 1] / cw; gy <- cnt[, 2] / ch
+          if (length(gx) > 32L) {
+            idx <- round(seq(1, length(gx), length.out = 32))
+            gx <- gx[idx]; gy <- gy[idx]
+          }
+          npl[[ci]] <- as.vector(rbind(gx, gy))
+        }
+      }
+
+      if (length(deleted_centers) > 0L) {
+        keep_idx <- rep(TRUE, nrow(nbx))
+        for (bi in seq_len(nrow(nbx))) {
+          bc_x <- (nbx$xmin[bi] + nbx$xmax[bi]) / 2
+          bc_y <- (nbx$ymin[bi] + nbx$ymax[bi]) / 2
+          for (dc in deleted_centers) {
+            if (((bc_x - dc[1])^2 + (bc_y - dc[2])^2) < (min(cw, ch) * 0.05)^2) {
+              keep_idx[bi] <- FALSE
+              break
+            }
+          }
+        }
+        nbx <- nbx[keep_idx, , drop = FALSE]
+        if (length(npl) > 0L) {
+          npl <- npl[keep_idx[seq_along(npl)]]
+        }
+      }
+
+      r_boxes <<- nbx
+      r_polys <<- npl
+    } else {
+      r_boxes <<- data.frame()
+      r_polys <<- list()
+    }
+
+    # Boxes drawn with `a` are kept: they replace any proposal centered inside them
+    if (!is.null(drawn_boxes) && nrow(drawn_boxes) > 0L) {
+      if (nrow(r_boxes) > 0L) {
+        keep_auto <- vapply(seq_len(nrow(r_boxes)), function(ai) {
+          acx <- (r_boxes$xmin[ai] + r_boxes$xmax[ai]) / 2
+          acy <- (r_boxes$ymin[ai] + r_boxes$ymax[ai]) / 2
+          !any(acx >= drawn_boxes$xmin & acx <= drawn_boxes$xmax &
+                 acy >= drawn_boxes$ymin & acy <= drawn_boxes$ymax)
+        }, logical(1))
+        if (length(r_polys) > 0L) r_polys <<- r_polys[keep_auto[seq_along(r_polys)]]
+        all_cols <- union(names(r_boxes), names(drawn_boxes))
+        fill_cols <- function(d) {
+          for (nm in setdiff(all_cols, names(d))) d[[nm]] <- rep(NA, nrow(d))
+          d[, all_cols, drop = FALSE]
+        }
+        r_boxes <<- rbind(fill_cols(r_boxes[keep_auto, , drop = FALSE]), fill_cols(drawn_boxes))
+      } else {
+        r_boxes <<- drawn_boxes
+      }
+      if (length(drawn_polys) > 0L) r_polys <<- c(r_polys, drawn_polys)
+    }
+    invisible(NULL)
+  }
+
+  # Re-segments with `rerun_fn` from all the exemplars of this review and redraws.
+  rerun_with_exemplars <- function(why) {
+    cli::cli_progress_step(
+      msg = "{why}: re-segmenting with {NROW(drawn_boxes)} positive and {nrow(removed_boxes)} negative exemplar(s) [{toupper(engine)}]... ",
+      msg_done = "Image re-segmented"
+    )
+    t_inf <- Sys.time()
+    new_pres <- tryCatch(
+      rerun_fn(conf = curr_conf, positive = drawn_boxes, negative = removed_boxes),
+      error = function(e) {
+        cli::cli_alert_warning("Re-segmentation failed: {conditionMessage(e)}")
+        NULL
+      }
+    )
+    rv_stats$infer_sec <<- rv_stats$infer_sec + as.numeric(difftime(Sys.time(), t_inf, units = "secs"))
+    cli::cli_progress_done()
+    if (!is.null(new_pres)) merge_rerun(new_pres)
+    cli::cli_alert_success("{if (identical(task, 'segment') && length(r_polys) > 0L) length(r_polys) else nrow(r_boxes)} instance(s) after re-segmentation.")
+    .render_fewshot_review_plot(
+      im = curr_im,
+      boxes = r_boxes,
+      polygons = r_polys,
+      exemplar_points = curr_points,
+      task = task,
+      label = label,
+      conf_threshold = curr_conf,
+      rainbow = rainbow,
+      show_class = show_class,
+      show_conf = show_conf,
+      badge = badge,
+      img_name = img_name,
+      img_idx = img_idx,
+      total_imgs = total_imgs,
+      class_idx = class_idx,
+      total_classes = total_classes,
+      prior_boxes = prior_boxes,
+      prior_polygons = prior_polygons
+    )
+    invisible(NULL)
+  }
+
   repeat {
     n_inst <- if (identical(task, "segment") && length(r_polys) > 0L) length(r_polys) else nrow(r_boxes)
     cat("\n")
@@ -257,6 +384,7 @@
       "next image"
     }
 
+<<<<<<< HEAD
     cli::cli_bullets(c(
       "*" = paste0(cli::col_green("[Enter] / c"), ": Accept detections and proceed to {next_prompt}"),
       "*" = paste0(cli::col_green("r"), ": Remove false positives (click on masks/boxes to delete, <Esc> when done)"),
@@ -266,6 +394,30 @@
       "*" = paste0(cli::col_green("skip"), ": Skip / discard detections for this class and proceed to {next_prompt}"),
       "*" = paste0(cli::col_green("q"), ": Quit / finish model fitting now with completed images")
     ))
+=======
+    if (is.function(rerun_fn)) {
+      cli::cli_bullets(c(
+        "*" = paste0(cli::col_green("[Enter] / c"), ": Accept detections and proceed to {next_prompt}"),
+        "*" = paste0(cli::col_green("r"), ": Remove false positives (click on masks/boxes, <Esc> when done); they become negative exemplars and the image is re-segmented"),
+        "*" = paste0(cli::col_green("e"), ": Click missed objects (1 click each, <Esc> when done); SAM 2.1 outlines them, they become positive exemplars and the image is re-segmented"),
+        "*" = paste0(cli::col_green("a"), ": Add missed boxes (2 opposite corners per box, <Esc> when done); they become positive exemplars and the image is re-segmented"),
+        "*" = paste0(cli::col_green("t <val>"), ": Adjust confidence threshold (e.g. {.code t 0.50} or {.code t 0.30})"),
+        "*" = paste0(cli::col_green("s"), ": Start over on this image (drop the exemplars added in this review)"),
+        "*" = paste0(cli::col_green("skip"), ": Skip / discard detections for this class and proceed to {next_prompt}"),
+        "*" = paste0(cli::col_green("q"), ": Quit / finish now with completed images")
+      ))
+    } else {
+      cli::cli_bullets(c(
+        "*" = paste0(cli::col_green("[Enter] / c"), ": Accept detections and proceed to {next_prompt}"),
+        "*" = paste0(cli::col_green("r"), ": Remove false positives (click on masks/boxes to delete, <Esc> when done)"),
+        "*" = paste0(cli::col_green("a"), ": Add missed boxes (click 2 opposite corners per box, <Esc> when done; proposals are kept, the boxes also update the memory)"),
+        "*" = paste0(cli::col_green("t <val>"), ": Adjust confidence threshold (e.g. {.code t 0.70} or {.code t 0.50})"),
+        "*" = paste0(cli::col_green("s"), ": Sample again (re-click exemplars and re-run PerSAM on this image; the memory is kept)"),
+        "*" = paste0(cli::col_green("skip"), ": Skip / discard detections for this class and proceed to {next_prompt}"),
+        "*" = paste0(cli::col_green("q"), ": Quit / finish model fitting now with completed images")
+      ))
+    }
+>>>>>>> origin/feat/sam3
 
     ans <- tryCatch(
       tolower(trimws(readline(sprintf("Select action [Enter to proceed to %s]: ", next_prompt)))),
@@ -405,6 +557,10 @@
 
           rv_stats$removed <- rv_stats$removed + length(remove_idx)
           cli::cli_alert_success("Removed {length(remove_idx)} instance(s). {if (identical(task, 'segment') && length(r_polys) > 0L) length(r_polys) else nrow(r_boxes)} remaining.")
+          if (is.function(rerun_fn)) {
+            rerun_with_exemplars("Negative exemplars added")
+            next
+          }
           .render_fewshot_review_plot(
             im = curr_im,
             boxes = r_boxes,
@@ -429,6 +585,48 @@
           cli::cli_alert_warning("No instance was close to the clicked point(s).")
         }
       }
+      next
+    }
+
+    # `e` (model = "sam3"): one click per missed object; SAM 2.1 turns each click into the
+    # object's box and outline, which are kept as annotations and used as positive exemplars.
+    if (is.function(rerun_fn) && ans %in% c("e", "exemplar", "click")) {
+      cli::cli_alert_info("Click on each missed object (one click per object). Press <Esc> or right-click when finished.")
+      clk <- tryCatch(graphics::locator(n = 64, type = "p", pch = 19, col = "#00FF66", cex = 1.3), error = function(e) NULL)
+      if (is.null(clk) || length(clk$x) == 0L) next
+      t_inf <- Sys.time()
+      cb <- tryCatch(
+        .sam3_points_to_boxes(c_num_arr, cbind(clk$x, clk$y), engine = engine,
+                              sam_device = if (identical(engine, "gpu")) "gpu" else "cpu",
+                              device_id = device_id, verbose = FALSE),
+        error = function(e) {
+          cli::cli_alert_warning("SAM 2.1 failed on the clicks: {conditionMessage(e)}")
+          NULL
+        })
+      rv_stats$infer_sec <- rv_stats$infer_sec + as.numeric(difftime(Sys.time(), t_inf, units = "secs"))
+      if (is.null(cb) || nrow(cb$boxes) == 0L) {
+        cli::cli_alert_warning("No object found under the click(s).")
+        next
+      }
+      add_df <- data.frame(cb$boxes, conf = 1.0, class_id = as.integer(class_id), class_name = label,
+                           label = label, stringsAsFactors = FALSE)
+      add_polys <- list()
+      if (identical(task, "segment")) {
+        for (pk in seq_along(cb$polygons)) {
+          cn <- cb$polygons[[pk]]
+          if (!is.matrix(cn) || nrow(cn) < 3L) next
+          gx <- cn[, 1] / cw; gy <- cn[, 2] / ch
+          if (length(gx) > 32L) {
+            idx <- round(seq(1, length(gx), length.out = 32))
+            gx <- gx[idx]; gy <- gy[idx]
+          }
+          add_polys[[length(add_polys) + 1L]] <- as.vector(rbind(gx, gy))
+        }
+      }
+      rv_stats$added <- rv_stats$added + nrow(add_df)
+      drawn_boxes <- if (is.null(drawn_boxes)) add_df else rbind(drawn_boxes, add_df)
+      drawn_polys <- c(drawn_polys, add_polys)
+      rerun_with_exemplars("Positive exemplars clicked")
       next
     }
 
@@ -507,6 +705,13 @@
         curr_points <- if (!is.null(curr_points)) rbind(curr_points, new_coords) else new_coords
         manual_df <- if (length(manual_boxes_list) > 0L) do.call(rbind, manual_boxes_list) else data.frame()
 
+        if (is.function(rerun_fn)) {
+          manual_df <- if (length(manual_boxes_list) > 0L) do.call(rbind, manual_boxes_list) else data.frame()
+          drawn_boxes <- if (is.null(drawn_boxes)) manual_df else rbind(drawn_boxes, manual_df)
+          drawn_polys <- c(drawn_polys, manual_polys_list)
+          rerun_with_exemplars("Positive exemplars added")
+          next
+        }
         # `a` only adds the drawn boxes: the current proposals are kept as they
         # are, so instances removed with `r` do not come back. The added boxes
         # still teach the prototype memory, which is used on the next images;
@@ -601,6 +806,10 @@
       if (!is.na(new_val) && new_val > 0 && new_val < 1) {
         curr_conf <- new_val
         rv_stats$threshold_changes <- rv_stats$threshold_changes + 1L
+        if (is.function(rerun_fn)) {
+          rerun_with_exemplars(paste0("Threshold = ", curr_conf))
+          next
+        }
         cli::cli_progress_step(
           msg = "Re-evaluating detections with threshold = {curr_conf} [{toupper(engine)}]... ",
           msg_done = "Threshold update complete"
@@ -628,77 +837,7 @@
 
         cli::cli_progress_done()
 
-        if (!is.null(new_pres) && nrow(new_pres$boxes) > 0L) {
-          nbx <- data.frame(
-            xmin = as.numeric(new_pres$boxes$xmin),
-            ymin = as.numeric(new_pres$boxes$ymin),
-            xmax = as.numeric(new_pres$boxes$xmax),
-            ymax = as.numeric(new_pres$boxes$ymax),
-            conf = round(as.numeric(new_pres$boxes$score), 3),
-            class_id = as.integer(class_id),
-            class_name = label,
-            label = label,
-            stringsAsFactors = FALSE
-          )
-          npl <- list()
-          for (ci in seq_along(new_pres$contours)) {
-            cnt <- new_pres$contours[[ci]]
-            if (is.matrix(cnt) && nrow(cnt) >= 3L) {
-              gx <- cnt[, 1] / cw; gy <- cnt[, 2] / ch
-              if (length(gx) > 32L) {
-                idx <- round(seq(1, length(gx), length.out = 32))
-                gx <- gx[idx]; gy <- gy[idx]
-              }
-              npl[[ci]] <- as.vector(rbind(gx, gy))
-            }
-          }
-
-          if (length(deleted_centers) > 0L) {
-            keep_idx <- rep(TRUE, nrow(nbx))
-            for (bi in seq_len(nrow(nbx))) {
-              bc_x <- (nbx$xmin[bi] + nbx$xmax[bi]) / 2
-              bc_y <- (nbx$ymin[bi] + nbx$ymax[bi]) / 2
-              for (dc in deleted_centers) {
-                if (((bc_x - dc[1])^2 + (bc_y - dc[2])^2) < (min(cw, ch) * 0.05)^2) {
-                  keep_idx[bi] <- FALSE
-                  break
-                }
-              }
-            }
-            nbx <- nbx[keep_idx, , drop = FALSE]
-            if (length(npl) > 0L) {
-              npl <- npl[keep_idx[seq_along(npl)]]
-            }
-          }
-
-          r_boxes <- nbx
-          r_polys <- npl
-        } else {
-          r_boxes <- data.frame()
-          r_polys <- list()
-        }
-
-        # Boxes drawn with `a` are kept: they replace any proposal centered inside them
-        if (!is.null(drawn_boxes) && nrow(drawn_boxes) > 0L) {
-          if (nrow(r_boxes) > 0L) {
-            keep_auto <- vapply(seq_len(nrow(r_boxes)), function(ai) {
-              acx <- (r_boxes$xmin[ai] + r_boxes$xmax[ai]) / 2
-              acy <- (r_boxes$ymin[ai] + r_boxes$ymax[ai]) / 2
-              !any(acx >= drawn_boxes$xmin & acx <= drawn_boxes$xmax &
-                     acy >= drawn_boxes$ymin & acy <= drawn_boxes$ymax)
-            }, logical(1))
-            if (length(r_polys) > 0L) r_polys <- r_polys[keep_auto[seq_along(r_polys)]]
-            all_cols <- union(names(r_boxes), names(drawn_boxes))
-            fill_cols <- function(d) {
-              for (nm in setdiff(all_cols, names(d))) d[[nm]] <- rep(NA, nrow(d))
-              d[, all_cols, drop = FALSE]
-            }
-            r_boxes <- rbind(fill_cols(r_boxes[keep_auto, , drop = FALSE]), fill_cols(drawn_boxes))
-          } else {
-            r_boxes <- drawn_boxes
-          }
-          if (length(drawn_polys) > 0L) r_polys <- c(r_polys, drawn_polys)
-        }
+        merge_rerun(new_pres)
 
         cli::cli_alert_success("Updated threshold to {curr_conf}. {if (identical(task, 'segment') && length(r_polys) > 0L) length(r_polys) else nrow(r_boxes)} instance(s) detected.")
         .render_fewshot_review_plot(
