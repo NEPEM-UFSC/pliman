@@ -8758,6 +8758,32 @@ yolo_results <- function(model = NULL,
     cand_onnx <- cand_onnx[file.exists(cand_onnx)]
     dest_onnx <- if (length(cand_onnx) > 0L) cand_onnx[1] else NULL
   }
+  # The folder may have been extracted from an older zip (e.g. before the ONNX export was
+  # added to it): take the .onnx from the sibling <results_dir>.zip when it holds one.
+  if (is.null(dest_onnx)) {
+    zip_file <- paste0(results_dir, ".zip")
+    if (file.exists(zip_file)) {
+      zl <- tryCatch(utils::unzip(zip_file, list = TRUE)$Name, error = function(e) character(0))
+      zon <- zl[grepl("\\.onnx$", zl, ignore.case = TRUE)]
+      if (length(zon) > 0L) {
+        zon <- c(zon[grepl("best\\.onnx$", zon)], zon)[1]
+        target <- file.path(results_dir, zon)
+        if (!file.exists(target)) {
+          ok <- tryCatch({
+            utils::unzip(zip_file, files = zon, exdir = results_dir)
+            file.exists(target)
+          }, error = function(e) FALSE)
+          if (isTRUE(ok)) {
+            cli::cli_alert_info("No ONNX model in {.path {results_dir}}; extracted {.file {zon}} from {.path {basename(zip_file)}}.")
+          }
+        }
+        if (file.exists(target)) dest_onnx <- normalizePath(target, winslash = "/")
+      }
+    }
+  }
+  if (is.null(dest_onnx)) {
+    cli::cli_alert_warning("No ONNX model found for {.path {results_dir}} ({.field model_file} is NULL): export {.file best.pt} with {.fn yolo_export} before inference.")
+  }
 
   dest_pt <- file.path(results_dir, "weights", "best.pt")
   if (!file.exists(dest_pt)) {
