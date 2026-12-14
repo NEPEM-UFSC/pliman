@@ -24,6 +24,7 @@ always read the license distributed with the weights you download.
 | `yolo26*` (detection, segmentation, pose, classification, OBB) | AGPL-3.0 (Ultralytics) | Only with an open-source release of the whole project or an Ultralytics Enterprise License |
 | `yolov8s/m/l/x-worldv2` (YOLO-World) | AGPL-3.0 (Ultralytics weights); the original repository is GPL-3.0 | Copyleft terms apply |
 | `yolo_nas_s`, `yolo_nas_l` (YOLO-NAS) | Code Apache-2.0, **weights under the Deci license** | No (research and non-commercial) |
+| `sam3` (SAM 3, Segment Anything with Concepts) | SAM License (Meta, November 19, 2025), a custom license, not open source; a copy is downloaded as `sam3_LICENSE.txt` | Yes, royalty-free, with exclusions (e.g. military, nuclear, espionage and ITAR-controlled uses, sanctioned parties). Redistributions must carry the same license, and Meta may change the terms |
 
 ## Permissive licenses (verified)
 

@@ -54,7 +54,12 @@ image_detect_dl(
 list of images. A character vector of paths is processed in batch, as a list.}
 
 \item{model}{Model name or path to a custom ONNX file. Defaults to \code{"yolo26n"}.
-Options include \code{"yolo26n"}, \code{"yolo26s"}, \code{"yolo26m"}, \code{"yolo26l"}, \code{"yolo26x"}.}
+Options include \code{"yolo26n"}, \code{"yolo26s"}, \code{"yolo26m"}, \code{"yolo26l"}, \code{"yolo26x"}.
+With \code{model = "sam3"} (SAM 3, Meta), every instance of a concept is detected: the concept
+is a short English noun phrase in \code{labels} (several allowed) and/or exemplars passed in
+\code{...} as \code{prompt} (clicks \code{c(x, y)} / 2-column matrix, or boxes
+\code{c(xmin, ymin, xmax, ymax)} / data frame), as in \code{\link[=image_segment_dl]{image_segment_dl()}}. \code{conf_threshold}
+defaults to \code{0.5} and \code{iou_threshold} to \code{0.7} for SAM 3.}
 
 \item{conf_threshold}{Minimum confidence score for candidate boxes (default 0.25).}
 
