@@ -4438,8 +4438,18 @@ yolo_dataset_convert <- function(input,
 #' @param min_area Numeric. Minimum polygon pixel area to retain (default: `15`).
 #' @param fill_hull Logical. Whether to fill holes inside segmented masks (default: `TRUE`).
 #' @param box_margin Safety margin (padding proportion) added around bounding boxes before segmenting with Meta SAM 2.1 (e.g. 0.05 expands 5% on each side). Prevents masks from cutting off object borders. Defaults to `0.05` (5%).
+#' @param crop Segmentation of small objects. SAM 2.1 returns one 256 x 256 mask for the
+#'   whole image, so an object that spans few of its cells gets a coarse outline (a 50 px
+#'   object in a 1920 px image spans about 7 cells). With `"auto"` (default), when the
+#'   median box spans fewer than 20 cells, boxes are grouped into tight crops (~12 times
+#'   the median box side) and SAM 2.1 runs on each crop holding boxes, giving crisp
+#'   outlines with far fewer encoder passes. `TRUE` forces cropping and `FALSE` turns it off.
 #' @param copy Logical. Whether to copy image files to `out_dir` (default: `TRUE`).
-#' @param engine Execution engine: `"cpu"` (default) or `"gpu"`.
+#' @param engine Execution engine for SAM 2.1: `"auto"` (default; automatically selects `"gpu"`
+#'   when a GPU execution provider such as DirectML, CUDA, TensorRT or CoreML is available,
+#'   and falls back to `"cpu"` otherwise), `"gpu"`, or `"cpu"`. Note that GPU acceleration
+#'   depends on compatible hardware and ONNX Runtime provider support; unsupported GPUs or
+#'   excessively large batch sizes can reduce performance due to memory transfers or casting.
 #' @param device_id GPU device ID (default: `-1`).
 #' @param batch_size Integer. Maximum batch size of bounding boxes passed to SAM 2.1 decoder at once (default: `16L`).
 #'   The decoder replicates the high-resolution image features (about 8 MB) for every
@@ -4450,6 +4460,11 @@ yolo_dataset_convert <- function(input,
 #' @param resume Logical. If `TRUE`, resumes processing an existing dataset directory by skipping images that have already been converted (default: `FALSE`).
 #' @param as_job Logical. If `TRUE` and running inside RStudio, runs the conversion as an RStudio Background Job (default: `FALSE`).
 #' @param verbose Logical. Whether to display progress messages (default: `TRUE`).
+#' @param method Hybrid segmentation strategy: `"auto"` (default; uses instant pixel-exact
+#'   local border-contrast Otsu segmentation on isolated objects over uniform high-contrast
+#'   backgrounds and batches all touching/crowded or complex-background objects into SAM 2.1),
+#'   `"sam"` (always runs SAM 2.1 on every box), or `"threshold"` (forces local border-contrast
+#'   Otsu with SAM 2.1 fallback).
 #' @param ... Additional arguments. Legacy parameters such as \code{parallel} or \code{workers} are gracefully ignored with an informative notice.
 #'
 #' @return An object of class `c("yolo_dataset", "list")` pointing to `out_dir`.
@@ -4469,14 +4484,16 @@ yolo_dataset_to_segment <- function(data,
                                     min_area = 15,
                                     fill_hull = TRUE,
                                     box_margin = 0.05,
+                                    crop = "auto",
                                     copy = TRUE,
-                                    engine = c("cpu", "gpu"),
+                                    engine = c("auto", "gpu", "cpu"),
                                     device_id = -1,
                                     batch_size = 16L,
                                     overwrite = FALSE,
                                     resume = FALSE,
                                     as_job = FALSE,
                                     verbose = TRUE,
+                                    method = c("auto", "sam", "threshold"),
                                     ...) {
   dots <- list(...)
   if ("box_margin" %in% names(dots)) box_margin <- as.numeric(dots$box_margin[1])
@@ -4487,6 +4504,7 @@ yolo_dataset_to_segment <- function(data,
     }
   }
   engine <- match.arg(engine)
+  method <- match.arg(method)
 
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
@@ -4599,14 +4617,17 @@ yolo_dataset_to_segment <- function(data,
     }
   }
 
+  engine_eff <- .resolve_sam_auto_engine(engine)
+
   if (isTRUE(verbose)) {
-    cli::cli_h2("Converting YOLO Detection Dataset to Segmentation via Meta SAM 2.1")
+    cli::cli_h2("Converting YOLO Detection Dataset to Segmentation (Hybrid Local + SAM 2.1)")
     cli::cli_ul(c(
       "Source dataset: {.path {dir_path}}",
       "Current task: {.val {task_curr}}",
       "Classes: {.val {classes}}",
       "Destination: {.path {out_dir_norm}}",
-      "Engine: {.val {toupper(engine)}}",
+      "Method: {.val {method}}",
+      "Engine: {.val {paste0(toupper(engine_eff), if (identical(engine, 'auto')) ' (auto)' else '')}}",
       paste0("Batch size: ", batch_size, " (decoder)"),
       if (is.numeric(box_margin) && box_margin[1] > 0) paste0("Box margin: ", round(box_margin[1] * (if (box_margin[1] <= 1) 100 else 1)), "%") else NULL,
       "Execution: Sequential (hardware-accelerated)",
@@ -4616,6 +4637,8 @@ yolo_dataset_to_segment <- function(data,
 
   total_converted <- 0L
   total_objects <- 0L
+  total_fast <- 0L
+  total_sam <- 0L
 
   for (s in found_splits) {
     if (is_flat) {
@@ -4709,20 +4732,24 @@ yolo_dataset_to_segment <- function(data,
       }
 
       seg_lines_out <- poly_lines_existing
+      n_fast_img <- 0L
+      n_sam_img <- 0L
 
       if (length(boxes_list) > 0L) {
         df_bx <- as.data.frame(do.call(rbind, boxes_list))
         sam_res <- tryCatch(
-          .sam_segment_boxes(
+          .segment_boxes_hybrid(
             im_obj,
             boxes = df_bx,
+            method = method,
             threshold = threshold,
             fill_hull = fill_hull,
             min_area = min_area,
             n_points = n_points,
             batch_size = batch_size,
             box_margin = box_margin,
-            engine = engine,
+            crop = crop,
+            engine = engine_eff,
             device_id = device_id,
             verbose = FALSE
           ),
@@ -4730,6 +4757,8 @@ yolo_dataset_to_segment <- function(data,
         )
 
         if (!is.null(sam_res) && length(sam_res$contours) > 0L) {
+          n_fast_img <- sam_res$n_fast %||% 0L
+          n_sam_img <- sam_res$n_sam %||% 0L
           for (k in seq_along(sam_res$contours)) {
             cnt <- sam_res$contours[[k]]
             if (is.null(cnt) || nrow(cnt) < 3L) next
@@ -4742,8 +4771,8 @@ yolo_dataset_to_segment <- function(data,
               cnt <- cnt[sampled_idx, , drop = FALSE]
             }
 
-            x_norm <- pmin(pmax(cnt[, 1] / img_w, 0.0), 1.0)
-            y_norm <- pmin(pmax(cnt[, 2] / img_h, 0.0), 1.0)
+            x_norm <- pmin(pmax((cnt[, 1] - 0.5) / img_w, 0.0), 1.0)
+            y_norm <- pmin(pmax((cnt[, 2] - 0.5) / img_h, 0.0), 1.0)
             interleaved <- as.vector(rbind(x_norm, y_norm))
             line_str <- paste(c(cid, round(interleaved, 5L)), collapse = " ")
             seg_lines_out <- c(seg_lines_out, line_str)
@@ -4752,8 +4781,8 @@ yolo_dataset_to_segment <- function(data,
           for (k in seq_len(nrow(df_bx))) {
             bx <- df_bx[k, ]
             cid <- class_id_list[k]
-            x1 <- pmin(pmax(bx$xmin / img_w, 0.0), 1.0); x2 <- pmin(pmax(bx$xmax / img_w, 0.0), 1.0)
-            y1 <- pmin(pmax(bx$ymin / img_h, 0.0), 1.0); y2 <- pmin(pmax(bx$ymax / img_h, 0.0), 1.0)
+            x1 <- pmin(pmax((bx$xmin - 0.5) / img_w, 0.0), 1.0); x2 <- pmin(pmax((bx$xmax - 0.5) / img_w, 0.0), 1.0)
+            y1 <- pmin(pmax((bx$ymin - 0.5) / img_h, 0.0), 1.0); y2 <- pmin(pmax((bx$ymax - 0.5) / img_h, 0.0), 1.0)
             interleaved <- c(x1, y1, x2, y1, x2, y2, x1, y2)
             seg_lines_out <- c(seg_lines_out, paste(c(cid, round(interleaved, 5L)), collapse = " "))
           }
@@ -4761,7 +4790,7 @@ yolo_dataset_to_segment <- function(data,
       }
 
       writeLines(seg_lines_out, dest_lbl_path)
-      list(converted = 1L, objects = length(seg_lines_out))
+      list(converted = 1L, objects = length(seg_lines_out), n_fast = n_fast_img, n_sam = n_sam_img)
     }
 
     # Sequential processing with progress bar and periodic garbage collection
@@ -4771,6 +4800,8 @@ yolo_dataset_to_segment <- function(data,
       res_f <- convert_single_image(im_f)
       total_converted <- total_converted + res_f$converted
       total_objects <- total_objects + res_f$objects
+      total_fast <- total_fast + (res_f$n_fast %||% 0L)
+      total_sam <- total_sam + (res_f$n_sam %||% 0L)
       if (!is.null(pb)) cli::cli_progress_update(id = pb)
       img_counter <- img_counter + 1L
       if (img_counter %% 25L == 0L) {
@@ -4784,7 +4815,7 @@ yolo_dataset_to_segment <- function(data,
 
   if (isTRUE(verbose)) {
     cli::cli_alert_success(
-      "Converted {total_converted} image(s) and {total_objects} object(s) to YOLO segmentation in {.path {out_dir_norm}}."
+      "Converted {total_converted} image(s) and {total_objects} object(s) to YOLO segmentation in {.path {out_dir_norm}} (fast contrast: {total_fast}, SAM 2.1: {total_sam})."
     )
   }
 

@@ -4716,14 +4716,16 @@ image_remove_bg_dl <- function(img,
                                n_points = 40L,
                                batch_size = 16L,
                                box_margin = 0.05,
-                               engine = c("cpu", "gpu"),
+                               engine = c("auto", "gpu", "cpu"),
                                device_id = -1,
                                dir = pliman_model_dir(),
+                               crop = "auto",
                                verbose = FALSE) {
   if (is.null(boxes) || nrow(boxes) == 0L) {
     return(list(contours = list(), masks = list()))
   }
-  engine <- match.arg(engine)
+  engine_req <- match.arg(engine)
+  engine <- .resolve_sam_auto_engine(engine_req)
   use_gpu <- (engine == "gpu")
   mat <- if (inherits(img, c("Image", "image"))) {
     image_data(img)
@@ -4774,6 +4776,67 @@ image_remove_bg_dl <- function(img,
     }
   }
 
+  # Small objects: when crop = "auto" and median box spans fewer than 20 cells of the
+  # 256 x 256 mask grid, tile around box extents using 12x median side (at least 256 px)
+  # anchored at the bounding box origin so each crop gives crisp boundaries with few passes.
+  do_crop <- if (is.logical(crop)) isTRUE(crop) else identical(as.character(crop)[1], "auto")
+  med_side <- stats::median(pmax(boxes_px[, 3] - boxes_px[, 1], boxes_px[, 4] - boxes_px[, 2]))
+  if (do_crop && !is.logical(crop)) {
+    do_crop <- is.finite(med_side) && med_side > 0 && med_side / max(orig_w, orig_h) * 256 < 20
+  }
+  tile <- if (is.finite(med_side)) max(256, ceiling(12 * med_side)) else Inf
+  if (do_crop && tile < max(orig_w, orig_h)) {
+    if (isTRUE(verbose)) {
+      cli::cli_alert_info("Small objects (median box {round(med_side)} px): segmenting in tight crops (~{tile} px).")
+    }
+    cx <- (boxes_px[, 1] + boxes_px[, 3]) / 2
+    cy <- (boxes_px[, 2] + boxes_px[, 4]) / 2
+    x0_grid <- min(boxes_px[, 1])
+    y0_grid <- min(boxes_px[, 2])
+    gi <- floor((cx - x0_grid) / tile)
+    gj <- floor((cy - y0_grid) / tile)
+    grp <- paste(gi, gj)
+    ctx <- max(0.75 * med_side, 32.0)
+    min_crop <- max(256.0, ceiling(4.0 * med_side))
+    conts_list <- vector("list", num_boxes)
+    for (g in unique(grp)) {
+      idx <- which(grp == g)
+      x1 <- max(1L, as.integer(floor(min(boxes_px[idx, 1]) - ctx)))
+      x2 <- min(as.integer(orig_w), as.integer(ceiling(max(boxes_px[idx, 3]) + ctx)))
+      y1 <- max(1L, as.integer(floor(min(boxes_px[idx, 2]) - ctx)))
+      y2 <- min(as.integer(orig_h), as.integer(ceiling(max(boxes_px[idx, 4]) + ctx)))
+      if ((x2 - x1 + 1L) < min_crop && orig_w > 1L) {
+        need_w <- min(as.integer(orig_w), as.integer(ceiling(min_crop))) - (x2 - x1 + 1L)
+        x1 <- max(1L, x1 - as.integer(floor(need_w / 2)))
+        x2 <- min(as.integer(orig_w), x1 + as.integer(ceiling(min_crop)) - 1L)
+        x1 <- max(1L, x2 - as.integer(ceiling(min_crop)) + 1L)
+      }
+      if ((y2 - y1 + 1L) < min_crop && orig_h > 1L) {
+        need_h <- min(as.integer(orig_h), as.integer(ceiling(min_crop))) - (y2 - y1 + 1L)
+        y1 <- max(1L, y1 - as.integer(floor(need_h / 2)))
+        y2 <- min(as.integer(orig_h), y1 + as.integer(ceiling(min_crop)) - 1L)
+        y1 <- max(1L, y2 - as.integer(ceiling(min_crop)) + 1L)
+      }
+      sub <- if (length(dim(mat)) == 3L) mat[x1:x2, y1:y2, , drop = FALSE] else mat[x1:x2, y1:y2, drop = FALSE]
+      sb <- data.frame(xmin = boxes_px[idx, 1] - x1 + 1, ymin = boxes_px[idx, 2] - y1 + 1,
+                       xmax = boxes_px[idx, 3] - x1 + 1, ymax = boxes_px[idx, 4] - y1 + 1)
+      r <- .sam_segment_boxes(sub, boxes = sb, threshold = threshold, fill_hull = fill_hull,
+                              filter = filter, erode = erode, dilate = dilate, opening = opening,
+                              closing = closing, min_area = min_area, n_points = n_points,
+                              batch_size = batch_size, box_margin = box_margin, engine = engine,
+                              device_id = device_id, dir = dir, crop = FALSE, verbose = FALSE)
+      for (m in seq_along(idx)) {
+        cn <- r$contours[[m]]
+        if (!is.null(cn)) {
+          cn[, 1] <- cn[, 1] + x1 - 1
+          cn[, 2] <- cn[, 2] + y1 - 1
+        }
+        conts_list[[idx[m]]] <- cn
+      }
+    }
+    return(list(contours = conts_list, masks = list()))
+  }
+
   # Apply safety margin (box_margin, e.g. 0.05 = 5% padding around each side)
   # This prevents masks from being cut off along the bounding box edges
   bm_x <- 0.05
@@ -4817,18 +4880,41 @@ image_remove_bg_dl <- function(img,
   # hit GPU memory limits.
   bs <- if (is.null(batch_size) || is.na(batch_size) || batch_size <= 0) 16L else as.integer(batch_size)
 
-  raw_masks <- run_sam2_instances_cpp(
-    tensor_vec = sam_tensor,
-    boxes = boxes_px,
-    orig_w = as.double(orig_w),
-    orig_h = as.double(orig_h),
-    encoder_path = normalizePath(sam_enc, winslash = "/", mustWork = FALSE),
-    decoder_path = normalizePath(sam_dec, winslash = "/", mustWork = FALSE),
-    lib_path = normalizePath(lib_file, winslash = "/", mustWork = FALSE),
-    num_threads = 0L,
-    use_gpu = use_gpu,
-    device_id = as.integer(device_id),
-    batch_size = bs
+  raw_masks <- tryCatch(
+    run_sam2_instances_cpp(
+      tensor_vec = sam_tensor,
+      boxes = boxes_px,
+      orig_w = as.double(orig_w),
+      orig_h = as.double(orig_h),
+      encoder_path = normalizePath(sam_enc, winslash = "/", mustWork = FALSE),
+      decoder_path = normalizePath(sam_dec, winslash = "/", mustWork = FALSE),
+      lib_path = normalizePath(lib_file, winslash = "/", mustWork = FALSE),
+      num_threads = 0L,
+      use_gpu = use_gpu,
+      device_id = as.integer(device_id),
+      batch_size = bs
+    ),
+    error = function(e) {
+      if (identical(engine_req, "auto") && isTRUE(use_gpu)) {
+        cpu_lib <- tryCatch(pliman_onnx_lib_path(engine = "cpu"), error = function(e2) lib_file)
+        sam_enc_cpu <- .resolve_sam_encoder(dir, FALSE)
+        run_sam2_instances_cpp(
+          tensor_vec = sam_tensor,
+          boxes = boxes_px,
+          orig_w = as.double(orig_w),
+          orig_h = as.double(orig_h),
+          encoder_path = normalizePath(sam_enc_cpu, winslash = "/", mustWork = FALSE),
+          decoder_path = normalizePath(sam_dec, winslash = "/", mustWork = FALSE),
+          lib_path = normalizePath(cpu_lib, winslash = "/", mustWork = FALSE),
+          num_threads = 0L,
+          use_gpu = FALSE,
+          device_id = -1L,
+          batch_size = bs
+        )
+      } else {
+        stop(e)
+      }
+    }
   )
 
   conts_list <- vector("list", num_boxes)
@@ -4846,18 +4932,28 @@ image_remove_bg_dl <- function(img,
     y1 <- max(1L, floor(bx[2] - pad_h))
     y2 <- min(orig_h, ceiling(bx[4] + pad_h))
 
-    c1 <- max(1L, min(256L, floor(x1 / orig_w * 256.0)))
-    c2 <- max(1L, min(256L, ceiling(x2 / orig_w * 256.0)))
-    r1 <- max(1L, min(256L, floor(y1 / orig_h * 256.0)))
-    r2 <- min(256L, ceiling(y2 / orig_h * 256.0))
-
-    crop_prob <- prob_map[c1:c2, r1:r2, drop = FALSE]
+    # The decoder returns a 256 x 256 probability map for the whole image (the 1024 px
+    # input is the image stretched, not letterboxed): cell (i, j) covers image pixels
+    # ((i - 1) * W / 256, i * W / 256] and its center falls on pixel (i - 0.5) * W / 256
+    # + 0.5. The map is sampled with bilinear interpolation at the pixel coordinates of
+    # the padded box, so the crop is aligned with the box. (Mapping the whole range of
+    # cells touched by the box onto [x1, x2] shifted every mask up and left by up to one
+    # cell and shrank it: one cell is 7.5 px in a 1920 px image.)
     bw_orig <- as.integer(x2 - x1 + 1L)
     bh_orig <- as.integer(y2 - y1 + 1L)
     bw <- min(256L, max(32L, bw_orig))
     bh <- min(256L, max(32L, bh_orig))
-
-    crop_resized <- image_resize_cpp(crop_prob, bw, bh, filter = 1L)
+    px <- if (bw > 1L) x1 + (seq_len(bw) - 1) / (bw - 1) * (bw_orig - 1) else x1
+    py <- if (bh > 1L) y1 + (seq_len(bh) - 1) / (bh - 1) * (bh_orig - 1) else y1
+    gx <- pmin(pmax((px - 0.5) / orig_w * 256 + 0.5, 1), 256)
+    gy <- pmin(pmax((py - 0.5) / orig_h * 256 + 0.5, 1), 256)
+    ix <- floor(gx); iy <- floor(gy)
+    ix2 <- pmin(ix + 1L, 256L); iy2 <- pmin(iy + 1L, 256L)
+    fx <- gx - ix; fy <- gy - iy
+    crop_resized <- prob_map[ix, iy, drop = FALSE] * outer(1 - fx, 1 - fy) +
+      prob_map[ix2, iy, drop = FALSE] * outer(fx, 1 - fy) +
+      prob_map[ix, iy2, drop = FALSE] * outer(1 - fx, fy) +
+      prob_map[ix2, iy2, drop = FALSE] * outer(fx, fy)
     m_crop <- crop_resized >= threshold
 
     if (isTRUE(fill_hull)) {
@@ -4893,12 +4989,13 @@ image_remove_bg_dl <- function(img,
       if (length(cnts) > 0 && !is.null(cnts[[1]]) && nrow(cnts[[1]]) >= 3L) {
         cnt <- cnts[[1]]
         # Rescale local crop coords back to original image coordinates
+        # (extract_contours_cpp returns 0-based pixel indices + 2)
         if (bw > 1 && bh > 1) {
-          cnt[, 1] <- (cnt[, 1] - 1) / (bw - 1) * (bw_orig - 1) + x1
-          cnt[, 2] <- (cnt[, 2] - 1) / (bh - 1) * (bh_orig - 1) + y1
+          cnt[, 1] <- (cnt[, 1] - 2.0) / (bw - 1) * (bw_orig - 1) + x1
+          cnt[, 2] <- (cnt[, 2] - 2.0) / (bh - 1) * (bh_orig - 1) + y1
         } else {
-          cnt[, 1] <- cnt[, 1] + x1 - 1
-          cnt[, 2] <- cnt[, 2] + y1 - 1
+          cnt[, 1] <- cnt[, 1] + x1 - 2.0
+          cnt[, 2] <- cnt[, 2] + y1 - 2.0
         }
         if (!is.null(n_points) && !is.na(n_points) && n_points > 0L) {
           n_cur <- nrow(cnt)
@@ -7365,9 +7462,9 @@ image_segment_dl <- function(img,
       col_highlight
     } else if (!is.null(dots$col)) {
       dots$col
-    } else if (!isTRUE(rainbow)) {
-      col_highlight
     } else {
+      # No user color: with rainbow = FALSE, .get_class_palette() gives one color per
+      # class; with rainbow = TRUE, one color per instance.
       NULL
     }
 

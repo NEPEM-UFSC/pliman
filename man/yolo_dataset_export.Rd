@@ -66,7 +66,8 @@ yolo_dataset_export(
   as_job = FALSE,
   verbose = TRUE,
   annotation_log = FALSE,
-  max_prototypes = 48L,
+  max_prototypes = 8L,
+  keep_memory = FALSE,
   ...
 )
 }
@@ -252,17 +253,23 @@ other modes record \code{seconds}, \code{infer_sec} (non-interactive modes) and 
 Defaults to \code{FALSE}.}
 
 \item{max_prototypes}{Integer. Size of the PerSAM prototype memory (\code{model = "persam"}).
-Every exemplar clicked, every box added in the review (\code{a}) and every resample (\code{s})
-adds prototypes to this memory, which is carried from image to image; when it is
-full, the most redundant prototypes are dropped (farthest-point sampling by cosine
-similarity), so the memory keeps one prototype per distinct appearance. On each
-image only the 8 prototypes most similar to that image (plus any exemplars clicked
-on it) are used for matching, which keeps the cost of \code{feat_res} above 256 bounded
-and prevents prototypes learned on one background from producing false positives on
-another. This lets one session cover photographs taken on different backgrounds
-(e.g., soil, white and blue paper): after resampling once on each background, later
-images of any of them are labeled from memory. Resampling (\code{s}) asks for new
-exemplar clicks and keeps the existing memory. Defaults to \code{48}.}
+Every exemplar clicked and every box added in the review (\code{a}) adds prototypes to
+this memory, which is carried from image to image; when it is full, the most
+redundant prototypes are dropped (farthest-point sampling by cosine similarity), so
+the memory keeps one prototype per distinct appearance. On each image only the 8
+prototypes most similar to that image (plus any exemplars clicked on it) are used
+for matching, which keeps the cost of \code{feat_res} above 256 bounded. Defaults to \code{8}: a
+larger memory keeps more appearances, but every prototype is a candidate for matching,
+so it also raises the chance of false positives.}
+
+\item{keep_memory}{Logical. What resampling (\code{s}) does to the PerSAM prototype memory.
+\code{FALSE} (default) clears it: the new exemplar clicks start a new memory, which suits
+images that differ from the earlier ones (a new background, lighting or object
+size), since prototypes learned there may lower recall on the new images. \code{TRUE}
+adds the new prototypes to the existing memory, so one session can cover
+photographs taken on alternating backgrounds (e.g., soil, white and blue paper)
+without clicking again when a background comes back; with a large memory,
+precision can drop and a higher threshold (\verb{t 0.75}) may be needed.}
 
 \item{...}{Additional arguments passed directly to \code{\link[=analyze_objects]{analyze_objects()}} when
 \code{model = NULL} and \code{annotations = "auto"} (e.g. \code{index = "B"}, \code{watershed = TRUE}, \code{tolerance = 1}).}

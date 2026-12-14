@@ -334,17 +334,22 @@
 #'   other modes record `seconds`, `infer_sec` (non-interactive modes) and `final`.
 #'   Defaults to `FALSE`.
 #' @param max_prototypes Integer. Size of the PerSAM prototype memory (`model = "persam"`).
-#'   Every exemplar clicked, every box added in the review (`a`) and every resample (`s`)
-#'   adds prototypes to this memory, which is carried from image to image; when it is
-#'   full, the most redundant prototypes are dropped (farthest-point sampling by cosine
-#'   similarity), so the memory keeps one prototype per distinct appearance. On each
-#'   image only the 8 prototypes most similar to that image (plus any exemplars clicked
-#'   on it) are used for matching, which keeps the cost of `feat_res` above 256 bounded
-#'   and prevents prototypes learned on one background from producing false positives on
-#'   another. This lets one session cover photographs taken on different backgrounds
-#'   (e.g., soil, white and blue paper): after resampling once on each background, later
-#'   images of any of them are labeled from memory. Resampling (`s`) asks for new
-#'   exemplar clicks and keeps the existing memory. Defaults to `48`.
+#'   Every exemplar clicked and every box added in the review (`a`) adds prototypes to
+#'   this memory, which is carried from image to image; when it is full, the most
+#'   redundant prototypes are dropped (farthest-point sampling by cosine similarity), so
+#'   the memory keeps one prototype per distinct appearance. On each image only the 8
+#'   prototypes most similar to that image (plus any exemplars clicked on it) are used
+#'   for matching, which keeps the cost of `feat_res` above 256 bounded. Defaults to `8`: a
+#'   larger memory keeps more appearances, but every prototype is a candidate for matching,
+#'   so it also raises the chance of false positives.
+#' @param keep_memory Logical. What resampling (`s`) does to the PerSAM prototype memory.
+#'   `FALSE` (default) clears it: the new exemplar clicks start a new memory, which suits
+#'   images that differ from the earlier ones (a new background, lighting or object
+#'   size), since prototypes learned there may lower recall on the new images. `TRUE`
+#'   adds the new prototypes to the existing memory, so one session can cover
+#'   photographs taken on alternating backgrounds (e.g., soil, white and blue paper)
+#'   without clicking again when a background comes back; with a large memory,
+#'   precision can drop and a higher threshold (`t 0.75`) may be needed.
 #' @param ... Additional arguments passed directly to [analyze_objects()] when
 #'   `model = NULL` and `annotations = "auto"` (e.g. `index = "B"`, `watershed = TRUE`, `tolerance = 1`).
 #'
@@ -450,11 +455,13 @@ yolo_dataset_export <- function(img,
                                 as_job = FALSE,
                                 verbose = TRUE,
                                 annotation_log = FALSE,
-                                max_prototypes = 48L,
+                                max_prototypes = 8L,
+                                keep_memory = FALSE,
                                 ...) {
   dots <- list(...)
   if ("as_job" %in% names(dots)) as_job <- isTRUE(dots$as_job)
   max_prototypes <- max(1L, as.integer(max_prototypes[1]))
+  keep_memory <- isTRUE(keep_memory)
 
   is_fewshot_obj <- function(x) {
     inherits(x, "yolo_fewshot_model") ||
@@ -1146,10 +1153,12 @@ yolo_dataset_export <- function(img,
               img_eff$infer_sec <- img_eff$infer_sec + as.numeric(rev$stats$infer_sec)
             }
             if (identical(rev$action, "resample")) {
-              # Resampling asks for new exemplar clicks on this image but keeps the
-              # prototype memory: the new prototypes are added to it, so what was
-              # learned on other backgrounds is still there when they come back.
+              # Resampling asks for new exemplar clicks on this image. With
+              # keep_memory = FALSE (default) the prototype memory is cleared and the
+              # new clicks start a new one; with TRUE the new prototypes are added to
+              # it, so what was learned on other backgrounds is kept.
               img_eff$resamples <- img_eff$resamples + 1L
+              if (!keep_memory) accumulated_prototypes_list[cl_idx] <- list(NULL)
               cached_pts_list[cl_idx] <- list(NULL)
               curr_pts <- NULL
               force_prompt <- TRUE

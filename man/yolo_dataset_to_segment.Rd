@@ -14,14 +14,16 @@ yolo_dataset_to_segment(
   min_area = 15,
   fill_hull = TRUE,
   box_margin = 0.05,
+  crop = "auto",
   copy = TRUE,
-  engine = c("cpu", "gpu"),
+  engine = c("auto", "gpu", "cpu"),
   device_id = -1,
   batch_size = 16L,
   overwrite = FALSE,
   resume = FALSE,
   as_job = FALSE,
   verbose = TRUE,
+  method = c("auto", "sam", "threshold"),
   ...
 )
 
@@ -33,14 +35,16 @@ yolo_dataset_detect_to_segment(
   min_area = 15,
   fill_hull = TRUE,
   box_margin = 0.05,
+  crop = "auto",
   copy = TRUE,
-  engine = c("cpu", "gpu"),
+  engine = c("auto", "gpu", "cpu"),
   device_id = -1,
   batch_size = 16L,
   overwrite = FALSE,
   resume = FALSE,
   as_job = FALSE,
   verbose = TRUE,
+  method = c("auto", "sam", "threshold"),
   ...
 )
 
@@ -52,14 +56,16 @@ yolo_dataset_det_to_seg(
   min_area = 15,
   fill_hull = TRUE,
   box_margin = 0.05,
+  crop = "auto",
   copy = TRUE,
-  engine = c("cpu", "gpu"),
+  engine = c("auto", "gpu", "cpu"),
   device_id = -1,
   batch_size = 16L,
   overwrite = FALSE,
   resume = FALSE,
   as_job = FALSE,
   verbose = TRUE,
+  method = c("auto", "sam", "threshold"),
   ...
 )
 }
@@ -79,9 +85,20 @@ Defaults to \code{paste0(basename(dir_path), "_seg")}.}
 
 \item{box_margin}{Safety margin (padding proportion) added around bounding boxes before segmenting with Meta SAM 2.1 (e.g. 0.05 expands 5\% on each side). Prevents masks from cutting off object borders. Defaults to \code{0.05} (5\%).}
 
+\item{crop}{Segmentation of small objects. SAM 2.1 returns one 256 x 256 mask for the
+whole image, so an object that spans few of its cells gets a coarse outline (a 50 px
+object in a 1920 px image spans about 7 cells). With \code{"auto"} (default), when the
+median box spans fewer than 20 cells, boxes are grouped into tight crops (~12 times
+the median box side) and SAM 2.1 runs on each crop holding boxes, giving crisp
+outlines with far fewer encoder passes. \code{TRUE} forces cropping and \code{FALSE} turns it off.}
+
 \item{copy}{Logical. Whether to copy image files to \code{out_dir} (default: \code{TRUE}).}
 
-\item{engine}{Execution engine: \code{"cpu"} (default) or \code{"gpu"}.}
+\item{engine}{Execution engine for SAM 2.1: \code{"auto"} (default; automatically selects \code{"gpu"}
+when a GPU execution provider such as DirectML, CUDA, TensorRT or CoreML is available,
+and falls back to \code{"cpu"} otherwise), \code{"gpu"}, or \code{"cpu"}. Note that GPU acceleration
+depends on compatible hardware and ONNX Runtime provider support; unsupported GPUs or
+excessively large batch sizes can reduce performance due to memory transfers or casting.}
 
 \item{device_id}{GPU device ID (default: \code{-1}).}
 
@@ -98,6 +115,12 @@ box in a batch, so larger batches run out of fast GPU memory. In one test (Direc
 \item{as_job}{Logical. If \code{TRUE} and running inside RStudio, runs the conversion as an RStudio Background Job (default: \code{FALSE}).}
 
 \item{verbose}{Logical. Whether to display progress messages (default: \code{TRUE}).}
+
+\item{method}{Hybrid segmentation strategy: \code{"auto"} (default; uses instant pixel-exact
+local border-contrast Otsu segmentation on isolated objects over uniform high-contrast
+backgrounds and batches all touching/crowded or complex-background objects into SAM 2.1),
+\code{"sam"} (always runs SAM 2.1 on every box), or \code{"threshold"} (forces local border-contrast
+Otsu with SAM 2.1 fallback).}
 
 \item{...}{Additional arguments. Legacy parameters such as \code{parallel} or \code{workers} are gracefully ignored with an informative notice.}
 }
