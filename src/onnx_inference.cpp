@@ -2806,7 +2806,8 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
                                int device_id = -1,
                                Rcpp::Nullable<Rcpp::List> precomputed_prototypes = R_NilValue,
                                int max_prototypes = 48,
-                               int max_active = 8) {
+                               int max_active = 8,
+                               bool use_negatives = false) {
   // The SAM 2.1 Hiera backbone has been reported to trigger DirectML driver faults
   // (DXGI_ERROR_DEVICE_HUNG 887A0006) in its hierarchical attention / mask-downscaling
   // kernels on some driver and runtime combinations, which takes down the whole R
@@ -2906,9 +2907,23 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
   std::vector<std::vector<float>> carried_prototypes;
   std::vector<std::vector<float>> carried_prototypes_hr0;
   std::vector<DenseExemplarKernel> carried_dense_kernels;
+  // Negative (background) prototypes carried over from previous images. They are
+  // kept apart from the positive bank: they only lower the score of cells that look
+  // more like a learned background than like the object (see step 4).
+  std::vector<std::vector<float>> carried_negatives;
 
   if (precomputed_prototypes.isNotNull()) {
     Rcpp::List p_list(precomputed_prototypes.get());
+    if (p_list.containsElementNamed("negative") && !Rf_isNull(p_list["negative"])) {
+      Rcpp::List neg_list = p_list["negative"];
+      int max_to_load = std::min((int)neg_list.size(), std::max(1, max_prototypes));
+      for (int i = 0; i < max_to_load; ++i) {
+        if (Rf_isNull(neg_list[i])) continue;
+        Rcpp::NumericVector nv = neg_list[i];
+        if (nv.size() != 256) continue;
+        carried_negatives.push_back(std::vector<float>(nv.begin(), nv.end()));
+      }
+    }
     if (p_list.containsElementNamed("semantic")) {
       Rcpp::List sem_list = p_list["semantic"];
       int max_to_load = std::min((int)sem_list.size(), std::max(1, max_prototypes));
@@ -2983,7 +2998,13 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
     num_exemplars = 1;
   }
 
+  // Coverage of each 64x64 embedding cell by each exemplar's mask (0..1), kept to build
+  // the negative prototypes once every exemplar of this image is known. Empty when
+  // the decoder failed for that exemplar.
+  std::vector<std::vector<float>> exemplar_cov;
+
   if (num_exemplars > 0) {
+    exemplar_cov.assign((size_t)num_exemplars, std::vector<float>());
     for (int ex = 0; ex < num_exemplars; ++ex) {
     float px = (float)(exemplar_x[ex] / orig_w * 1024.0);
     float py = (float)(exemplar_y[ex] / orig_h * 1024.0);
@@ -3072,7 +3093,15 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
         exemplar_areas.push_back(50.0f);
       }
 
-      // Extract 256-D semantic prototype from 64x64 embed
+      // Extract 256-D semantic prototype from 64x64 embed.
+      // Each embedding cell sees a 16x16 px patch (and a wider receptive field), so the
+      // cells on the rim of the mask mix object and background. Averaging them in made
+      // the prototype partly describe the background it was clicked on, which then fired
+      // on that background in later images. The prototype is therefore taken from the
+      // interior of the mask (cells fully covered whose 8 neighbours are at least half
+      // covered, i.e. the mask eroded by one cell). Small objects with no interior cell
+      // fall back to the half-covered cells and then to the previous rule (> 10%).
+      std::vector<float> cov(4096, 0.0f);
       for (int r = 0; r < 64; ++r) {
         for (int k = 0; k < 64; ++k) {
           float w = 0.0f;
@@ -3083,8 +3112,29 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
               }
             }
           }
-          w /= 16.0f;
-          if (w > 0.1f) {
+          cov[(size_t)r * 64 + k] = w / 16.0f;
+        }
+      }
+      exemplar_cov[(size_t)ex] = cov;
+      for (int pass = 0; pass < 3 && total_weight <= 0.0f; ++pass) {
+        for (int r = 0; r < 64; ++r) {
+          for (int k = 0; k < 64; ++k) {
+            const float w = cov[(size_t)r * 64 + k];
+            bool use_cell;
+            if (pass == 0) {
+              use_cell = (w >= 0.999f);
+              for (int nr = r - 1; use_cell && nr <= r + 1; ++nr) {
+                for (int nk = k - 1; nk <= k + 1; ++nk) {
+                  if (nr < 0 || nr > 63 || nk < 0 || nk > 63) continue;  // image border
+                  if (cov[(size_t)nr * 64 + nk] < 0.5f) { use_cell = false; break; }
+                }
+              }
+            } else if (pass == 1) {
+              use_cell = (w >= 0.5f);
+            } else {
+              use_cell = (w > 0.1f);
+            }
+            if (!use_cell) continue;
             total_weight += w;
             size_t cell_offset = (size_t)r * 64 + k;
             for (int c = 0; c < 256; ++c) {
@@ -3328,6 +3378,102 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
     }
   }
 
+  // Inverse norm of every 64x64 embedding cell, shared by the negative extraction and
+  // by the relevance score used to pick the active prototypes.
+  std::vector<float> cell_inv_norm(4096, 0.0f);
+  for (int cell = 0; cell < 4096; ++cell) {
+    float sq = 0.0f;
+    for (int c = 0; c < 256; ++c) {
+      float v = embed_data[(size_t)c * 4096 + cell];
+      sq += v * v;
+    }
+    cell_inv_norm[cell] = (sq > 1e-16f) ? 1.0f / std::sqrt(sq) : 0.0f;
+  }
+  auto cell_cos = [&](const std::vector<float>& pv, int cell) -> float {
+    float dot = 0.0f;
+    for (int c = 0; c < 256; ++c) dot += pv[c] * embed_data[(size_t)c * 4096 + cell];
+    return dot * cell_inv_norm[cell];
+  };
+
+  // 3b. Negative (background) prototypes. For each clicked exemplar, the background is
+  // sampled in a ring around its mask: cells inside a box padded by half the object
+  // size (at least 2 cells) that are neither covered by nor adjacent to any exemplar
+  // mask of this image. Cells that look as much like the object as the exemplar's own
+  // mask does are skipped, because in crowded scenes the ring also holds other,
+  // unclicked instances of the class. The remaining cells are
+  // averaged into one unit-norm vector per exemplar. A negative that is nearly the
+  // same as the positive (cosine >= 0.95) carries no information and is dropped.
+  std::vector<std::vector<float>> new_negatives;
+  if (use_negatives && !exemplar_cov.empty()) {
+    std::vector<unsigned char> near_obj(4096, 0);
+    for (const auto& cv : exemplar_cov) {
+      if (cv.size() != 4096) continue;
+      for (int r = 0; r < 64; ++r) {
+        for (int k = 0; k < 64; ++k) {
+          if (cv[(size_t)r * 64 + k] <= 0.0f) continue;
+          for (int nr = std::max(0, r - 1); nr <= std::min(63, r + 1); ++nr)
+            for (int nk = std::max(0, k - 1); nk <= std::min(63, k + 1); ++nk)
+              near_obj[(size_t)nr * 64 + nk] = 1;
+        }
+      }
+    }
+    for (size_t ex = 0; ex < exemplar_cov.size() && ex < exemplar_prototypes.size(); ++ex) {
+      const std::vector<float>& cv = exemplar_cov[ex];
+      if (cv.size() != 4096) continue;
+      int r_min = 64, r_max = -1, k_min = 64, k_max = -1;
+      for (int r = 0; r < 64; ++r) {
+        for (int k = 0; k < 64; ++k) {
+          if (cv[(size_t)r * 64 + k] > 0.0f) {
+            r_min = std::min(r_min, r); r_max = std::max(r_max, r);
+            k_min = std::min(k_min, k); k_max = std::max(k_max, k);
+          }
+        }
+      }
+      if (r_max < 0) continue;
+      const int extent = std::max(r_max - r_min + 1, k_max - k_min + 1);
+      const int pad = std::max(2, (int)std::ceil(0.5 * extent));
+      const std::vector<float>& pos = exemplar_prototypes[ex];
+      // "Looks like the object" is judged against the exemplar itself: the median cosine
+      // between its prototype and the cells its mask covers fully (half-covered cells
+      // when none is), minus 0.05, and never below sim_threshold. Rim cells are left out
+      // because they mix in the background and would pull the reference down. A
+      // background that resembles the object but less than the object resembles itself
+      // is therefore still learned as a negative.
+      std::vector<float> own;
+      for (int pass = 0; pass < 2 && own.empty(); ++pass) {
+        const float min_cov = (pass == 0) ? 0.999f : 0.5f;
+        for (int cell = 0; cell < 4096; ++cell) {
+          if (cv[cell] >= min_cov && cell_inv_norm[cell] > 0.0f) own.push_back(cell_cos(pos, cell));
+        }
+      }
+      float obj_cut = (float)sim_threshold;
+      if (!own.empty()) {
+        std::nth_element(own.begin(), own.begin() + own.size() / 2, own.end());
+        obj_cut = std::max(obj_cut, own[own.size() / 2] - 0.05f);
+      }
+      std::vector<float> neg(256, 0.0f);
+      int n_cells = 0;
+      for (int r = std::max(0, r_min - pad); r <= std::min(63, r_max + pad); ++r) {
+        for (int k = std::max(0, k_min - pad); k <= std::min(63, k_max + pad); ++k) {
+          const int cell = r * 64 + k;
+          if (near_obj[cell] || cell_inv_norm[cell] <= 0.0f) continue;
+          if (cell_cos(pos, cell) >= obj_cut) continue;
+          for (int c = 0; c < 256; ++c) neg[c] += embed_data[(size_t)c * 4096 + cell];
+          ++n_cells;
+        }
+      }
+      if (n_cells < 4) continue;
+      float nsq = 0.0f;
+      for (int c = 0; c < 256; ++c) nsq += neg[c] * neg[c];
+      if (nsq <= 1e-16f) continue;
+      const float inv = 1.0f / std::sqrt(nsq);
+      float pn = 0.0f;
+      for (int c = 0; c < 256; ++c) { neg[c] *= inv; pn += neg[c] * pos[c]; }
+      if (pn >= 0.95f) continue;
+      new_negatives.push_back(neg);
+    }
+  }
+
   // Prototype bank and active set. The bank is this image's own exemplars followed by
   // every prototype carried over from previous images (up to `max_prototypes`, which R
   // compacts by farthest-point sampling), and it is what gets returned, so the memory
@@ -3356,15 +3502,6 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
     for (size_t i = n_new; i < n_bank; ++i) cand.push_back((int)i);
     const size_t n_free = active_cap - active_idx.size();
     if (cand.size() > n_free) {
-      std::vector<float> cell_inv_norm(4096, 0.0f);
-      for (int cell = 0; cell < 4096; ++cell) {
-        float sq = 0.0f;
-        for (int c = 0; c < 256; ++c) {
-          float v = embed_data[(size_t)c * 4096 + cell];
-          sq += v * v;
-        }
-        cell_inv_norm[cell] = (sq > 1e-16f) ? 1.0f / std::sqrt(sq) : 0.0f;
-      }
       const size_t top_k = 32;
       std::vector<float> cand_score(cand.size(), -1.0f);
       #pragma omp parallel for schedule(static)
@@ -3411,7 +3548,49 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
       exemplar_dense_kernels.push_back(bank_dense[i]);
   }
 
+  // Negative bank (this image's first, then the carried ones) and its active set: the
+  // negatives of this image plus the carried negatives most present in it, scored like
+  // the positives (mean of the top-32 cosines over the grid), up to max_active.
+  std::vector<std::vector<float>> bank_neg = new_negatives;
+  for (size_t i = 0; i < carried_negatives.size(); ++i) bank_neg.push_back(carried_negatives[i]);
+  std::vector<std::vector<float>> active_negatives;
+  if (use_negatives && !bank_neg.empty()) {
+    const size_t n_new_neg = new_negatives.size();
+    for (size_t i = 0; i < n_new_neg && active_negatives.size() < active_cap; ++i)
+      active_negatives.push_back(bank_neg[i]);
+    if (active_negatives.size() < active_cap && bank_neg.size() > n_new_neg) {
+      const size_t n_cand = bank_neg.size() - n_new_neg;
+      std::vector<float> score(n_cand, -1.0f);
+      const size_t top_k = 32;
+      #pragma omp parallel for schedule(static)
+      for (int ci = 0; ci < (int)n_cand; ++ci) {
+        const std::vector<float>& nv = bank_neg[n_new_neg + (size_t)ci];
+        std::vector<float> sims(4096);
+        for (int cell = 0; cell < 4096; ++cell) sims[cell] = cell_cos(nv, cell);
+        std::partial_sort(sims.begin(), sims.begin() + top_k, sims.end(), std::greater<float>());
+        float acc = 0.0f;
+        for (size_t k = 0; k < top_k; ++k) acc += sims[k];
+        score[ci] = acc / (float)top_k;
+      }
+      std::vector<int> ord(n_cand);
+      for (size_t k = 0; k < n_cand; ++k) ord[k] = (int)k;
+      std::stable_sort(ord.begin(), ord.end(), [&](int a, int b) { return score[a] > score[b]; });
+      for (size_t k = 0; k < n_cand && active_negatives.size() < active_cap; ++k)
+        active_negatives.push_back(bank_neg[n_new_neg + (size_t)ord[k]]);
+    }
+  }
+  const int num_negs = (int)active_negatives.size();
+
   // 4. Compute Cosine Similarity Heatmap with Multi-Prototype Max-Pooling (64x64 base):
+  // the score of a cell is its highest cosine with the active (positive) prototypes.
+  // When negative prototypes are active, a cell that is closer to a learned background
+  // than to the object is pushed down by four times the excess,
+  // score = pos - 4 * max(0, neg - pos), so it falls below sim_threshold instead of
+  // being proposed. Cells that look more like the object than like any background keep
+  // their score unchanged. With a factor of 1 a background almost as similar to the
+  // object as the object itself (cosine ~0.9) still crossed the threshold in synthetic
+  // tests; 4 removed it without dropping any object cell.
+  const float kNegPenalty = 4.0f;
   std::vector<float> sim_grid(64 * 64, 0.0f);
   int num_protos = (int)exemplar_prototypes.size();
 
@@ -3438,6 +3617,19 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
           if (sim > max_sim) {
             max_sim = sim;
           }
+        }
+        if (num_negs > 0) {
+          float max_neg = -1.0f;
+          for (int q = 0; q < num_negs; ++q) {
+            float dot = 0.0f;
+            const float* n_vec = active_negatives[q].data();
+            for (int c = 0; c < 256; ++c) {
+              dot += n_vec[c] * embed_data[(size_t)c * 4096 + cell_offset];
+            }
+            float sim = dot / cell_norm;
+            if (sim > max_neg) max_neg = sim;
+          }
+          if (max_neg > max_sim) max_sim -= kNegPenalty * (max_neg - max_sim);
         }
       } else {
         max_sim = 0.0f;
@@ -4346,10 +4538,17 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
       Rcpp::Named("tmpl_std") = dk.tmpl_std
     );
   }
+  // Negative bank (this image's negatives first, then the carried ones), compacted in R
+  // to max_prototypes like the positives.
+  Rcpp::List neg_ret(bank_neg.size());
+  for (size_t i = 0; i < bank_neg.size(); ++i) {
+    neg_ret[i] = Rcpp::wrap(bank_neg[i]);
+  }
   ret_protos = Rcpp::List::create(
     Rcpp::Named("semantic") = sem_ret,
     Rcpp::Named("hr0") = hr0_ret,
     Rcpp::Named("dense") = dense_ret,
+    Rcpp::Named("negative") = neg_ret,
     Rcpp::Named("avg_area") = avg_ex_area,
     Rcpp::Named("min_area") = min_ex_area,
     Rcpp::Named("max_area") = max_ex_area
@@ -4363,6 +4562,266 @@ Rcpp::List run_sam2_persam_cpp(Rcpp::NumericVector tensor_vec,
     Rcpp::Named("similarity_map") = sim_mat,
     Rcpp::Named("prototypes") = ret_protos,
     Rcpp::Named("active_prototypes") = Rcpp::IntegerVector(active_idx.begin(), active_idx.end()) + 1
+  );
+}
+
+// Negative (background) PerSAM prototypes from a reviewed image, built once every object
+// on it is known. Boxes are in original image pixels (columns xmin, ymin, xmax, ymax);
+// the SAM 2.1 input is the image stretched to 1024 x 1024, so a pixel maps to the 64 x 64
+// embedding grid by x / orig_w * 64 (column) and y / orig_h * 64 (row).
+//
+// * `removed_boxes` are proposals the user deleted in the review: confirmed false
+//   positives, i.e. the background the model actually confused with the object. Each
+//   gives one negative, averaged over its cells that do not touch an object.
+// * The ring is the background around the objects: every object box is padded by its
+//   own size (at least 2 cells) and only cells that do not touch any object box (boxes
+//   grown by `gap` cells) and are not inside a removed box are kept. The ring cells of
+//   the whole image are pooled and grouped by spherical k-means into at most
+//   `max_clusters` negatives, so a background made of several materials (paper, shadow,
+//   soil, a ruler) keeps one prototype per material instead of one blurred average.
+//
+// A negative whose cosine with any positive prototype is >= 0.95 is dropped: it is
+// indistinguishable from the object and would only suppress true instances. The
+// encoder output comes from the shared feature cache, so on an image that PerSAM has
+// just processed this costs no backbone run.
+// [[Rcpp::export]]
+Rcpp::List persam_background_prototypes_cpp(Rcpp::NumericVector tensor_vec,
+                                            double orig_w,
+                                            double orig_h,
+                                            std::string encoder_path,
+                                            std::string lib_path,
+                                            Rcpp::NumericMatrix object_boxes,
+                                            Rcpp::NumericMatrix removed_boxes,
+                                            Rcpp::List positives,
+                                            int gap = 1,
+                                            int max_clusters = 3,
+                                            int num_threads = 0,
+                                            bool use_gpu = false,
+                                            int device_id = -1) {
+  const OrtApi* ort = get_ort_api(lib_path);
+  CachedSession cs_enc = get_or_create_cached_session(ort, encoder_path, num_threads, use_gpu, device_id);
+
+  size_t total_img_floats = 1 * 3 * 1024 * 1024;
+  std::vector<float> img_values;
+  sexp_to_float(tensor_vec, img_values, total_img_floats);
+
+  OrtRunOptions* run_options = NULL;
+  (void)ort->CreateRunOptions(&run_options);
+  (void)ort->RunOptionsSetRunLogSeverityLevel(run_options, ORT_LOGGING_LEVEL_ERROR);
+  OrtValue* enc_outputs[3] = { NULL, NULL, NULL };
+  OrtValue* input_img_tensor = NULL;
+  std::string enc_err;
+  if (!sam2_encode_cached(ort, cs_enc.session, cs_enc.mem_info, run_options, encoder_path,
+                          img_values, enc_outputs, &input_img_tensor, &enc_err)) {
+    ort->ReleaseRunOptions(run_options);
+    if (input_img_tensor) ort->ReleaseValue(input_img_tensor);
+    Rcpp::stop("SAM 2.1 Encoder Run failed: " + enc_err);
+  }
+  float* embed_data = NULL;
+  (void)ort->GetTensorMutableData(enc_outputs[2], (void**)&embed_data);
+
+  // Copy what is needed and release the ONNX values right away, so that no R error
+  // raised below can leak them.
+  std::vector<float> embed(embed_data, embed_data + (size_t)256 * 4096);
+  ort->ReleaseRunOptions(run_options);
+  if (input_img_tensor) ort->ReleaseValue(input_img_tensor);
+  for (int i = 0; i < 3; ++i) if (enc_outputs[i]) ort->ReleaseValue(enc_outputs[i]);
+
+  std::vector<float> inv_norm(4096, 0.0f);
+  for (int cell = 0; cell < 4096; ++cell) {
+    float sq = 0.0f;
+    for (int c = 0; c < 256; ++c) {
+      float v = embed[(size_t)c * 4096 + cell];
+      sq += v * v;
+    }
+    inv_norm[cell] = (sq > 1e-16f) ? 1.0f / std::sqrt(sq) : 0.0f;
+  }
+
+  std::vector<std::vector<float>> pos;
+  for (int i = 0; i < positives.size(); ++i) {
+    if (Rf_isNull(positives[i])) continue;
+    Rcpp::NumericVector pv = positives[i];
+    if (pv.size() != 256) continue;
+    std::vector<float> v(pv.begin(), pv.end());
+    float sq = 0.0f;
+    for (float x : v) sq += x * x;
+    if (sq <= 1e-16f) continue;
+    const float inv = 1.0f / std::sqrt(sq);
+    for (float& x : v) x *= inv;
+    pos.push_back(v);
+  }
+
+  // Box -> inclusive cell range on the 64 x 64 grid (row = y, column = x).
+  struct CellBox { int r0, r1, k0, k1; };
+  auto to_cells = [&](double xmin, double ymin, double xmax, double ymax, CellBox& cb) -> bool {
+    if (!(xmax > xmin) || !(ymax > ymin) || orig_w <= 0 || orig_h <= 0) return false;
+    cb.k0 = std::max(0, std::min(63, (int)std::floor(xmin / orig_w * 64.0)));
+    cb.k1 = std::max(0, std::min(63, (int)std::ceil(xmax / orig_w * 64.0) - 1));
+    cb.r0 = std::max(0, std::min(63, (int)std::floor(ymin / orig_h * 64.0)));
+    cb.r1 = std::max(0, std::min(63, (int)std::ceil(ymax / orig_h * 64.0) - 1));
+    if (cb.k1 < cb.k0) cb.k1 = cb.k0;
+    if (cb.r1 < cb.r0) cb.r1 = cb.r0;
+    return true;
+  };
+  auto read_boxes = [&](const Rcpp::NumericMatrix& m) {
+    std::vector<CellBox> out;
+    if (m.ncol() < 4) return out;
+    for (int i = 0; i < m.nrow(); ++i) {
+      CellBox cb;
+      if (to_cells(m(i, 0), m(i, 1), m(i, 2), m(i, 3), cb)) out.push_back(cb);
+    }
+    return out;
+  };
+  const std::vector<CellBox> objs = read_boxes(object_boxes);
+  const std::vector<CellBox> rems = read_boxes(removed_boxes);
+  const int g = std::max(0, gap);
+
+  // Cells that touch an object: every object box grown by `gap` cells.
+  std::vector<unsigned char> touch(4096, 0);
+  for (const CellBox& b : objs) {
+    for (int r = std::max(0, b.r0 - g); r <= std::min(63, b.r1 + g); ++r)
+      for (int k = std::max(0, b.k0 - g); k <= std::min(63, b.k1 + g); ++k)
+        touch[(size_t)r * 64 + k] = 1;
+  }
+  std::vector<unsigned char> in_removed(4096, 0);
+  for (const CellBox& b : rems) {
+    for (int r = b.r0; r <= b.r1; ++r)
+      for (int k = b.k0; k <= b.k1; ++k)
+        in_removed[(size_t)r * 64 + k] = 1;
+  }
+
+  auto mean_unit = [&](const std::vector<int>& cells, std::vector<float>& out) -> bool {
+    out.assign(256, 0.0f);
+    if (cells.empty()) return false;
+    for (int cell : cells) {
+      const float s = inv_norm[cell];
+      for (int c = 0; c < 256; ++c) out[c] += s * embed[(size_t)c * 4096 + cell];
+    }
+    float sq = 0.0f;
+    for (float x : out) sq += x * x;
+    if (sq <= 1e-16f) return false;
+    const float inv = 1.0f / std::sqrt(sq);
+    for (float& x : out) x *= inv;
+    return true;
+  };
+  auto like_object = [&](const std::vector<float>& v) -> bool {
+    for (const auto& p : pos) {
+      float d = 0.0f;
+      for (int c = 0; c < 256; ++c) d += p[c] * v[c];
+      if (d >= 0.95f) return true;
+    }
+    return false;
+  };
+
+  std::vector<std::vector<float>> negatives;
+  int n_removed_used = 0;
+  int n_removed_cells = 0;
+  for (const CellBox& b : rems) {
+    std::vector<int> cells;
+    for (int r = b.r0; r <= b.r1; ++r)
+      for (int k = b.k0; k <= b.k1; ++k) {
+        const int cell = r * 64 + k;
+        if (!touch[cell] && inv_norm[cell] > 0.0f) cells.push_back(cell);
+      }
+    std::vector<float> v;
+    if (!mean_unit(cells, v) || like_object(v)) continue;
+    negatives.push_back(v);
+    ++n_removed_used;
+    n_removed_cells += (int)cells.size();
+  }
+
+  // Ring around the objects, padded by each object's own size.
+  std::vector<unsigned char> in_ring(4096, 0);
+  for (const CellBox& b : objs) {
+    const int extent = std::max(b.r1 - b.r0 + 1, b.k1 - b.k0 + 1);
+    const int pad = std::max(2, extent);
+    for (int r = std::max(0, b.r0 - pad); r <= std::min(63, b.r1 + pad); ++r)
+      for (int k = std::max(0, b.k0 - pad); k <= std::min(63, b.k1 + pad); ++k)
+        in_ring[(size_t)r * 64 + k] = 1;
+  }
+  std::vector<int> ring;
+  for (int cell = 0; cell < 4096; ++cell) {
+    if (in_ring[cell] && !touch[cell] && !in_removed[cell] && inv_norm[cell] > 0.0f) ring.push_back(cell);
+  }
+
+  int n_clusters = 0;
+  const int min_cells = 4;
+  int k_req = std::min(std::max(1, max_clusters), (int)ring.size() / (2 * min_cells));
+  if ((int)ring.size() >= min_cells && k_req < 1) k_req = 1;
+  if (k_req >= 1) {
+    const int n = (int)ring.size();
+    auto cell_dot = [&](const std::vector<float>& cen, int cell) -> float {
+      float d = 0.0f;
+      for (int c = 0; c < 256; ++c) d += cen[c] * embed[(size_t)c * 4096 + cell];
+      return d * inv_norm[cell];
+    };
+    // Farthest-point initialisation (deterministic), then spherical k-means.
+    std::vector<std::vector<float>> cen;
+    std::vector<int> first(1, ring[0]);
+    std::vector<float> c0;
+    mean_unit(first, c0);
+    cen.push_back(c0);
+    std::vector<float> best(n, -2.0f);
+    while ((int)cen.size() < k_req) {
+      int far_i = -1;
+      float far_v = 2.0f;
+      for (int i = 0; i < n; ++i) {
+        best[i] = std::max(best[i], cell_dot(cen.back(), ring[i]));
+        if (best[i] < far_v) { far_v = best[i]; far_i = i; }
+      }
+      if (far_i < 0) break;
+      std::vector<int> one(1, ring[far_i]);
+      std::vector<float> ci;
+      if (!mean_unit(one, ci)) break;
+      cen.push_back(ci);
+    }
+    std::vector<int> assign(n, 0);
+    for (int it = 0; it < 15; ++it) {
+      bool changed = false;
+      for (int i = 0; i < n; ++i) {
+        int bi = 0;
+        float bv = -2.0f;
+        for (int j = 0; j < (int)cen.size(); ++j) {
+          const float d = cell_dot(cen[j], ring[i]);
+          if (d > bv) { bv = d; bi = j; }
+        }
+        if (assign[i] != bi) { changed = true; assign[i] = bi; }
+      }
+      for (int j = 0; j < (int)cen.size(); ++j) {
+        std::vector<int> members;
+        for (int i = 0; i < n; ++i) if (assign[i] == j) members.push_back(ring[i]);
+        std::vector<float> cj;
+        if (mean_unit(members, cj)) cen[j] = cj;
+      }
+      if (!changed && it > 0) break;
+    }
+    for (int j = 0; j < (int)cen.size(); ++j) {
+      std::vector<int> members;
+      for (int i = 0; i < n; ++i) if (assign[i] == j) members.push_back(ring[i]);
+      if ((int)members.size() < min_cells) continue;
+      std::vector<float> v;
+      if (!mean_unit(members, v) || like_object(v)) continue;
+      // k-means splits a uniform background into near-identical groups; keep one.
+      bool dup = false;
+      for (size_t q = negatives.size() - (size_t)n_clusters; q < negatives.size() && !dup; ++q) {
+        float d = 0.0f;
+        for (int c = 0; c < 256; ++c) d += negatives[q][c] * v[c];
+        dup = (d >= 0.95f);
+      }
+      if (dup) continue;
+      negatives.push_back(v);
+      ++n_clusters;
+    }
+  }
+
+  Rcpp::List neg_ret(negatives.size());
+  for (size_t i = 0; i < negatives.size(); ++i) neg_ret[i] = Rcpp::wrap(negatives[i]);
+  return Rcpp::List::create(
+    Rcpp::Named("negative") = neg_ret,
+    Rcpp::Named("n_removed") = n_removed_used,
+    Rcpp::Named("n_removed_cells") = n_removed_cells,
+    Rcpp::Named("n_ring_cells") = (int)ring.size(),
+    Rcpp::Named("n_ring_clusters") = n_clusters
   );
 }
 

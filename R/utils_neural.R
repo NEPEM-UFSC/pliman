@@ -4936,10 +4936,43 @@ image_remove_bg_dl <- function(img,
   )
 }
 
+# Farthest-point sampling by cosine distance over a list of numeric vectors: indices of
+# up to `k` vectors, starting from the first (the newest), each next one being the
+# farthest from those already picked. Falls back to the first `k` on malformed input.
+.fps_indices <- function(vec_list, k) {
+  n <- length(vec_list)
+  k <- min(n, as.integer(k))
+  if (k < 1L) return(integer(0))
+  if (n <= k) return(seq_len(n))
+  tryCatch({
+    mat <- do.call(cbind, vec_list)
+    if (!is.matrix(mat) || ncol(mat) != n) return(seq_len(k))
+    norms <- sqrt(colSums(mat^2))
+    norms[norms == 0] <- 1
+    dist_mat <- 1 - crossprod(sweep(mat, 2, norms, "/"))
+    selected <- integer(k)
+    selected[1] <- 1L
+    min_dists <- dist_mat[1, ]
+    if (k > 1L) {
+      for (i in 2:k) {
+        next_idx <- which.max(min_dists)
+        selected[i] <- next_idx
+        min_dists <- pmin(min_dists, dist_mat[next_idx, ])
+      }
+    }
+    selected
+  }, error = function(e) seq_len(k))
+}
+
 # Compact/prune visual prototypes using Farthest-Point Sampling (FPS) by cosine similarity
 .compact_prototypes <- function(proto, max_protos = 8L) {
   if (is.null(proto) || is.null(proto$semantic)) {
     return(proto)
+  }
+  # Negative (background) prototypes are a separate bank with its own size limit; they
+  # are not aligned with the positive ones, so they are compacted on their own.
+  if (!is.null(proto$negative) && length(proto$negative) > max_protos) {
+    proto$negative <- proto$negative[.fps_indices(proto$negative, max_protos)]
   }
   sem_list <- proto$semantic
   n <- length(sem_list)
@@ -4991,12 +5024,88 @@ image_remove_bg_dl <- function(img,
   })
 }
 
+# Negative (background) PerSAM prototypes of a reviewed image: one per removed proposal
+# (confirmed false positive) and up to `max_clusters` from the ring around the objects,
+# using only cells that do not touch any object box. `object_boxes` and `removed_boxes`
+# are data frames (or matrices) with xmin, ymin, xmax, ymax in image pixels; `positives`
+# is the list of positive semantic prototypes (negatives nearly equal to one of them are
+# dropped). The device policy is the one of .run_persam(), so the encoder features of an
+# image PerSAM has just processed are taken from the shared cache. Returns the list
+# returned by persam_background_prototypes_cpp() (element `negative`), or NULL.
+.persam_background_prototypes <- function(mat,
+                                          object_boxes = NULL,
+                                          removed_boxes = NULL,
+                                          positives = list(),
+                                          gap = 1L,
+                                          max_clusters = 3L,
+                                          engine = c("gpu", "cpu"),
+                                          sam_device = c("auto", "gpu", "cpu"),
+                                          device_id = -1,
+                                          threads = 0,
+                                          dir = pliman_model_dir()) {
+  engine <- match.arg(engine)
+  sam_device <- match.arg(sam_device)
+  as_box_mat <- function(b) {
+    if (is.null(b) || NROW(b) == 0L) return(matrix(numeric(0), ncol = 4))
+    if (is.data.frame(b) && all(c("xmin", "ymin", "xmax", "ymax") %in% names(b))) {
+      b <- b[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE]
+    }
+    m <- matrix(as.numeric(as.matrix(b)[, 1:4, drop = FALSE]), ncol = 4)
+    m[stats::complete.cases(m), , drop = FALSE]
+  }
+  obj <- as_box_mat(object_boxes)
+  rem <- as_box_mat(removed_boxes)
+  if (nrow(obj) == 0L && nrow(rem) == 0L) return(NULL)
+
+  want_gpu <- switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu"))
+  if (isTRUE(want_gpu) && .Platform$OS.type != "windows") want_gpu <- FALSE
+  use_gpu <- isTRUE(want_gpu)
+  eng <- if (use_gpu) "gpu" else "cpu"
+  dir <- pliman_model_dir(dir)
+  lib_file <- pliman_onnx_lib_path(engine = eng)
+  if (is.null(lib_file) || !file.exists(lib_file)) return(NULL)
+  sam_enc <- .resolve_sam_encoder(dir, use_gpu)
+  if (!file.exists(sam_enc)) return(NULL)
+
+  dims <- dim(mat)
+  sam_tensor <- .preprocess_nchw(mat, target_size = 1024L,
+                                mean = c(0.485, 0.456, 0.406),
+                                std = c(0.229, 0.224, 0.225),
+                                letterbox = FALSE)
+  pos <- Filter(function(v) is.numeric(v) && length(v) == 256L, as.list(positives))
+  run <- function(gpu, lib) {
+    persam_background_prototypes_cpp(
+      tensor_vec = sam_tensor,
+      orig_w = as.double(dims[1]),
+      orig_h = as.double(dims[2]),
+      encoder_path = normalizePath(sam_enc, winslash = "/", mustWork = FALSE),
+      lib_path = normalizePath(lib, winslash = "/", mustWork = FALSE),
+      object_boxes = obj,
+      removed_boxes = rem,
+      positives = pos,
+      gap = as.integer(gap),
+      max_clusters = as.integer(max_clusters),
+      num_threads = as.integer(threads),
+      use_gpu = gpu,
+      device_id = as.integer(device_id)
+    )
+  }
+  tryCatch(run(use_gpu, lib_file), error = function(e) {
+    if (!use_gpu) return(NULL)
+    lib_cpu <- pliman_onnx_lib_path(engine = "cpu")
+    if (is.null(lib_cpu) || !file.exists(lib_cpu)) return(NULL)
+    sam_enc <<- .resolve_sam_encoder(dir, FALSE)
+    tryCatch(run(FALSE, lib_cpu), error = function(e2) NULL)
+  })
+}
+
 # PerSAM (Personalize Segment Anything) runner: segments all instances similar to visual exemplar(s)
 .run_persam <- function(mat,
                         exemplar_points = NULL,
                         precomputed_prototypes = NULL,
                         max_prototypes = 48L,
                         max_active = 8L,
+                        negative_prototypes = getOption("pliman.persam_negatives", FALSE),
                         sim_threshold = 0.70,
                         min_dist = 16,
                         iou_threshold = 0.5,
@@ -5167,7 +5276,8 @@ image_remove_bg_dl <- function(img,
       device_id = as.integer(device_id),
       precomputed_prototypes = precomputed_prototypes,
       max_prototypes = as.integer(max_prototypes),
-      max_active = as.integer(max_active)
+      max_active = as.integer(max_active),
+      use_negatives = isTRUE(negative_prototypes)
     )
   }, error = function(e) {
     if (isTRUE(use_gpu)) {
@@ -5193,7 +5303,8 @@ image_remove_bg_dl <- function(img,
         device_id = -1L,
         precomputed_prototypes = precomputed_prototypes,
         max_prototypes = as.integer(max_prototypes),
-        max_active = as.integer(max_active)
+        max_active = as.integer(max_active),
+        use_negatives = isTRUE(negative_prototypes)
       )
     } else {
       stop(e)
