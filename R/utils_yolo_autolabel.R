@@ -21,6 +21,37 @@
   inside
 }
 
+# Draws a label badge just above the edge `y_edge` of an object, starting at `x`: a
+# filled rectangle sized to the text (padding proportional to the text height) with the
+# text centred in it. Works with the y axis of plot(<Image>), which grows downward (there
+# strheight() is negative, and the old badges collapsed into a thin strip). A badge that
+# would leave the plot goes inside the object. `badge = FALSE` writes the text in `col`.
+.yolo_tag_badge <- function(x, y_edge, tag, col, cex = 0.7, badge = TRUE,
+                            text_col = "#FFFFFF", alpha = 0.90) {
+  if (!nzchar(tag) || !is.finite(x) || !is.finite(y_edge)) return(invisible(NULL))
+  usr <- graphics::par("usr")
+  up <- if (usr[4] < usr[3]) -1 else 1          # direction of "up" on screen in y units
+  tw <- abs(graphics::strwidth(tag, cex = cex, font = 2))
+  th <- abs(graphics::strheight(tag, cex = cex, font = 2))
+  pad_y <- 0.35 * th
+  pad_x <- 0.45 * th
+  bh <- th + 2 * pad_y
+  y0 <- y_edge
+  y1 <- y_edge + up * bh
+  if ((y1 - usr[4]) * up > 0) y1 <- y_edge - up * bh   # no room above: inside the object
+  x0 <- x
+  x1 <- x + tw + 2 * pad_x
+  if (x1 > max(usr[1:2])) { x0 <- x0 - (x1 - max(usr[1:2])); x1 <- max(usr[1:2]) }
+  if (isTRUE(badge)) {
+    graphics::rect(x0, min(y0, y1), x1, max(y0, y1),
+                   col = grDevices::adjustcolor(col, alpha.f = alpha), border = NA)
+    graphics::text(x0 + pad_x, (y0 + y1) / 2, labels = tag, col = text_col, cex = cex, font = 2, adj = c(0, 0.5))
+  } else {
+    graphics::text(x0 + pad_x, (y0 + y1) / 2, labels = tag, col = col, cex = cex, font = 2, adj = c(0, 0.5))
+  }
+  invisible(NULL)
+}
+
 .render_overlay_annotations <- function(boxes = NULL, polygons = NULL, cw, ch, alpha = 0.25, lwd = 1.5) {
   if (!is.null(polygons) && length(polygons) > 0L) {
     for (pi in seq_along(polygons)) {
@@ -42,11 +73,7 @@
       graphics::rect(bx$xmin, bx$ymin, bx$xmax, bx$ymax, border = "#555555", lwd = lwd, lty = "dotted")
       lbl_txt <- if (!is.null(bx$class_name) && nzchar(bx$class_name)) bx$class_name else if (!is.null(bx$label)) bx$label else ""
       if (nzchar(lbl_txt)) {
-        tw <- graphics::strwidth(lbl_txt, cex = 0.7)
-        th <- graphics::strheight(lbl_txt, cex = 0.7)
-        y_top <- max(th + 6, bx$ymin)
-        graphics::rect(bx$xmin, y_top - th - 4, bx$xmin + tw + 4, y_top, col = grDevices::adjustcolor("#444444", alpha.f = 0.75), border = NA)
-        graphics::text(bx$xmin + 2, y_top - 2, labels = lbl_txt, col = "#FFFFFF", cex = 0.65, font = 2, adj = c(0, 1))
+        .yolo_tag_badge(bx$xmin, bx$ymin, lbl_txt, col = "#444444", cex = 0.65, alpha = 0.75)
       }
     }
   }
@@ -86,10 +113,10 @@
 
   if (isTRUE(rainbow) && n_inst > 0L) {
     cols_border <- grDevices::rainbow(n_inst, s = 0.85, v = 0.95)
-    cols_poly <- grDevices::adjustcolor(cols_border, alpha.f = 0.40)
+    cols_poly <- grDevices::adjustcolor(cols_border, alpha.f = 0.55)
   } else {
     cols_border <- rep("#00FFCC", max(1L, n_inst))
-    cols_poly <- rep("#00FFCC55", max(1L, n_inst))
+    cols_poly <- rep("#00FFCC8C", max(1L, n_inst))
   }
 
   # 1. Draw segmentation polygons
@@ -101,7 +128,9 @@
         py <- poly[c(FALSE, TRUE)] * h
         cb <- cols_border[((i - 1L) %% length(cols_border)) + 1L]
         cp <- cols_poly[((i - 1L) %% length(cols_poly)) + 1L]
-        graphics::polygon(px, py, col = cp, border = cb, lwd = 2)
+        # filled polygon only: an outline hid the object's own edge, which is what
+        # the review has to judge
+        graphics::polygon(px, py, col = cp, border = NA)
       }
     }
   }
@@ -131,16 +160,7 @@
       tag <- paste(lbl_parts, collapse = " ")
 
       if (nzchar(tag)) {
-        tw <- graphics::strwidth(tag, cex = 0.7)
-        th <- graphics::strheight(tag, cex = 0.7)
-        y_top <- max(th + 6, bx$ymin)
-        if (isTRUE(badge)) {
-          bg_tag <- grDevices::adjustcolor(cb, alpha.f = 0.90)
-          graphics::rect(bx$xmin, y_top - th - 6, bx$xmin + tw + 6, y_top, col = bg_tag, border = NA)
-          graphics::text(bx$xmin + 3, y_top - 3, labels = tag, col = "#FFFFFF", cex = 0.7, font = 2, adj = c(0, 1))
-        } else {
-          graphics::text(bx$xmin + 3, y_top - 3, labels = tag, col = cb, cex = 0.7, font = 2, adj = c(0, 1))
-        }
+        .yolo_tag_badge(bx$xmin, bx$ymin, tag, col = cb, cex = 0.7, badge = badge)
       }
     }
   }
@@ -388,7 +408,7 @@
       cli::cli_bullets(c(
         "*" = paste0(cli::col_green("[Enter] / c"), ": Accept detections and proceed to {next_prompt}"),
         "*" = paste0(cli::col_green("r"), ": Remove false positives (click on masks/boxes, <Esc> when done); they become negative exemplars and the image is re-segmented"),
-        "*" = paste0(cli::col_green("e"), ": Click missed objects (1 click each, <Esc> when done); SAM 2.1 outlines them, they become positive exemplars and the image is re-segmented"),
+        "*" = paste0(cli::col_green("e"), ": Click missed objects (1 click each, <Esc> when done); the SAM 3 click decoder outlines each one from its click (SAM 2.1 when the click decoder file is missing), they become positive exemplars and the image is re-segmented"),
         "*" = paste0(cli::col_green("a"), ": Add missed boxes (2 opposite corners per box, <Esc> when done); they become positive exemplars and the image is re-segmented"),
         "*" = paste0(cli::col_green("t <val>"), ": Adjust confidence threshold (e.g. {.code t 0.50} or {.code t 0.30})"),
         "*" = paste0(cli::col_green("s"), ": Start over on this image (drop the exemplars added in this review)"),
@@ -576,8 +596,10 @@
       next
     }
 
-    # `e` (model = "sam3"): one click per missed object; SAM 2.1 turns each click into the
-    # object's box and outline, which are kept as annotations and used as positive exemplars.
+    # `e` (model = "sam3"): one click per missed object; SAM 2.1 (or the SAM 3 click decoder,
+    # on the cached SAM 3 features, when sam3_click_decoder*.onnx is installed) turns each
+    # click into the object's box and outline, which are kept as annotations and used as
+    # positive exemplars.
     if (is.function(rerun_fn) && ans %in% c("e", "exemplar", "click")) {
       cli::cli_alert_info("Click on each missed object (one click per object). Press <Esc> or right-click when finished.")
       clk <- tryCatch(graphics::locator(n = 64, type = "p", pch = 19, col = "#00FF66", cex = 1.3), error = function(e) NULL)
@@ -588,7 +610,7 @@
                               sam_device = if (identical(engine, "gpu")) "gpu" else "cpu",
                               device_id = device_id, verbose = FALSE),
         error = function(e) {
-          cli::cli_alert_warning("SAM 2.1 failed on the clicks: {conditionMessage(e)}")
+          cli::cli_alert_warning("The click conversion failed: {conditionMessage(e)}")
           NULL
         })
       rv_stats$infer_sec <- rv_stats$infer_sec + as.numeric(difftime(Sys.time(), t_inf, units = "secs"))
@@ -2617,16 +2639,7 @@ yolo_fewshot_predict <- function(model,
         tag <- paste(lbl_parts, collapse = " ")
 
         if (nzchar(tag)) {
-          tw <- graphics::strwidth(tag, cex = 0.8)
-          th <- graphics::strheight(tag, cex = 0.8)
-          y_top <- max(th + 6, df_b$ymin[r])
-          if (isTRUE(badge)) {
-            bg_tag <- grDevices::adjustcolor(cb, alpha.f = 0.90)
-            graphics::rect(df_b$xmin[r], y_top - th - 6, df_b$xmin[r] + tw + 6, y_top, col = bg_tag, border = NA)
-            graphics::text(df_b$xmin[r] + 3, y_top - 3, labels = tag, col = "#FFFFFF", cex = 0.8, font = 2, adj = c(0, 1))
-          } else {
-            graphics::text(df_b$xmin[r] + 3, y_top - 3, labels = tag, col = cb, cex = 0.8, font = 2, adj = c(0, 1))
-          }
+          .yolo_tag_badge(df_b$xmin[r], df_b$ymin[r], tag, col = cb, cex = 0.8, badge = badge)
         }
       }
     }
@@ -3508,16 +3521,7 @@ yolo_dataset_autolabel <- function(input_dir,
               tag <- paste(lbl_parts, collapse = " ")
 
               if (nzchar(tag)) {
-                tw <- graphics::strwidth(tag, cex = 0.8)
-                th <- graphics::strheight(tag, cex = 0.8)
-                y_top <- max(th + 6, df_b$ymin[r])
-                if (isTRUE(badge)) {
-                  bg_tag <- grDevices::adjustcolor(rev_border[r], alpha.f = 0.90)
-                  graphics::rect(df_b$xmin[r], y_top - th - 6, df_b$xmin[r] + tw + 6, y_top, col = bg_tag, border = NA)
-                  graphics::text(df_b$xmin[r] + 3, y_top - 3, labels = tag, col = "#FFFFFF", cex = 0.8, font = 2, adj = c(0, 1))
-                } else {
-                  graphics::text(df_b$xmin[r] + 3, y_top - 3, labels = tag, col = rev_border[r], cex = 0.8, font = 2, adj = c(0, 1))
-                }
+                .yolo_tag_badge(df_b$xmin[r], df_b$ymin[r], tag, col = rev_border[r], cex = 0.8, badge = badge)
               }
             }
           }
@@ -3819,16 +3823,7 @@ plot.yolo_fewshot_model <- function(x,
         tag <- paste(lbl_parts, collapse = " ")
 
         if (nzchar(tag)) {
-          tw <- graphics::strwidth(tag, cex = 0.8)
-          th <- graphics::strheight(tag, cex = 0.8)
-          y_top <- max(th + 6, df_b$ymin[r])
-          if (isTRUE(badge)) {
-            bg_tag <- grDevices::adjustcolor(cb, alpha.f = 0.90)
-            graphics::rect(df_b$xmin[r], y_top - th - 6, df_b$xmin[r] + tw + 6, y_top, col = bg_tag, border = NA)
-            graphics::text(df_b$xmin[r] + 3, y_top - 3, labels = tag, col = "#FFFFFF", cex = 0.8, font = 2, adj = c(0, 1))
-          } else {
-            graphics::text(df_b$xmin[r] + 3, y_top - 3, labels = tag, col = cb, cex = 0.8, font = 2, adj = c(0, 1))
-          }
+          .yolo_tag_badge(df_b$xmin[r], df_b$ymin[r], tag, col = cb, cex = 0.8, badge = badge)
         }
       }
     }
@@ -3978,11 +3973,7 @@ print.yolo_fewshot_model <- function(x, ...) {
           graphics::rect(cb$xmin, cb$ymin, cb$xmax, cb$ymax, border = col_cur, lwd = 2)
           graphics::points((cb$xmin + cb$xmax) / 2, (cb$ymin + cb$ymax) / 2, pch = 3, col = col_cur, cex = 1.1, lwd = 2)
           tag_txt <- paste0("#", ci, if (length(class_names) > 1L) paste0(" ", c_name) else "")
-          tw <- graphics::strwidth(tag_txt, cex = 0.75)
-          th <- graphics::strheight(tag_txt, cex = 0.75)
-          y_top <- max(th + 6, cb$ymin)
-          graphics::rect(cb$xmin, y_top - th - 5, cb$xmin + tw + 6, y_top, col = col_cur, border = NA)
-          graphics::text(cb$xmin + 3, y_top - 3, labels = tag_txt, col = "#FFFFFF", cex = 0.75, font = 2, adj = c(0, 1))
+          .yolo_tag_badge(cb$xmin, cb$ymin, tag_txt, col = col_cur, cex = 0.75, alpha = 1)
         }
       }
 
@@ -4050,11 +4041,7 @@ print.yolo_fewshot_model <- function(x, ...) {
         graphics::rect(bx_min, by_min, bx_max, by_max, border = col_cur, lwd = 2)
         graphics::points((bx_min + bx_max) / 2, (by_min + by_max) / 2, pch = 3, col = col_cur, cex = 1.1, lwd = 2)
         tag_txt <- paste0("#", length(cur_boxes), if (length(class_names) > 1L) paste0(" ", c_name) else "")
-        tw <- graphics::strwidth(tag_txt, cex = 0.75)
-        th <- graphics::strheight(tag_txt, cex = 0.75)
-        y_top <- max(th + 6, by_min)
-        graphics::rect(bx_min, y_top - th - 5, bx_min + tw + 6, y_top, col = col_cur, border = NA)
-        graphics::text(bx_min + 3, y_top - 3, labels = tag_txt, col = "#FFFFFF", cex = 0.75, font = 2, adj = c(0, 1))
+        .yolo_tag_badge(bx_min, by_min, tag_txt, col = col_cur, cex = 0.75, alpha = 1)
 
         if (isTRUE(verbose)) {
           cli::cli_alert_success("Box #{length(cur_boxes)} added: [{round(bx_min)}, {round(by_min)}, {round(bx_max)}, {round(by_max)}]")

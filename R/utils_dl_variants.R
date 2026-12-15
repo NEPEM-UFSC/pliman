@@ -121,31 +121,21 @@ print(n_wrapped)
 #'   fp16 text encoder (in INT8 it lost most detections). Select it with
 #'   `options(pliman.sam3_precision = "int8")`; it always runs on the CPU. Not built by
 #'   default: name it in `variant`.
-#' * `"sam3-fp16-lowvram"` -> updates `sam3_vision_encoder_fp16.onnx` in place via
-#'   `inst/python/chunk_sam3_attention.py` to split the four global self-attention layers
-#'   over 5,184 tokens into 24 query chunks (exact mathematical equivalence). Eliminates the
-#'   ~1.72 GB attention score/softmax spike so SAM 3 FP16 fits 4 GB GPUs (paired with
-#'   automatic exclusive GPU session switching in `run_sam3_cpp()` on DXGI budgets < 4800 MB).
-#'   Not built by default: name it in `variant`.
 #'
 #' @section Measured effect (hardware dependent):
 #' On an Intel i7-9750H (12 threads) with an NVIDIA GTX 1650 (4 GB VRAM, 3,345 MB DXGI
-#' budget), where unchunked SAM 3 FP16 crashed DirectML at `/neck/fpn_layers.1/proj2/Conv`
-#' and FP32 was the fastest SAM 2.1 encoder:
+#' budget), where FP32 was the fastest SAM 2.1 encoder:
 #'
-#' | | FP32 | INT8 | FP16 (unchunked) | FP16 (`sam3-fp16-lowvram`) |
-#' |---|---|---|---|---|
-#' | SAM 2.1 encoder, CPU | 2.31 s | 2.31 s (mask IoU 0.995) | 5.75 s | — |
-#' | SAM 2.1 encoder, DirectML | 0.36 s | 38 s, **wrong masks** | 36.7 s | — |
-#' | SAM 2.1 encoder, CUDA | 0.39 s | 4.65 s | 1.52 s | — |
-#' | Grounding DINO, CUDA | INT8: 3.2 s | | **1.75 s** | — |
-#' | Grounding DINO, DirectML | INT8: 0.8 s | | 14.5 s | — |
-#' | SAM 3 (1008 px, `soybean_touch`), DirectML | — | — | failed (OOM) | **~22–29 s** 1st call, **~1.5 s** cached (~1,155 MB VRAM) |
-#' | SAM 3 (1008 px, `soybean_touch`), CPU | ~24 s | ~17 s | ~41–52 s | ~41–52 s |
+#' | | FP32 | INT8 | FP16 |
+#' |---|---|---|---|
+#' | SAM 2.1 encoder, CPU | 2.31 s | 2.31 s (mask IoU 0.995) | 5.75 s |
+#' | SAM 2.1 encoder, DirectML | 0.36 s | 38 s, **wrong masks** | 36.7 s |
+#' | SAM 2.1 encoder, CUDA | 0.39 s | 4.65 s | 1.52 s |
+#' | Grounding DINO, CUDA | INT8: 3.2 s | | **1.75 s** |
+#' | Grounding DINO, DirectML | INT8: 0.8 s | | 14.5 s |
+#' | SAM 3 vision encoder, CPU | 24 s | **17 s** | 42 s |
+#' | SAM 3 vision encoder, DirectML | not tested | CPU only | failed (out of memory) |
 #'
-#' Speedups and memory savings depend on GPU architecture and available VRAM: on GPUs
-#' with native FP16 Tensor Cores (RTX 20xx and newer) and >= 6 GB VRAM, chunking is much
-#' faster and `low_vram` session switching is disabled automatically (`budget >= 4800 MB`).
 #' INT8 accelerates only on CPUs with VNNI/AMX instructions (recent Intel/AMD), so it is
 #' never used on the GPU (under DirectML it returned wrong masks). FP16 without native
 #' Tensor Cores can be slower than FP32 due to casting overhead. Measure on your own
@@ -153,8 +143,7 @@ print(n_wrapped)
 #' `onnx_clear_encoder_cache_cpp()`).
 #'
 #' @param variant One or more of `"sam2.1-encoder-int8"`, `"sam2.1-encoder-fp16"`,
-#'   `"groundingdino-fp16"`, `"sam3-int8"`, `"sam3-fp16-lowvram"` (the SAM 3 variants
-#'   only when named).
+#'   `"groundingdino-fp16"`, `"sam3-int8"` (the last one only when named).
 #' @param dir Model directory. Defaults to [pliman_model_dir()].
 #' @param overwrite Logical. Rebuild variants that already exist. Defaults to `FALSE`.
 #' @param dino_fp16_url Source of the FP16 Grounding DINO export.
@@ -181,7 +170,7 @@ pliman_build_model_variant <- function(variant = c("sam2.1-encoder-int8", "sam2.
     )
   }
   variant <- match.arg(variant, choices = c("sam2.1-encoder-int8", "sam2.1-encoder-fp16",
-                                             "groundingdino-fp16", "sam3-int8", "sam3-fp16-lowvram"),
+                                             "groundingdino-fp16", "sam3-int8"),
                        several.ok = TRUE)
   dir <- pliman_model_dir(dir)
   rows <- list()
@@ -190,15 +179,10 @@ pliman_build_model_variant <- function(variant = c("sam2.1-encoder-int8", "sam2.
       "sam2.1-encoder-int8" = file.path(dir, "sam2.1.encoder_int8.onnx"),
       "sam2.1-encoder-fp16" = file.path(dir, "sam2.1.encoder_fp16.onnx"),
       "groundingdino-fp16" = file.path(dir, "groundingdino-tiny_fp16.onnx"),
-      "sam3-int8" = file.path(dir, "sam3_vision_encoder_int8.onnx"),
-      "sam3-fp16-lowvram" = file.path(dir, "sam3_vision_encoder_fp16.onnx")
+      "sam3-int8" = file.path(dir, "sam3_vision_encoder_int8.onnx")
     )
     if (v == "sam3-int8") {
       rows[[v]] <- .build_sam3_int8(dir, overwrite = overwrite, verbose = verbose)
-      next
-    }
-    if (v == "sam3-fp16-lowvram") {
-      rows[[v]] <- .build_sam3_fp16_lowvram(dir, overwrite = overwrite, verbose = verbose)
       next
     }
     if (file.exists(out) && !isTRUE(overwrite)) {
@@ -272,36 +256,5 @@ pliman_build_model_variant <- function(variant = c("sam2.1-encoder-int8", "sam2.
     cli::cli_abort("Quantization produced no SAM 3 INT8 graphs in {.path {dir}}.")
   }
   data.frame(variant = "sam3-int8", path = outs[1], size_mb = round(sum(sizes) / 2^20, 1),
-             status = "built", stringsAsFactors = FALSE)
-}
-
-# SAM 3 FP16 Low-VRAM: rewrites the 4 global attention layers in sam3_vision_encoder_fp16.onnx
-# into 24 query chunks via inst/python/chunk_sam3_attention.py so it fits 4 GB GPUs.
-.build_sam3_fp16_lowvram <- function(dir, overwrite = FALSE, verbose = TRUE, chunks = 24L) {
-  vis_path <- file.path(dir, "sam3_vision_encoder_fp16.onnx")
-  old <- options(pliman.sam3_precision = "fp16")
-  on.exit(options(old), add = TRUE)
-  .sam3_download(dir = dir, verbose = verbose)
-  options(old)
-  if (.sam3_vision_attn_chunks(vis_path) >= 4L && !isTRUE(overwrite)) {
-    if (isTRUE(verbose)) cli::cli_alert_info("{.file {basename(vis_path)}} already has chunked attention (use {.code overwrite = TRUE} to rewrite).")
-    return(data.frame(variant = "sam3-fp16-lowvram", path = vis_path,
-                      size_mb = round(file.info(vis_path)$size / 2^20, 1),
-                      status = "already_exists", stringsAsFactors = FALSE))
-  }
-  script <- system.file("python", "chunk_sam3_attention.py", package = "pliman")
-  if (!nzchar(script)) cli::cli_abort("{.file chunk_sam3_attention.py} not found in the pliman installation.")
-  if (isTRUE(verbose)) {
-    cli::cli_progress_step("Rewriting SAM 3 FP16 global attention into {as.integer(chunks)} chunks for 4 GB GPUs...",
-                           msg_done = "Built SAM 3 FP16 low-VRAM encoder")
-  }
-  args <- c("--input", normalizePath(vis_path, winslash = "/"), "--chunks", as.character(as.integer(chunks)))
-  if (isTRUE(overwrite)) args <- c(args, "--force")
-  .run_variant_python(paste(readLines(script, warn = FALSE), collapse = "\n"), args, verbose = verbose)
-  if (.sam3_vision_attn_chunks(vis_path) < 4L) {
-    cli::cli_abort("Chunking did not tag {.file {basename(vis_path)}}.")
-  }
-  data.frame(variant = "sam3-fp16-lowvram", path = vis_path,
-             size_mb = round(file.info(vis_path)$size / 2^20, 1),
              status = "built", stringsAsFactors = FALSE)
 }

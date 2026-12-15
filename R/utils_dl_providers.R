@@ -161,6 +161,43 @@ pliman_gpu_provider <- function(provider = NULL,
          "onnxruntime.dll")
 }
 
+# Windows folders holding the NVIDIA libraries that the CUDA build of ONNX Runtime loads
+# (CUDA 12 runtime, cuBLAS, cuFFT and cuDNN 9), or NULL when one of them is missing.
+# Looked up in options(pliman.cuda_path), the PATH, the CUDA Toolkit and cuDNN installers,
+# and the PyTorch packages (torch/lib ships all of them).
+.cuda_runtime_dirs <- function() {
+  if (.Platform$OS.type != "windows") return(NULL)
+  hit <- .gpu_state$cuda_dirs
+  if (!is.null(hit) && all(dir.exists(hit))) return(hit)
+  py <- function(...) Sys.glob(file.path(..., "torch", "lib"))
+  local_app <- gsub("\\", "/", fixed = TRUE, Sys.getenv("LOCALAPPDATA"))
+  home <- gsub("\\", "/", fixed = TRUE, Sys.getenv("USERPROFILE"))
+  prog <- gsub("\\", "/", fixed = TRUE, Sys.getenv("ProgramFiles", "C:/Program Files"))
+  dirs <- c(
+    getOption("pliman.cuda_path"),
+    strsplit(Sys.getenv("PATH"), ";", fixed = TRUE)[[1]],
+    if (nzchar(Sys.getenv("CUDA_PATH"))) file.path(Sys.getenv("CUDA_PATH"), "bin"),
+    rev(Sys.glob(file.path(prog, "NVIDIA GPU Computing Toolkit/CUDA/v12*/bin"))),
+    rev(Sys.glob(file.path(prog, "NVIDIA/CUDNN/v9*/bin/12*"))),
+    py(local_app, "Programs/Python/Python*/Lib/site-packages"),
+    py(local_app, "Packages/PythonSoftwareFoundation.Python.*/LocalCache/local-packages/Python*/site-packages"),
+    py(gsub("\\", "/", fixed = TRUE, Sys.getenv("APPDATA")), "Python/Python*/site-packages"),
+    py(prog, "Python*/Lib/site-packages"),
+    py(home, c("miniconda3", "anaconda3", "miniforge3"), "Lib/site-packages"),
+    py(home, c("miniconda3", "anaconda3", "miniforge3"), "envs/*/Lib/site-packages"),
+    py(home, ".virtualenvs/*/Lib/site-packages")
+  )
+  dirs <- unique(dirs[nzchar(dirs)])
+  need <- c("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll", "cufft64_11.dll", "cudnn64_9.dll")
+  found <- vapply(need, function(f) {
+    ok <- dirs[file.exists(file.path(dirs, f))]
+    if (length(ok)) ok[1] else NA_character_
+  }, character(1), USE.NAMES = FALSE)
+  if (anyNA(found)) return(NULL)
+  .gpu_state$cuda_dirs <- unique(found)
+  .gpu_state$cuda_dirs
+}
+
 # Downloads the CUDA/TensorRT-enabled ONNX Runtime build from the official GitHub
 # release into pliman_onnx_dir()/cuda. Called by pliman_download_onnx(engine = "cuda").
 .download_onnx_cuda <- function(version, dir, force = FALSE) {
@@ -355,6 +392,7 @@ pliman_gpu_provider <- function(provider = NULL,
 
 .gpu_reset_lost <- function() {
   .gpu_state$lost <- FALSE
+  .gpu_state$sam3_cuda_off <- FALSE
   if (exists("gpu_lost_notice", envir = .warned_env, inherits = FALSE)) {
     rm("gpu_lost_notice", envir = .warned_env)
   }

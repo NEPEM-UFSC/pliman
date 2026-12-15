@@ -105,9 +105,12 @@ test_that("reviewed negatives skip removed proposals and objects as expected", {
   ex <- cbind(x = w * 0.5, y = h * 0.5)
   res <- pliman:::.run_persam(mat = m, exemplar_points = ex, engine = "cpu",
                               sam_device = "cpu", verbose = FALSE, mask = FALSE)
-  skip_if(nrow(res$boxes) < 2L, "too few detections to test the ring")
-  objs <- res$boxes[-1, c("xmin", "ymin", "xmax", "ymax")]
-  removed <- res$boxes[1, c("xmin", "ymin", "xmax", "ymax")]
+  # Fixed boxes, so the free ring around them does not depend on how many proposals
+  # PerSAM returns (on this image some proposals span almost the whole frame, which
+  # leaves no object-free cell).
+  bx <- function(x0, y0, x1, y1) data.frame(xmin = w * x0, ymin = h * y0, xmax = w * x1, ymax = h * y1)
+  objs <- rbind(bx(0.10, 0.10, 0.22, 0.22), bx(0.60, 0.60, 0.72, 0.72))
+  removed <- bx(0.40, 0.70, 0.50, 0.80)
   bg <- pliman:::.persam_background_prototypes(
     mat = m, object_boxes = objs, removed_boxes = removed,
     positives = res$prototypes$semantic, engine = "cpu", sam_device = "cpu"

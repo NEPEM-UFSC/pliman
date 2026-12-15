@@ -86,6 +86,7 @@ test_that("CLIP tokens for SAM 3 are padded to 32 with 49407", {
 
 test_that("SAM 3 runs from text and from exemplar boxes, reusing the image features", {
   skip_if_no_sam3()
+  local_mocked_bindings(.sam3_refresh = function(files, ...) files)   # no download in tests
   img <- image_pliman("soybean_touch.jpg")
   m <- image_data(img)
   r1 <- pliman:::.run_sam3(m, prompt = "seed", engine = "cpu", sam_device = "cpu",
@@ -333,25 +334,12 @@ test_that(".resolve_sam3_files attaches optional click decoder only when valid",
   expect_match(pliman:::.resolve_sam3_files(d)$click, "sam3_click_decoder_fp16\\.onnx$")
 })
 
-test_that(".sam3_vision_attn_chunks and .sam3_vram_need_mb parse metadata and respect options", {
-  f_plain <- tempfile(fileext = ".onnx")
-  f_chunk <- tempfile(fileext = ".onnx")
-  on.exit(unlink(c(f_plain, f_chunk)), add = TRUE)
-  writeBin(raw(128), f_plain)
-  key <- charToRaw("pliman.sam3_attn_chunks")
-  val <- charToRaw("24")
-  payload <- c(raw(64), as.raw(c(0x0a, length(key))), key, as.raw(c(0x12, length(val))), val)
-  writeBin(payload, f_chunk)
-
-  expect_equal(pliman:::.sam3_vision_attn_chunks(f_plain), 0L)
-  expect_equal(pliman:::.sam3_vision_attn_chunks(f_chunk), 24L)
-
+test_that(".sam3_vram_need_mb has a default for SAM 3 and respects the option", {
   old <- options(pliman.sam3_vram_mb = NULL)
   on.exit(options(old), add = TRUE)
-  expect_equal(pliman:::.sam3_vram_need_mb(f_plain, size = 1008L), 3500)
-  expect_equal(pliman:::.sam3_vram_need_mb(f_chunk, size = 1008L), 2000)
+  expect_equal(pliman:::.sam3_vram_need_mb(size = 1008L), 3500)
   options(pliman.sam3_vram_mb = 2800)
-  expect_equal(pliman:::.sam3_vram_need_mb(f_chunk, size = 1008L), 2800)
+  expect_equal(pliman:::.sam3_vram_need_mb(size = 1008L), 2800)
 })
 
 test_that(".sam3_mask_to_box_poly uses dim[1]=x (width) and dim[2]=y (height)", {
@@ -492,4 +480,219 @@ test_that("EfficientSAM3 integrates with image_segment_dl, image_detect_dl, and 
   expect_true(length(lbl_seg) >= 20L)
   expect_true(all(vapply(strsplit(lbl_seg, "\\s+"), length, integer(1)) >= 7L))
   expect_true(file.exists(file.path(out_seg, "data.yaml")))
+})
+
+test_that("SAM 3 precision follows the device unless set", {
+  old <- options(pliman.sam3_precision = NULL)
+  on.exit(options(old), add = TRUE)
+  expect_equal(pliman:::.sam3_precision("sam3", "cpu"), "int8")
+  expect_equal(pliman:::.sam3_precision("sam3", "cuda"), "fp16")
+  expect_equal(pliman:::.sam3_precision("sam3", "gpu"), "fp16")
+  options(pliman.sam3_precision = "auto")
+  expect_equal(pliman:::.sam3_precision("sam3", "cpu"), "int8")
+  options(pliman.sam3_precision = "fp16")
+  expect_equal(pliman:::.sam3_precision("sam3", "cpu"), "fp16")
+  expect_equal(pliman:::.sam3_precision("efficientsam3", "cpu"), "fp32")
+})
+
+test_that("SAM 3 uses CUDA when found, DirectML only when chosen, else the CPU", {
+  old <- Sys.getenv(c("PLIMAN_GPU_PROVIDER", "PLIMAN_ONNX_LIB"), unset = NA)
+  on.exit(for (k in names(old)) if (is.na(old[[k]])) Sys.unsetenv(k) else do.call(Sys.setenv, stats::setNames(list(old[[k]]), k)), add = TRUE)
+  on.exit(pliman:::.gpu_reset_lost(), add = TRUE)
+  Sys.unsetenv(c("PLIMAN_GPU_PROVIDER", "PLIMAN_ONNX_LIB"))
+  pliman:::.gpu_reset_lost()
+  local_mocked_bindings(.sam3_cuda_lib = function() "ort_cuda.dll", .cuda_runtime_dirs = function() "nvidia",
+                        .sam3_use_gpu = function(want_gpu) isTRUE(want_gpu))
+  expect_equal(pliman:::.sam3_device(FALSE), "cpu")
+  expect_equal(pliman:::.sam3_device(TRUE), "cuda")
+  expect_equal(pliman:::.sam3_device(TRUE, "efficientsam3"), "gpu")
+  Sys.setenv(PLIMAN_GPU_PROVIDER = "dml")
+  expect_equal(pliman:::.sam3_device(TRUE), "gpu")
+  Sys.unsetenv("PLIMAN_GPU_PROVIDER")
+  assign("sam3_cuda_off", TRUE, envir = pliman:::.gpu_state)   # after a CUDA failure
+  expect_equal(pliman:::.sam3_device(TRUE), "cpu")
+  pliman:::.gpu_reset_lost()
+  expect_equal(pliman:::.sam3_device(TRUE), "cuda")
+  local_mocked_bindings(.sam3_cuda_lib = function() NULL)
+  expect_equal(pliman:::.sam3_device(TRUE, quiet = TRUE), "cpu")
+})
+
+test_that("an empty SAM 3 GPU output is repeated on the CPU with the int8 graphs", {
+  old <- options(pliman.sam3_precision = NULL)
+  on.exit(options(old), add = TRUE)
+  on.exit(pliman:::.gpu_reset_lost(), add = TRUE)
+  pliman:::.gpu_reset_lost()
+  set_for <- function(p) structure(list(vision = paste0("v_", p), text = "t", decoder = paste0("d_", p)),
+                                   precision = p, variant = "sam3")
+  calls <- list()
+  local_mocked_bindings(
+    .sam3_device = function(...) "cuda",
+    .resolve_sam3_files = function(dir, strict = FALSE, variant = "sam3", precision = "fp16") set_for(precision),
+    .sam3_tokenize = function(...) list(input_ids = 1:32, attention_mask = rep(1L, 32)),
+    .sam3_lib = function(device) device,
+    .sam3_check_cuda = function(...) invisible(TRUE),
+    .sam3_refresh = function(files, ...) files,
+    run_sam3_cpp = function(...) {
+      a <- list(...)
+      calls[[length(calls) + 1L]] <<- a[c("vision_path", "use_gpu", "lib_path")]
+      if (isTRUE(a$use_gpu)) stop("SAM 3 vision encoder: empty output on the GPU (cuda; device reset or GPU memory exhausted).")
+      list(boxes = matrix(c(1, 1, 5, 5), 1), scores = 0.9, masks = list(), presence = 0.9,
+           timing = c(vision = 1, text = 0, decoder = 0))
+    }
+  )
+  m <- array(0.5, c(20, 20, 3))
+  expect_message(r <- pliman:::.run_sam3(m, boxes = data.frame(xmin = 1, ymin = 1, xmax = 5, ymax = 5), mask = FALSE, verbose = FALSE), "repeating on the CPU")
+  expect_equal(nrow(r$boxes), 1L)
+  expect_equal(calls[[1]], list(vision_path = "v_fp16", use_gpu = TRUE, lib_path = "cuda"))
+  expect_equal(calls[[2]], list(vision_path = "v_int8", use_gpu = FALSE, lib_path = "cpu"))
+  expect_true(isTRUE(pliman:::.gpu_state$sam3_cuda_off))
+})
+
+test_that("the SAM 3 prefetch depth follows options(pliman.sam3_prefetch)", {
+  old <- options(pliman.sam3_prefetch = NULL)
+  on.exit(options(old), add = TRUE)
+  expect_equal(pliman:::.sam3_pf_depth(), 2L)   # default
+  options(pliman.sam3_prefetch = 3L)
+  expect_equal(pliman:::.sam3_pf_depth(), 3L)
+  options(pliman.sam3_prefetch = 2L)
+  expect_equal(pliman:::.sam3_pf_depth(), 2L)
+  options(pliman.sam3_prefetch = FALSE)
+  expect_equal(pliman:::.sam3_pf_depth(), 0L)
+  options(pliman.sam3_prefetch = 0)
+  expect_equal(pliman:::.sam3_pf_depth(), 0L)
+  options(pliman.sam3_prefetch = TRUE)
+  expect_equal(pliman:::.sam3_pf_depth(), 2L)
+  options(pliman.sam3_prefetch = 50)
+  expect_equal(pliman:::.sam3_pf_depth(), 8L)
+})
+
+test_that("SAM 3 prefetch jobs are shared, re-queued with memory and dropped", {
+  pf <- pliman:::.sam3_pf
+  on.exit(pliman:::.sam3_pf_reset(), add = TRUE)
+  folder <- withr::local_tempdir()
+  dir.create(file.path(folder, "queue"))
+  img <- file.path(folder, "a.jpg")
+  writeLines("x", img)
+  pf$active <- TRUE
+  pf$dir <- folder
+  pf$cfg <- list(queue = file.path(folder, "queue"))
+  pf$jobs <- list()
+  pf$spec <- list()
+  pf$next_id <- 0L
+  # two classes without memory share one encoding of the photo
+  id1 <- pliman:::.sam3_pf_request(1, 1, img, NULL)
+  id2 <- pliman:::.sam3_pf_request(1, 2, img, NULL)
+  expect_identical(id1, id2)
+  expect_length(list.files(pf$cfg$queue, pattern = "\\.rds$"), 1L)
+  expect_null(pliman:::.sam3_pf_memory(1, 1))
+  # once class 1 has a memory, the photo is queued again for it; the shared job stays
+  mem <- list(array(0.5, c(4, 4, 3)))
+  id3 <- pliman:::.sam3_pf_request(1, 1, img, mem)
+  expect_false(identical(id3, id1))
+  expect_identical(pliman:::.sam3_pf_memory(1, 1), mem)
+  expect_length(list.files(pf$cfg$queue, pattern = "\\.rds$"), 2L)
+  # the request with memory is kept when asked again (with or without memory)
+  expect_identical(pliman:::.sam3_pf_request(1, 1, img, NULL), id3)
+  jb <- readRDS(pf$jobs[[id3]]$queue_file)
+  expect_identical(jb$memory, mem)
+  expect_identical(jb$path, img)
+  # images before 2 are forgotten and their queue files removed
+  pliman:::.sam3_pf_forget_before(2)
+  expect_length(pf$jobs, 0L)
+  expect_length(pf$spec, 0L)
+  expect_length(list.files(pf$cfg$queue), 0L)
+})
+
+test_that("the SAM 3 double-click mode follows its argument, then the option", {
+  withr::local_options(pliman.sam3_double_click = NULL)
+  expect_false(pliman:::.sam3_double_click())
+  expect_true(pliman:::.sam3_double_click(TRUE))
+  withr::local_options(pliman.sam3_double_click = TRUE)
+  expect_true(pliman:::.sam3_double_click())
+  expect_false(pliman:::.sam3_double_click(FALSE))
+})
+
+test_that("the SAM 3 background encoder waits while the session is busy", {
+  pf <- pliman:::.sam3_pf
+  on.exit(pliman:::.sam3_pf_reset(), add = TRUE)
+  folder <- withr::local_tempdir()
+  queue <- file.path(folder, "queue")
+  dir.create(queue)
+  busy <- file.path(folder, "busy")
+  # .sam3_pf_busy() creates and removes the file only while the encoder is active
+  expect_false(pliman:::.sam3_pf_busy(TRUE))
+  pf$active <- TRUE
+  pf$cfg <- list(queue = queue, busy_file = busy)
+  expect_true(pliman:::.sam3_pf_busy(TRUE))
+  expect_true(file.exists(busy))
+  pliman:::.sam3_pf_busy(FALSE)
+  expect_false(file.exists(busy))
+  pliman:::.sam3_pf_reset()
+
+  # the worker loop: a prefetch job ("5_") waits for the busy file (here until it is
+  # `busy_max` s old), an urgent job ("1_") does not
+  run_job <- function(prefix) {
+    unlink(list.files(folder, full.names = TRUE, recursive = TRUE))
+    dir.create(queue, showWarnings = FALSE)
+    stop_file <- file.path(folder, "stop")
+    out <- file.path(folder, paste0(prefix, "j.s3f"))
+    saveRDS(list(id = "j", tensor = 0, file = out), file.path(queue, paste0(prefix, "j000001.rds")))
+    file.create(busy)
+    cfg <- list(vision = "v.onnx", dev = "cpu", use_gpu = FALSE, device_id = -1L, size = 8L,
+                options = list(), queue = queue, stop_file = stop_file,
+                ready_file = file.path(folder, "ready"), fatal_file = file.path(folder, "fatal"),
+                parent_pid = Sys.getpid(), busy_file = busy, busy_max = 1)
+    t0 <- Sys.time()
+    took <- NA_real_
+    testthat::local_mocked_bindings(
+      .sam3_lib = function(...) "lib",
+      sam3_vision_save_cpp = function(tensor, h, w, vision, lib, file, ...) {
+        took <<- as.numeric(difftime(Sys.time(), t0, units = "secs"))
+        writeLines("x", file)
+        writeLines("stop", stop_file)
+        list()
+      },
+      .package = "pliman")
+    expect_true(pliman:::.sam3_pf_loop(cfg))
+    expect_true(file.exists(out))
+    took
+  }
+  expect_gte(run_job("5_"), 0.9)
+  expect_lt(run_job("1_"), 0.9)
+})
+
+test_that("SAM 3 feature files are read back and corrupt ones rejected", {
+  f <- withr::local_tempfile(fileext = ".s3f")
+  con <- file(f, "wb")
+  writeBin(charToRaw("PS3V"), con)
+  writeBin(1L, con, size = 4)
+  writeBin(as.raw(1:8), con)                     # hash
+  writeBin(c(12L, 0L), con, size = 4)            # tensor size (uint64)
+  writeBin(as.raw(0), con)                       # no tracker outputs
+  for (k in 1:4) {
+    writeBin(2L, con, size = 4)                  # ndims
+    writeBin(c(2L, 0L, 3L, 0L), con, size = 4)   # dims (int64)
+    writeBin(c(6L, 0L), con, size = 4)           # n (uint64)
+    writeBin(as.numeric(1:6), con, size = 4)     # float32 data
+  }
+  close(con)
+  on.exit(pliman:::onnx_clear_encoder_cache_cpp(), add = TRUE)
+  expect_true(pliman:::sam3_vision_load_cpp(f, "vision.onnx"))
+  bad <- withr::local_tempfile(fileext = ".s3f")
+  writeBin(readBin(f, "raw", file.size(f) - 8L), bad)   # truncated
+  expect_false(pliman:::sam3_vision_load_cpp(bad, "vision.onnx"))
+  expect_false(pliman:::sam3_vision_load_cpp(file.path(tempdir(), "none.s3f"), "vision.onnx"))
+  expect_false(pliman:::sam3_vision_cached_cpp(rep(0.1, 12), 2L, 2L, "vision.onnx"))
+})
+
+test_that("old SAM 3 vision encoders are recognised and the click decoder precision is mapped", {
+  f <- withr::local_tempfile()
+  writeBin(raw(10), f)
+  expect_false(pliman:::.sam3_vision_outdated(f))
+  expect_false(pliman:::.sam3_vision_outdated(file.path(tempdir(), "missing.onnx")))
+  expect_true(pliman:::.sam3_vision_outdated(f, old_sizes = 10))
+  expect_true(938583365 %in% pliman:::.sam3_vision_no_tracker_sizes)
+  expect_equal(pliman:::.sam3_click_precision("int8"), "fp32")
+  expect_equal(pliman:::.sam3_click_precision("fp16"), "fp16")
+  expect_equal(pliman:::.sam3_click_precision("fp32"), "fp32")
 })

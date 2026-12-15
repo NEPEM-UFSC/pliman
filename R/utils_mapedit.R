@@ -270,6 +270,7 @@ custom_palette <- function(colors = c("yellow", "#53CC67", "#009B95", "#00588B",
 #' @param aspect_ratio Numeric, giving the aspect ratio y/x. Defaults to `NA`.
 #'   See [graphics::plot.window()] for more details.
 #' @return None
+#' @importFrom graphics lcm
 #' @export
 #'
 #' @examplesIf interactive()

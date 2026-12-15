@@ -1056,6 +1056,18 @@ run_sam2_persam_cpp <- function(tensor_vec, exemplar_x, exemplar_y, orig_w, orig
     .Call(`_pliman_run_sam2_persam_cpp`, tensor_vec, exemplar_x, exemplar_y, orig_w, orig_h, encoder_path, decoder_path, lib_path, sim_threshold, min_dist, iou_threshold, max_objects, feat_res, num_threads, use_gpu, device_id, precomputed_prototypes, max_prototypes, max_active, use_negatives)
 }
 
+sam3_vision_save_cpp <- function(tensor_vec, img_h, img_w, vision_path, lib_path, file, num_threads = 0L, use_gpu = FALSE, device_id = -1L) {
+    .Call(`_pliman_sam3_vision_save_cpp`, tensor_vec, img_h, img_w, vision_path, lib_path, file, num_threads, use_gpu, device_id)
+}
+
+sam3_vision_load_cpp <- function(file, vision_path) {
+    .Call(`_pliman_sam3_vision_load_cpp`, file, vision_path)
+}
+
+sam3_vision_cached_cpp <- function(tensor_vec, img_h, img_w, vision_path) {
+    .Call(`_pliman_sam3_vision_cached_cpp`, tensor_vec, img_h, img_w, vision_path)
+}
+
 run_sam3_cpp <- function(tensor_vec, img_h, img_w, orig_w, orig_h, vision_path, text_path, decoder_path, lib_path, input_ids, attention_mask, boxes, box_labels, conf_threshold = 0.5, iou_threshold = 0.7, max_objects = 0L, return_masks = TRUE, num_threads = 0L, use_gpu = FALSE, device_id = -1L, text_use_gpu = TRUE, low_vram = FALSE) {
     .Call(`_pliman_run_sam3_cpp`, tensor_vec, img_h, img_w, orig_w, orig_h, vision_path, text_path, decoder_path, lib_path, input_ids, attention_mask, boxes, box_labels, conf_threshold, iou_threshold, max_objects, return_masks, num_threads, use_gpu, device_id, text_use_gpu, low_vram)
 }
@@ -1092,7 +1104,7 @@ run_panoptic_cpp <- function(tensor_vec, in_size, valid_w, valid_h, orig_w, orig
     .Call(`_pliman_run_panoptic_cpp`, tensor_vec, in_size, valid_w, valid_h, orig_w, orig_h, model_path, lib_path, thing_ids, score_threshold, overlap_threshold, mask_threshold, fuse_stuff, num_threads, use_gpu, device_id, extra_inputs, in_w, in_h, off_x, off_y)
 }
 
-panoptic_overlay_cpp <- function(img, ids, cols, alpha = 0.6, border = numericVector(0), border_w = 1.0, scale = 1.0) {
+panoptic_overlay_cpp <- function(img, ids, cols, alpha = 0.6, border = as.numeric( c()), border_w = 1.0, scale = 1.0) {
     .Call(`_pliman_panoptic_overlay_cpp`, img, ids, cols, alpha, border, border_w, scale)
 }
 

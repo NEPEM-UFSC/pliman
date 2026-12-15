@@ -2625,6 +2625,51 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// sam3_vision_save_cpp
+Rcpp::List sam3_vision_save_cpp(Rcpp::NumericVector tensor_vec, int img_h, int img_w, std::string vision_path, std::string lib_path, std::string file, int num_threads, bool use_gpu, int device_id);
+RcppExport SEXP _pliman_sam3_vision_save_cpp(SEXP tensor_vecSEXP, SEXP img_hSEXP, SEXP img_wSEXP, SEXP vision_pathSEXP, SEXP lib_pathSEXP, SEXP fileSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type tensor_vec(tensor_vecSEXP);
+    Rcpp::traits::input_parameter< int >::type img_h(img_hSEXP);
+    Rcpp::traits::input_parameter< int >::type img_w(img_wSEXP);
+    Rcpp::traits::input_parameter< std::string >::type vision_path(vision_pathSEXP);
+    Rcpp::traits::input_parameter< std::string >::type lib_path(lib_pathSEXP);
+    Rcpp::traits::input_parameter< std::string >::type file(fileSEXP);
+    Rcpp::traits::input_parameter< int >::type num_threads(num_threadsSEXP);
+    Rcpp::traits::input_parameter< bool >::type use_gpu(use_gpuSEXP);
+    Rcpp::traits::input_parameter< int >::type device_id(device_idSEXP);
+    rcpp_result_gen = Rcpp::wrap(sam3_vision_save_cpp(tensor_vec, img_h, img_w, vision_path, lib_path, file, num_threads, use_gpu, device_id));
+    return rcpp_result_gen;
+END_RCPP
+}
+// sam3_vision_load_cpp
+bool sam3_vision_load_cpp(std::string file, std::string vision_path);
+RcppExport SEXP _pliman_sam3_vision_load_cpp(SEXP fileSEXP, SEXP vision_pathSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type file(fileSEXP);
+    Rcpp::traits::input_parameter< std::string >::type vision_path(vision_pathSEXP);
+    rcpp_result_gen = Rcpp::wrap(sam3_vision_load_cpp(file, vision_path));
+    return rcpp_result_gen;
+END_RCPP
+}
+// sam3_vision_cached_cpp
+bool sam3_vision_cached_cpp(Rcpp::NumericVector tensor_vec, int img_h, int img_w, std::string vision_path);
+RcppExport SEXP _pliman_sam3_vision_cached_cpp(SEXP tensor_vecSEXP, SEXP img_hSEXP, SEXP img_wSEXP, SEXP vision_pathSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type tensor_vec(tensor_vecSEXP);
+    Rcpp::traits::input_parameter< int >::type img_h(img_hSEXP);
+    Rcpp::traits::input_parameter< int >::type img_w(img_wSEXP);
+    Rcpp::traits::input_parameter< std::string >::type vision_path(vision_pathSEXP);
+    rcpp_result_gen = Rcpp::wrap(sam3_vision_cached_cpp(tensor_vec, img_h, img_w, vision_path));
+    return rcpp_result_gen;
+END_RCPP
+}
 // run_sam3_cpp
 Rcpp::List run_sam3_cpp(Rcpp::NumericVector tensor_vec, int img_h, int img_w, double orig_w, double orig_h, std::string vision_path, std::string text_path, std::string decoder_path, std::string lib_path, Rcpp::IntegerVector input_ids, Rcpp::IntegerVector attention_mask, Rcpp::NumericMatrix boxes, Rcpp::IntegerVector box_labels, double conf_threshold, double iou_threshold, int max_objects, bool return_masks, int num_threads, bool use_gpu, int device_id, bool text_use_gpu, bool low_vram);
 RcppExport SEXP _pliman_run_sam3_cpp(SEXP tensor_vecSEXP, SEXP img_hSEXP, SEXP img_wSEXP, SEXP orig_wSEXP, SEXP orig_hSEXP, SEXP vision_pathSEXP, SEXP text_pathSEXP, SEXP decoder_pathSEXP, SEXP lib_pathSEXP, SEXP input_idsSEXP, SEXP attention_maskSEXP, SEXP boxesSEXP, SEXP box_labelsSEXP, SEXP conf_thresholdSEXP, SEXP iou_thresholdSEXP, SEXP max_objectsSEXP, SEXP return_masksSEXP, SEXP num_threadsSEXP, SEXP use_gpuSEXP, SEXP device_idSEXP, SEXP text_use_gpuSEXP, SEXP low_vramSEXP) {
@@ -4434,6 +4479,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_run_grounding_dino_cpp", (DL_FUNC) &_pliman_run_grounding_dino_cpp, 12},
     {"_pliman_run_sam2_instances_cpp", (DL_FUNC) &_pliman_run_sam2_instances_cpp, 11},
     {"_pliman_run_sam2_persam_cpp", (DL_FUNC) &_pliman_run_sam2_persam_cpp, 20},
+    {"_pliman_sam3_vision_save_cpp", (DL_FUNC) &_pliman_sam3_vision_save_cpp, 9},
+    {"_pliman_sam3_vision_load_cpp", (DL_FUNC) &_pliman_sam3_vision_load_cpp, 2},
+    {"_pliman_sam3_vision_cached_cpp", (DL_FUNC) &_pliman_sam3_vision_cached_cpp, 4},
     {"_pliman_run_sam3_cpp", (DL_FUNC) &_pliman_run_sam3_cpp, 22},
     {"_pliman_run_sam3_click_cpp", (DL_FUNC) &_pliman_run_sam3_click_cpp, 14},
     {"_pliman_persam_background_prototypes_cpp", (DL_FUNC) &_pliman_persam_background_prototypes_cpp, 13},

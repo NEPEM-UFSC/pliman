@@ -975,8 +975,8 @@ pliman_available_models <- function(dir = pliman_model_dir(), refresh = FALSE) {
     ),
     list(
       name = "sam3",
-      description = "SAM 3 (Segment Anything with Concepts, Meta, SAM License): text- and exemplar-prompted instance segmentation (1008x1008, fp16)",
-      size_mb = 1650,
+      description = "SAM 3 (Segment Anything with Concepts, Meta, SAM License): text- and exemplar-prompted instance segmentation (1008x1008, fp16 for the GPU; int8 is used on the CPU; with the click decoder)",
+      size_mb = 1660,
       input_size = 1008,
       filename = "sam3_vision_encoder_fp16.onnx",
       url = paste0(base_url, "sam3_vision_encoder_fp16.onnx")
@@ -6854,18 +6854,27 @@ plot_yolo_heatmap <- function(img,
 #'     images (as kept by [yolo_dataset_export()]). `box_threshold` is the instance score
 #'     threshold (`0.5` unless set). The weights (~1.7 GB, fp16) are downloaded on first use
 #'     and are distributed by Meta under the SAM License (commercial use allowed, with
-#'     restrictions). A GPU is strongly recommended (`engine = "gpu"`: DirectML on Windows; CUDA
-#'     on Linux or CoreML on macOS after [pliman_gpu_provider()]): on the CPU the first pass on
-#'     an image takes about a minute and needs about 6 GB of free RAM. The precision is set with
-#'     `options(pliman.sam3_precision = "fp16")` (default; for the GPU), `"fp32"` (~3.4 GB;
-#'     faster than fp16 on the CPU) or `"int8"` (~1.2 GB; CPU only, the fastest on the CPU,
-#'     built with `pliman_build_model_variant("sam3-int8")`). On an i7-9750H the vision encoder
-#'     took 42 s (fp16), 24 s (fp32) and 17 s (int8) per image, with the same detections;
-#'     the gain depends on the CPU. On DirectML, the other cached GPU sessions are released
-#'     before SAM 3 runs, and SAM 3 runs on the CPU when the GPU memory is still short
-#'     (`options(pliman.sam3_vram_mb)`, default 3500 MB), to avoid a device reset: a 4 GB
-#'     GPU is not enough (on a GTX 1650 the encoder failed with nothing else loaded), so use
-#'     `"int8"` on the CPU there. GPU gains depend on the hardware.
+#'     restrictions). With `engine = "gpu"`, SAM 3 runs on an NVIDIA GPU through CUDA when the
+#'     CUDA build of ONNX Runtime is installed (`onnx_install(engine = "cuda")`) and the CUDA 12
+#'     and cuDNN 9 libraries are found (on Windows, the ones shipped with PyTorch are found
+#'     automatically; otherwise set `options(pliman.cuda_path = ...)`), whatever provider the
+#'     other models use. Without CUDA it runs on the CPU: DirectML is used only after
+#'     `pliman_gpu_provider("dml")`, because on a 4 GB GTX 1650 every DirectML run reset the
+#'     GPU driver. The precision follows the device unless set with
+#'     `options(pliman.sam3_precision = ...)`: `"fp16"` (~1.7 GB) on the GPU and `"int8"`
+#'     (~1.2 GB) on the CPU, each downloaded on first use; `"fp32"` (~3.4 GB) is the third
+#'     option, faster on GPUs without Tensor Cores, above all when labelling (see below).
+#'     Measured on 12 flax photos with two exemplar boxes each (i7-9750H, GTX 1650 4 GB), seconds
+#'     per photo for the vision encoder and decoder: CUDA fp32 12.3, CUDA fp16 17.3, CPU int8
+#'     22.4, CPU fp32 31.7, CPU fp16 48.8, with the same detections (mask IoU with fp32 >= 0.987).
+#'     The GTX 1650 has no Tensor Cores, so fp16 is slower than fp32 there (a new click on the
+#'     same image, which reruns only the decoder: 0.7 s fp32, 3.5 s fp16); on GPUs with
+#'     Tensor Cores fp16 should be faster, and on the CPU int8 gains more where the CPU has VNNI
+#'     instructions. Gains depend on the hardware. Before SAM 3 runs, the other cached GPU
+#'     sessions are released, and SAM 3 runs on the CPU when the free GPU memory is still under
+#'     `options(pliman.sam3_vram_mb)` (3000 MB on CUDA, 3500 MB on DirectML). A GPU run that
+#'     fails or returns an empty output (device reset, exhausted memory) is repeated on the CPU
+#'     with a warning, never reported as "no object found".
 #'   * `"persam"`: One-shot visual exemplar segmentation guided by reference click points.
 #'   * `"u2netp"`, `"u2net"`: U2-Net salient foreground cutout (fast CPU-friendly default).
 #'   * `"ben2"`: Boundary-aware Enhanced Network (BEN2) for razor-sharp leaf margins, serrations, and roots.

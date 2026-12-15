@@ -59,6 +59,7 @@ Imports:
 Suggests: 
     av,
     bench,
+    callr,
     curl,
     fields,
     ggplot2,
@@ -71,6 +72,8 @@ Suggests:
     mapview (>= 2.11.0),
     openssl,
     pak,
+    pkgload,
+    ps,
     reticulate,
     rgl,
     rlas,

@@ -66,31 +66,93 @@
   out
 }
 
+# Sizes (bytes) of the SAM 3 vision encoders published before 2026-12-15, which have only
+# the four FPN outputs. The current ones also give the tracker outputs (embedding, high0,
+# high1) read by the click decoder, so an `e` click no longer needs SAM 2.1; the old files
+# are downloaded again.
+.sam3_vision_no_tracker_sizes <- c(1875921720, 938583365, 543908844)
+
+.sam3_vision_outdated <- function(path, old_sizes = .sam3_vision_no_tracker_sizes) {
+  sz <- suppressWarnings(file.info(path)$size)
+  !is.na(sz) && sz %in% old_sizes
+}
+
+# Once per R session: fetches the click decoder and replaces an old vision encoder (see
+# above) of a SAM 3 set already in `dir`. Offline, the files in `dir` keep being used.
+.sam3_refresh <- function(files, dir = pliman_model_dir(), verbose = TRUE) {
+  if (is.null(files) || !identical(attr(files, "variant"), "sam3") || isTRUE(.gpu_state$sam3_refreshed)) {
+    return(files)
+  }
+  assign("sam3_refreshed", TRUE, envir = .gpu_state)
+  prec <- attr(files, "precision")
+  if (!is.null(files$click) && !.sam3_vision_outdated(files$vision)) return(files)
+  ok <- tryCatch({
+    .sam3_download(dir = dir, verbose = verbose, variant = "sam3", precision = prec)
+    TRUE
+  }, error = function(e) {
+    if (isTRUE(verbose)) cli::cli_alert_warning("Could not update the SAM 3 graphs ({conditionMessage(e)}); clicks use SAM 2.1.")
+    FALSE
+  })
+  out <- .resolve_sam3_files(dir, strict = TRUE, variant = "sam3", precision = prec)
+  if (is.null(out)) files else out
+}
+
+# Size (bytes) of a remote file from its headers (Hugging Face sends x-linked-size for LFS
+# files, then the CDN sends content-length); NA when offline or unknown.
+.remote_file_size <- function(url) {
+  h <- tryCatch(suppressWarnings(curlGetHeaders(url, redirect = TRUE, timeout = 15)),
+                error = function(e) NULL)
+  if (is.null(h)) return(NA_real_)
+  get <- function(key) {
+    v <- grep(paste0("^", key, ":"), h, ignore.case = TRUE, value = TRUE)
+    if (!length(v)) return(NA_real_)
+    suppressWarnings(as.numeric(trimws(sub("^[^:]+:", "", v[length(v)]))))
+  }
+  sz <- get("x-linked-size")
+  if (is.na(sz)) sz <- get("content-length")
+  sz
+}
+
+# Click decoder for a precision: there is no int8 click decoder (it is small), fp32 is
+# used with the int8 set (on the CPU fp32 is faster than fp16).
+.sam3_click_precision <- function(precision) if (identical(precision, "int8")) "fp32" else precision
+
 # Minimum plausible sizes (bytes) of the graphs, to reject truncated downloads.
 .sam3_min_sizes <- c(vision = 2e8, text = 1e8, decoder = 5e6, click = 2e6)
 .efficientsam3_min_sizes <- c(vision = 5e7, text = 5e7, decoder = 5e6)
 
-# Precision of the SAM 3 graphs: options(pliman.sam3_precision = "fp16" (default), "fp32"
-# or "int8"). For EfficientSAM3, defaults to "fp32" (native speed on CPU and non-Tensor-Core
-# DirectML GPUs like GTX 1650); override with options(pliman.efficientsam3_precision = "fp16").
-.sam3_precision <- function(variant = c("sam3", "efficientsam3")) {
+# Precision of the SAM 3 graphs: options(pliman.sam3_precision = "fp16", "fp32" or "int8").
+# Unset (or "auto"), it follows the device (see .sam3_device()): "int8" on the CPU, where it
+# is the fastest, else "fp16" (half the download of fp32; on a GTX 1650 without Tensor
+# Cores fp32 was faster on CUDA: 17.2 vs 18.9 s per new photo, 1.6 vs 4.4 s for a new
+# click on the same photo). For EfficientSAM3, defaults to "fp32" (native speed on CPU and
+# non-Tensor-Core DirectML GPUs like GTX 1650); override with
+# options(pliman.efficientsam3_precision = "fp16").
+.sam3_precision <- function(variant = c("sam3", "efficientsam3"), device = NULL) {
   variant <- match.arg(variant)
   if (identical(variant, "efficientsam3")) {
     p <- tolower(as.character(getOption("pliman.efficientsam3_precision", "fp32"))[1])
     return(if (identical(p, "fp16")) "fp16" else "fp32")
   }
-  p <- tolower(as.character(getOption("pliman.sam3_precision", "fp16"))[1])
+  if (.sam3_precision_auto()) return(if (identical(device, "cpu")) "int8" else "fp16")
+  p <- tolower(as.character(getOption("pliman.sam3_precision"))[1])
   if (p %in% c("fp32", "int8")) p else "fp16"
+}
+
+.sam3_precision_auto <- function() {
+  p <- getOption("pliman.sam3_precision")
+  is.null(p) || identical(tolower(as.character(p)[1]), "auto")
 }
 
 # Paths of the SAM 3 / EfficientSAM3 graphs in `dir`: the chosen precision from options,
 # else another one that is present. Returns NULL when no complete set is found.
 .resolve_sam3_files <- function(dir = pliman_model_dir(), strict = FALSE,
-                                variant = c("sam3", "efficientsam3")) {
+                                variant = c("sam3", "efficientsam3"),
+                                precision = .sam3_precision(variant)) {
   variant <- match.arg(variant)
-  pref <- .sam3_precision(variant)
-  order <- if (identical(variant, "efficientsam3")) {
-    unique(c(pref, "fp32", "fp16"))
+  pref <- precision
+  order <- if (identical(variant, "efficientsam3") || identical(pref, "int8")) {
+    unique(c(pref, "fp32", "fp16"))  # on the CPU fp32 is faster than fp16
   } else {
     unique(c(pref, "fp16", "fp32", "int8"))
   }
@@ -126,24 +188,43 @@
 # Downloads the graphs of the chosen precision, license text, and CLIP tokenizer files.
 # Returns the vision encoder path. Called by pliman_download_model("sam3" / "efficientsam3").
 .sam3_download <- function(dir = pliman_model_dir(), force = FALSE, verbose = TRUE,
-                           variant = c("sam3", "efficientsam3")) {
+                           variant = c("sam3", "efficientsam3"),
+                           precision = .sam3_precision(variant, .sam3_device(TRUE, variant, quiet = TRUE))) {
   variant <- match.arg(variant)
   dir <- pliman_model_dir(dir)
   if (!dir.exists(dir)) dir.create(dir, recursive = TRUE, showWarnings = FALSE)
   base_url <- pliman_models_base_url()
-  precision <- .sam3_precision(variant)
+  force(precision)
   files <- .sam3_file_names(precision, variant = variant)
   min_sz <- if (identical(variant, "efficientsam3")) .efficientsam3_min_sizes else .sam3_min_sizes
   disp <- .sam3_display_name(variant)
   lic_file <- file.path(dir, "sam3_LICENSE.txt")
   vocab_file <- file.path(dir, "clip_vocab.json")
   merges_file <- file.path(dir, "clip_merges.txt")
-  have <- .resolve_sam3_files(dir, strict = TRUE, variant = variant)
+  have <- .resolve_sam3_files(dir, strict = TRUE, variant = variant, precision = precision)
   tok_ok <- file.exists(vocab_file) && file.exists(merges_file)
-  if (!isTRUE(force) && !is.null(have) && tok_ok && file.exists(lic_file)) {
+  # full SAM 3: the click decoder and a vision encoder with the tracker outputs
+  click_fn <- if (identical(variant, "sam3")) {
+    .sam3_file_names(.sam3_click_precision(precision), include_click = TRUE, variant = "sam3")[["click"]]
+  } else NULL
+  click_dest <- if (!is.null(click_fn)) file.path(dir, click_fn) else NULL
+  click_ok <- is.null(click_dest) || isTRUE(suppressWarnings(file.info(click_dest)$size) > min_sz[["click"]])
+  vision_old <- identical(variant, "sam3") && !is.null(have) && .sam3_vision_outdated(have$vision)
+  if (!isTRUE(force) && !is.null(have) && tok_ok && file.exists(lic_file) && click_ok && !vision_old) {
     return(have$vision)
   }
-  if (isTRUE(verbose)) {
+  if (vision_old) {
+    # only when the published encoder is the new one (not offline, not an old mirror)
+    remote <- .remote_file_size(paste0(base_url, basename(have$vision)))
+    vision_old <- !is.na(remote) && !(remote %in% .sam3_vision_no_tracker_sizes)
+  }
+  if (vision_old) {
+    if (isTRUE(verbose)) {
+      cli::cli_alert_info("Updating the SAM 3 {precision} vision encoder (now with the tracker outputs used by the click decoder; the weights are unchanged).")
+    }
+    unlink(have$vision, force = TRUE)
+  }
+  if (isTRUE(verbose) && (is.null(have) || isTRUE(force))) {
     if (identical(variant, "efficientsam3")) {
       sz_msg <- if (identical(precision, "fp16")) "~190 MB" else "~397 MB"
       cli::cli_alert_info("Downloading EfficientSAM3 {precision} (vision encoder, MobileCLIP-S0 text encoder and SAM 3 decoder, {sz_msg}) to {.path {dir}}...")
@@ -176,10 +257,8 @@
     ok <- ok && .download_url_robust("https://huggingface.co/Xenova/clip-vit-base-patch32/raw/main/merges.txt",
                                      merges_file, min_size = 200000, progress = FALSE)
   }
-  # Optional click decoder for full SAM 3
+  # Click decoder for full SAM 3 (optional: without it, clicks use SAM 2.1)
   if (identical(variant, "sam3")) {
-    click_fn <- .sam3_file_names(precision, include_click = TRUE, variant = "sam3")[["click"]]
-    click_dest <- file.path(dir, click_fn)
     click_sz <- suppressWarnings(file.info(click_dest)$size)
     if (isTRUE(force) || !file.exists(click_dest) || is.na(click_sz) || click_sz <= min_sz[["click"]]) {
       tryCatch(
@@ -192,7 +271,7 @@
       )
     }
   }
-  have <- .resolve_sam3_files(dir, strict = TRUE, variant = variant)
+  have <- .resolve_sam3_files(dir, strict = TRUE, variant = variant, precision = precision)
   if (!ok || is.null(have)) {
     exp_script <- if (identical(variant, "efficientsam3")) "inst/python/export_efficientsam3_onnx.py" else "inst/python/export_sam3_onnx.py"
     cli::cli_abort(c(
@@ -282,14 +361,90 @@
   TRUE
 }
 
-# A failed GPU run of SAM 3 or of its SAM 2.1 click step. Under DirectML, a kernel that
-# fails inside the provider (e.g. "Exception(2) ... 8007023E" in the vision encoder's neck
-# on a 4 GB GTX 1650) leaves the device hung: the next DirectML run reports 887A0006 or,
-# worse, returns an empty output. So the cached sessions are dropped and the GPU is marked
-# lost for this R session, as .with_gpu_fallback() does; pliman_clear_sessions() re-enables it.
-.sam3_gpu_failed <- function(msg) {
+# ONNX Runtime library with the CUDA provider installed by onnx_install(engine = "cuda").
+.sam3_cuda_lib <- function() {
+  p <- file.path(pliman_onnx_dir(), "cuda", .onnx_lib_name())
+  if (file.exists(p)) normalizePath(p, winslash = "/") else NULL
+}
+
+# Where SAM 3 runs: "cuda", "gpu" (the provider set with pliman_gpu_provider()) or "cpu".
+# SAM 3's vision encoder uses CUDA whenever the CUDA build of ONNX Runtime and the NVIDIA
+# libraries are found, whatever provider the other models use. DirectML is not used unless
+# asked for with pliman_gpu_provider("dml"): on a 4 GB GTX 1650 each run made Windows reset
+# the GPU driver (nvlddmkm event 153) and returned an empty output. EfficientSAM3 is much
+# smaller and stays on the same provider as the other models.
+.sam3_device <- function(want_gpu = TRUE, variant = c("sam3", "efficientsam3"), quiet = FALSE) {
+  variant <- match.arg(variant)
+  if (!isTRUE(want_gpu) || .gpu_lost()) return("cpu")
+  other <- function() if (.sam3_use_gpu(TRUE)) "gpu" else "cpu"
+  if (identical(variant, "efficientsam3") || nzchar(Sys.getenv("PLIMAN_ONNX_LIB", ""))) return(other())
+  prov <- tolower(Sys.getenv("PLIMAN_GPU_PROVIDER", "auto"))
+  if (prov %in% c("dml", "directml", "tensorrt", "trt", "coreml", "openvino")) return(other())
+  if (isTRUE(.gpu_state$sam3_cuda_off)) return("cpu")
+  dirs <- .cuda_runtime_dirs()
+  # with "cuda" chosen by the user, the libraries may be found by other means (ld.so.conf)
+  if (!is.null(.sam3_cuda_lib()) && (!is.null(dirs) || identical(prov, "cuda"))) return("cuda")
+  if (!isTRUE(quiet)) {
+    .warn_once("sam3_no_cuda", c(
+      "i" = "SAM 3 uses the GPU only through NVIDIA CUDA, which was not found: running on the CPU.",
+      " " = "With an NVIDIA GPU, run {.code onnx_install(engine = \"cuda\")}; it also needs the CUDA 12 and cuDNN 9 libraries (the ones shipped with PyTorch are found automatically; otherwise set {.code options(pliman.cuda_path = ...)})."
+    ))
+  }
+  "cpu"
+}
+
+# ONNX Runtime library for a device of .sam3_device(). For CUDA, the NVIDIA folders are
+# appended to the PATH (appended, so that they never shadow other programs' libraries).
+.sam3_lib <- function(device) {
+  if (identical(device, "cuda")) {
+    dirs <- .cuda_runtime_dirs()
+    if (!is.null(dirs)) {
+      dirs <- normalizePath(dirs, winslash = "\\", mustWork = FALSE)
+      cur <- Sys.getenv("PATH")
+      new <- dirs[!tolower(dirs) %in% tolower(strsplit(cur, ";", fixed = TRUE)[[1]])]
+      if (length(new)) Sys.setenv(PATH = paste(c(cur, new), collapse = ";"))
+    }
+    return(.sam3_cuda_lib())
+  }
+  eng <- if (identical(device, "cpu")) "cpu" else "gpu"
+  lib <- pliman_onnx_lib_path(engine = eng)
+  if (is.null(lib) || !file.exists(lib)) lib <- onnx_install(engine = eng)
+  normalizePath(lib, winslash = "/", mustWork = FALSE)
+}
+
+# A CUDA session that could not be created is replaced by a CPU one inside the C++ session
+# factory. Detected after the run, so that the next images use the CPU set (int8) instead.
+.sam3_check_cuda <- function(model_path) {
+  info <- tryCatch(onnx_session_info_cpp(), error = function(e) NULL)
+  if (is.null(info) || !all(c("model", "gpu") %in% names(info))) return(invisible(TRUE))
+  same <- basename(as.character(info$model)) == basename(model_path)
+  if (!any(same) || any(as.logical(info$gpu[same]), na.rm = TRUE)) return(invisible(TRUE))
+  .gpu_state$sam3_cuda_off <- TRUE
+  cli::cli_alert_warning("SAM 3: the CUDA session could not be created; using the CPU from now on.")
+  cli::cli_bullets(c(" " = "Run {.fn pliman_clear_sessions} to try CUDA again."))
+  invisible(FALSE)
+}
+
+# A failed GPU run of SAM 3 or of its click step. Under DirectML, a kernel that fails inside
+# the provider (e.g. "Exception(2) ... 8007023E"), or a run that returns an empty output,
+# leaves the device hung: the next DirectML run reports 887A0006 or returns an empty output
+# too. So the cached sessions are dropped and the GPU is marked lost for this R session, as
+# .with_gpu_fallback() does. After a CUDA failure only SAM 3 stops using CUDA.
+# pliman_clear_sessions() re-enables both.
+.sam3_gpu_failed <- function(msg, device = "gpu") {
+  if (identical(device, "cuda")) {
+    .gpu_state$sam3_cuda_off <- TRUE
+    try(clear_onnx_sessions_cpp(), silent = TRUE)
+    if (grepl("re-use buffer", msg, fixed = TRUE)) {
+      cli::cli_bullets(c("i" = "This SAM 3 file was exported with wrong output sizes. Download the corrected one with {.code pliman_download_model(\"sam3\", force = TRUE)}."))
+    }
+    .warn_once("gpu_lost_notice", c(
+      "i" = "SAM 3 stays on the CPU for this R session; {.fn pliman_clear_sessions} re-enables the GPU."
+    ))
+    return(invisible(TRUE))
+  }
   dml_fault <- .Platform$OS.type == "windows" &&
-    grepl("DmlExecutionProvider|onnxruntime-directml|8007023E", msg, ignore.case = TRUE)
+    grepl("DmlExecutionProvider|onnxruntime-directml|8007023E|empty output on the GPU", msg, ignore.case = TRUE)
   if (!.is_gpu_device_lost(msg) && !dml_fault) return(invisible(FALSE))
   .gpu_state$lost <- TRUE
   try(clear_onnx_sessions_cpp(), silent = TRUE)
@@ -304,8 +459,14 @@
 # <Esc> or a right-click. SAM 3 takes exemplars as boxes, so the interactive prompts draw
 # them directly (no SAM 2.1 pass to turn clicks into boxes). Returns a data frame (xmin,
 # ymin, xmax, ymax) in image pixels, clipped to the image; boxes under 3 px are ignored.
-.sam3_draw_boxes <- function(img_w, img_h, col = "#00FF66", verbose = TRUE) {
+# `points = TRUE` (double-click mode): two clicks on the same spot (closer than 1% of the
+# image's larger side) mark a point instead of a box; the points are returned as an
+# n x 2 matrix (x, y) in attribute "points", for the SAM 3 click decoder to turn into
+# exemplar boxes. Boxes and points can be mixed.
+.sam3_draw_boxes <- function(img_w, img_h, col = "#00FF66", verbose = TRUE, points = FALSE) {
   out <- list()
+  pts <- matrix(numeric(0), ncol = 2, dimnames = list(NULL, c("x", "y")))
+  same_spot <- 0.01 * max(img_w, img_h)
   repeat {
     p1 <- tryCatch(graphics::locator(n = 1), error = function(e) NULL)
     if (is.null(p1) || length(p1$x) == 0L) break
@@ -314,6 +475,16 @@
     if (is.null(p2) || length(p2$x) == 0L) {
       if (isTRUE(verbose)) cli::cli_alert_warning("Incomplete box #{length(out) + 1L} cancelled.")
       break
+    }
+    if (isTRUE(points) && sqrt((p2$x - p1$x)^2 + (p2$y - p1$y)^2) < same_spot) {
+      px <- min(max(1, (p1$x + p2$x) / 2), img_w)
+      py <- min(max(1, (p1$y + p2$y) / 2), img_h)
+      pts <- rbind(pts, c(px, py))
+      graphics::points(px, py, pch = 21, bg = col, col = "#000000", cex = 1.6, lwd = 1.5)
+      if (isTRUE(verbose)) {
+        cli::cli_alert_success("Exemplar point #{nrow(pts)}: [{round(px)}, {round(py)}]. Draw the next box or point, or press <Esc> to finish.")
+      }
+      next
     }
     b <- c(max(1, min(p1$x, p2$x)), max(1, min(p1$y, p2$y)),
            min(img_w, max(p1$x, p2$x)), min(img_h, max(p1$y, p2$y)))
@@ -327,10 +498,20 @@
       cli::cli_alert_success("Exemplar box #{length(out)}: [{round(b[1])}, {round(b[2])}, {round(b[3])}, {round(b[4])}]. Draw the next one or press <Esc> to finish.")
     }
   }
-  if (length(out) == 0L) {
-    return(data.frame(xmin = numeric(0), ymin = numeric(0), xmax = numeric(0), ymax = numeric(0)))
+  res <- if (length(out) == 0L) {
+    data.frame(xmin = numeric(0), ymin = numeric(0), xmax = numeric(0), ymax = numeric(0))
+  } else {
+    do.call(rbind, out)
   }
-  do.call(rbind, out)
+  if (isTRUE(points)) attr(res, "points") <- pts
+  res
+}
+
+# Double-click mode of the exemplar drawing (.sam3_draw_boxes(points = TRUE)): `x` when
+# given (the `double_click` argument passed through `...`), else
+# options(pliman.sam3_double_click), FALSE by default.
+.sam3_double_click <- function(x = NULL) {
+  isTRUE(if (!is.null(x)) x else getOption("pliman.sam3_double_click", FALSE))
 }
 
 # Exemplar points (clicks) from c(x, y), a vector c(x1, ..., xn, y1, ..., yn) (as in
@@ -354,48 +535,14 @@
   m[stats::complete.cases(m), , drop = FALSE]
 }
 
-# Fast trailing metadata scan for ONNX metadata_props["pliman.sam3_attn_chunks"].
-# Reads at most the final 16 KB of `path` and returns the integer chunk count (0L if absent).
-.sam3_vision_attn_chunks <- function(path) {
-  if (!is.character(path) || length(path) != 1L || !nzchar(path) || !file.exists(path)) {
-    return(0L)
-  }
-  sz <- suppressWarnings(file.info(path)$size)
-  if (is.na(sz) || sz < 32) return(0L)
-  tryCatch({
-    con <- file(path, "rb")
-    on.exit(close(con), add = TRUE)
-    n_read <- min(16384L, as.integer(sz))
-    if (sz > n_read) seek(con, where = sz - n_read, origin = "start")
-    buf <- readBin(con, what = "raw", n = n_read)
-    key <- charToRaw("pliman.sam3_attn_chunks")
-    nk <- length(key)
-    nb <- length(buf)
-    if (nb < nk + 3L) return(0L)
-    hits <- which(buf[seq_len(nb - nk - 2L)] == key[1L])
-    for (h in rev(hits)) {
-      if (identical(buf[h:(h + nk - 1L)], key)) {
-        pos <- h + nk
-        if (pos + 2L <= nb && buf[pos] == as.raw(0x12L)) {
-          vlen <- as.integer(buf[pos + 1L])
-          if (vlen >= 1L && vlen <= 6L && (pos + 1L + vlen) <= nb) {
-            val_str <- rawToChar(buf[(pos + 2L):(pos + 1L + vlen)])
-            if (grepl("^[0-9]+$", val_str)) return(as.integer(val_str))
-          }
-        }
-      }
-    }
-    0L
-  }, error = function(e) 0L)
-}
-
 # Estimated VRAM (MB) required for the vision encoder on Windows/DirectML.
-# Full SAM 3 unchunked global attention needs ~3.5 GB; query-chunked reduces to ~1.45 GB
-# (~2000 MB threshold). EfficientSAM3 (TinyViT-11M) FP32 vision + decoder together keep
+# Full SAM 3 needs ~3.5 GB (global attention over 5,184 tokens), so it runs on the CPU on
+# 4 GB cards. EfficientSAM3 (TinyViT-11M) FP32 vision + decoder together keep
 # ~1.95 GB resident (~2300 MB threshold so switching from SAM 3 evicts old GPU sessions
 # instead of overflowing 4 GB VRAM and triggering a silent DirectML zero-output reset).
+# On CUDA the fp16 encoder peaks at ~2.9 GB; fp32 fills a 4 GB card but runs there.
 .sam3_vram_need_mb <- function(vision_path = NULL, size = 1008L,
-                               variant = c("sam3", "efficientsam3")) {
+                               variant = c("sam3", "efficientsam3"), device = "gpu") {
   variant <- match.arg(variant)
   if (identical(variant, "efficientsam3")) {
     opt <- getOption("pliman.efficientsam3_vram_mb", NULL)
@@ -409,12 +556,21 @@
   opt <- getOption("pliman.sam3_vram_mb", NULL)
   base_mb <- if (!is.null(opt) && is.numeric(opt) && is.finite(opt[1]) && opt[1] > 0) {
     as.numeric(opt[1])
-  } else if (.sam3_vision_attn_chunks(vision_path) >= 4L) {
-    2000
+  } else if (identical(device, "cuda")) {
+    3000  # a 4 GB card has ~3290 MB free once CUDA is loaded
   } else {
     3500
   }
   base_mb * (size / 1008)^2
+}
+
+# Release the vision encoder before the decoder runs (and the decoder before the next
+# encoder)? Needed on cards with less than ~4.8 GB, except for the fp16 graphs on CUDA,
+# where the memory released after each run leaves room for both sessions on 4 GB.
+.sam3_low_vram <- function(vr, device, files) {
+  if (.Platform$OS.type != "windows" || is.null(vr)) return(FALSE)
+  if (identical(device, "cuda") && identical(attr(files, "precision"), "fp16")) return(FALSE)
+  is.finite(vr$budget_mb) && vr$budget_mb < 4800
 }
 
 # Converts a single 2D probability map (x = width, y = height) under click `pt` into a
@@ -465,24 +621,32 @@
   dims <- dim(mat)
   orig_w <- dims[1]
   orig_h <- dims[2]
-  lib_for <- function(gpu) {
-    lib <- pliman_onnx_lib_path(engine = if (gpu) "gpu" else "cpu")
-    if (is.null(lib) || !file.exists(lib)) lib <- onnx_install(engine = if (gpu) "gpu" else "cpu")
-    normalizePath(lib, winslash = "/", mustWork = FALSE)
-  }
+  want <- switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu"))
+  dev <- .sam3_device(want, variant)
+  # same ONNX Runtime build as SAM 3: switching builds rebuilds every cached session
+  lib_for <- function(gpu) .sam3_lib(if (!gpu) "cpu" else if (identical(dev, "cuda")) "cuda" else "gpu")
 
   # Prefer native SAM 3 click decoder when using full SAM 3 and both graphs exist.
-  files <- if (identical(variant, "sam3")) .resolve_sam3_files(dir, variant = "sam3") else NULL
+  files <- if (identical(variant, "sam3")) {
+    .resolve_sam3_files(dir, variant = "sam3", precision = .sam3_precision("sam3", dev))
+  } else NULL
   if (identical(variant, "sam3") &&
       !isTRUE(getOption("pliman.sam3_force_sam2", FALSE)) &&
       !is.null(files) && !is.null(files$click) && file.exists(files$click)) {
     size <- as.integer(getOption("pliman.sam3_size", 1008L))
-    use_gpu <- .sam3_use_gpu(switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu")))
-    if (isTRUE(use_gpu) && .gpu_lost()) use_gpu <- FALSE
+    use_gpu <- !identical(dev, "cpu")
     if (isTRUE(use_gpu) && identical(attr(files, "precision"), "int8")) use_gpu <- FALSE
+    sam_tensor <- .preprocess_nchw(mat, target_size = size,
+                                  mean = c(0.5, 0.5, 0.5), std = c(0.5, 0.5, 0.5),
+                                  letterbox = FALSE)
+    pf_hit <- .sam3_pf_ensure(sam_tensor, size, files$vision) ||
+      isTRUE(tryCatch(sam3_vision_cached_cpp(sam_tensor, size, size, files$vision),
+                      error = function(e) FALSE))
+    # the background encoder does not start a new photo while this click runs
+    if (.sam3_pf_busy(TRUE)) on.exit(.sam3_pf_busy(FALSE), add = TRUE)
     vr <- NULL
-    if (isTRUE(use_gpu) && .Platform$OS.type == "windows") {
-      need_mb <- .sam3_vram_need_mb(files$vision, size)
+    if (!pf_hit && isTRUE(use_gpu) && .Platform$OS.type == "windows") {
+      need_mb <- .sam3_vram_need_mb(files$vision, size, device = dev)
       vr <- tryCatch(onnx_reserve_vram_cpp(files$vision, need_mb, as.integer(device_id)),
                      error = function(e) NULL)
       if (!is.null(vr) && !isTRUE(vr$keep_cached) && is.finite(vr$budget_mb) &&
@@ -494,12 +658,8 @@
     low_vram <- if (!is.null(low_vram_opt)) {
       isTRUE(low_vram_opt)
     } else {
-      isTRUE(use_gpu) && .Platform$OS.type == "windows" &&
-        !is.null(vr) && is.finite(vr$budget_mb) && vr$budget_mb < 4800
+      isTRUE(use_gpu) && !pf_hit && .sam3_low_vram(vr, dev, files)
     }
-    sam_tensor <- .preprocess_nchw(mat, target_size = size,
-                                  mean = c(0.5, 0.5, 0.5), std = c(0.5, 0.5, 0.5),
-                                  letterbox = FALSE)
     lib <- lib_for(use_gpu)
     out_b <- list()
     out_p <- list()
@@ -534,7 +694,7 @@
           return(NULL)
         }
         if (!isTRUE(use_gpu)) stop(e)
-        .sam3_gpu_failed(msg)
+        .sam3_gpu_failed(msg, dev)
         if (isTRUE(verbose)) cli::cli_alert_warning("SAM 3 clicks on the GPU failed ({msg}); using the CPU.")
         use_gpu <<- FALSE
         low_vram <<- FALSE
@@ -556,7 +716,7 @@
   }
 
   # Fallback: SAM 2.1 when the click decoder graph or tracker neck outputs are absent.
-  use_gpu <- .sam3_use_gpu(switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu")))
+  use_gpu <- .sam3_use_gpu(want)
   # after a device reset every DirectML session fails (often silently, as an empty mask)
   if (use_gpu && .gpu_lost()) use_gpu <- FALSE
   pliman_download_model(model = "sam2.1", dir = dir, verbose = verbose)
@@ -589,7 +749,7 @@
     }
     pred <- tryCatch(run_click(use_gpu, lib), error = function(e) {
       if (!isTRUE(use_gpu)) stop(e)
-      .sam3_gpu_failed(conditionMessage(e))
+      .sam3_gpu_failed(conditionMessage(e), dev)
       if (isTRUE(verbose)) cli::cli_alert_warning("SAM 2.1 on the GPU failed ({conditionMessage(e)}); using the CPU.")
       use_gpu <<- FALSE
       lib <<- lib_for(FALSE)
@@ -726,12 +886,19 @@
     if (!base::interactive()) {
       cli::cli_abort("{disp} needs a text {.arg prompt} (e.g. {.val capsule}), exemplar clicks or exemplar {.arg boxes}.")
     }
-    cli::cli_alert_info("Draw a box around 1 or more exemplar object(s): click 2 opposite corners per box. Press <Esc> or right-click when finished.")
+    dbl <- .sam3_double_click()
+    cli::cli_alert_info(paste0("Draw a box around 1 or more exemplar object(s): click 2 opposite corners per box",
+                               if (dbl) " (or double-click an object to mark it with a point)" else "",
+                               ". Press <Esc> or right-click when finished."))
     plot(as_image(mat))
-    drawn <- .sam3_draw_boxes(dim(mat)[1], dim(mat)[2], verbose = verbose)
-    if (nrow(drawn) == 0L) cli::cli_abort("No exemplar box drawn.")
-    ex$boxes <- rbind(ex$boxes, as.matrix(drawn))
-    ex$labels <- c(ex$labels, rep(1L, nrow(drawn)))
+    drawn <- .sam3_draw_boxes(dim(mat)[1], dim(mat)[2], verbose = verbose, points = dbl)
+    drawn_pts <- attr(drawn, "points")
+    if (nrow(drawn) == 0L && NROW(drawn_pts) == 0L) cli::cli_abort("No exemplar box drawn.")
+    if (nrow(drawn) > 0L) {
+      ex$boxes <- rbind(ex$boxes, as.matrix(drawn[, c("xmin", "ymin", "xmax", "ymax")]))
+      ex$labels <- c(ex$labels, rep(1L, nrow(drawn)))
+    }
+    if (NROW(drawn_pts) > 0L) pts <- rbind(pts, unname(drawn_pts))
   }
   # clicks -> exemplar boxes (native tracker clicks on SAM 3 when present, else SAM 2.1)
   sam2_args <- list(threads = threads, engine = engine, sam_device = sam_device,
@@ -758,22 +925,24 @@
   text <- if (has_text) trimws(prompt[1]) else "visual"
   if (is.null(label)) label <- if (has_text) text else "object"
 
+  dev <- .sam3_device(switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu")), variant)
+  prec <- .sam3_precision(variant, dev)
   # the precision asked for in options(pliman.sam3_precision / pliman.efficientsam3_precision);
   # if it cannot be downloaded (offline), the other precision already in `dir` is used
-  files <- .resolve_sam3_files(dir, strict = TRUE, variant = variant)
+  files <- .resolve_sam3_files(dir, strict = TRUE, variant = variant, precision = prec)
   if (is.null(files)) {
-    other <- .resolve_sam3_files(dir, variant = variant)
-    dl <- tryCatch(.sam3_download(dir = dir, verbose = verbose, variant = variant),
+    other <- .resolve_sam3_files(dir, variant = variant, precision = prec)
+    dl <- tryCatch(.sam3_download(dir = dir, verbose = verbose, variant = variant, precision = prec),
                    error = function(e) if (is.null(other)) stop(e) else e)
-    files <- .resolve_sam3_files(dir, strict = TRUE, variant = variant)
+    files <- .resolve_sam3_files(dir, strict = TRUE, variant = variant, precision = prec)
     if (is.null(files)) {
       files <- other
       if (isTRUE(verbose)) {
-        req_prec <- .sam3_precision(variant)
-        cli::cli_alert_warning("{disp} {.val {req_prec}} graphs unavailable ({conditionMessage(dl)}); using the ones in {.path {dir}}.")
+        cli::cli_alert_warning("{disp} {.val {prec}} graphs unavailable ({conditionMessage(dl)}); using the ones in {.path {dir}}.")
       }
     }
   }
+  if (identical(variant, "sam3")) files <- .sam3_refresh(files, dir = dir, verbose = verbose)
   tok <- .sam3_tokenize(text, dir = dir, variant = variant)
 
   # exemplars from earlier images: strip of crops to the right of this image
@@ -794,18 +963,37 @@
                                 mean = c(0.5, 0.5, 0.5), std = c(0.5, 0.5, 0.5),
                                 letterbox = FALSE)
 
-  want_gpu <- .sam3_use_gpu(switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu")))
-  if (isTRUE(want_gpu) && .gpu_lost()) want_gpu <- FALSE
+  want_gpu <- !identical(dev, "cpu")
+  # graphs for the CPU when the GPU cannot be used after all: int8 if present, unless the
+  # user chose a precision
+  cpu_files <- function() {
+    if (identical(variant, "efficientsam3") || !.sam3_precision_auto()) return(files)
+    f <- .resolve_sam3_files(dir, strict = TRUE, variant = variant, precision = "int8")
+    if (is.null(f)) files else f
+  }
   if (isTRUE(want_gpu) && identical(attr(files, "precision"), "int8")) {
     want_gpu <- FALSE
-    .warn_once("sam3_int8_cpu", c("i" = "{disp} INT8 graphs run on the CPU (set {.code options(pliman.sam3_precision = \"fp16\")} for the GPU)."))
+    .warn_once("sam3_int8_cpu", c("i" = "{disp} INT8 graphs run on the CPU (set {.code options(pliman.sam3_precision = \"fp16\")} or {.val fp32} for the GPU)."))
   }
   # GPU memory and exclusive stage switching.
-  # Full SAM 3 unchunked needs ~3.5 GB (query-chunked ~1.45 GB, decoder ~1.16 GB), so 4 GB
-  # cards use exclusive stage switching (low_vram). EfficientSAM3 FP32 vision + decoder
+  # Full SAM 3 needs ~3.5 GB for the vision encoder (decoder ~1.16 GB): cards just above
+  # that use exclusive stage switching (low_vram), smaller ones the CPU. EfficientSAM3 FP32 vision + decoder
   # together use ~1.95 GB and stay cached on GPU with low_vram = FALSE and text on CPU (~0 MB).
+  # features from the background encoder of yolo_dataset_export() (utils_sam3_prefetch.R):
+  # the vision session is then never created in this process, so there is no VRAM to check
+  pf_hit <- !identical(variant, "efficientsam3") && .sam3_pf_ensure(sam_tensor, size, files$vision)
+  # features already cached (a re-run on the same image): the vision encoder does not run,
+  # so no GPU memory is reserved for it; reserving it released the decoder and click
+  # sessions on every call of a 4 GB card (fp32: 2.7 s per decoder run instead of 0.7 s)
+  if (!pf_hit && !identical(variant, "efficientsam3")) {
+    pf_hit <- isTRUE(tryCatch(sam3_vision_cached_cpp(sam_tensor, size, size, files$vision),
+                              error = function(e) FALSE))
+  }
+  # the background encoder does not start a new photo while the decoder runs here
+  # (after .sam3_pf_ensure(), which may itself wait for a prefetch job)
+  if (.sam3_pf_busy(TRUE)) on.exit(.sam3_pf_busy(FALSE), add = TRUE)
   vr <- NULL
-  if (isTRUE(want_gpu) && .Platform$OS.type == "windows") {
+  if (!pf_hit && isTRUE(want_gpu) && .Platform$OS.type == "windows") {
     vis_norm <- normalizePath(files$vision, winslash = "/", mustWork = FALSE)
     dec_norm <- normalizePath(files$decoder, winslash = "/", mustWork = FALSE)
     already_hot <- FALSE
@@ -819,7 +1007,7 @@
       }
     }
     if (!isTRUE(already_hot)) {
-      need_mb <- .sam3_vram_need_mb(files$vision, size, variant = variant)
+      need_mb <- .sam3_vram_need_mb(files$vision, size, variant = variant, device = dev)
       vr <- tryCatch(onnx_reserve_vram_cpp(vis_norm, need_mb, as.integer(device_id)),
                      error = function(e) NULL)
       if (!is.null(vr) && isTRUE(verbose) && vr$evicted > 0) {
@@ -828,6 +1016,7 @@
       if (!is.null(vr) && !isTRUE(vr$keep_cached) && is.finite(vr$budget_mb) &&
           vr$budget_mb - vr$usage_mb < need_mb) {
         want_gpu <- FALSE
+        files <- cpu_files()
         .warn_once(paste0(variant, "_vram_cpu"), c(
           "!" = "Not enough GPU memory for the {disp} vision encoder ({round(vr$budget_mb - vr$usage_mb)} MB free, ~{round(need_mb)} MB needed): running on the CPU to avoid a GPU reset.",
           "i" = paste0("Set {.code options(pliman.", variant, "_vram_mb = ...)} to change the estimate.")
@@ -844,16 +1033,21 @@
     low_vram <- if (!is.null(low_vram_opt)) {
       isTRUE(low_vram_opt)
     } else {
-      isTRUE(want_gpu) && .Platform$OS.type == "windows" &&
-        !is.null(vr) && is.finite(vr$budget_mb) && vr$budget_mb < 4800
+      isTRUE(want_gpu) && .sam3_low_vram(vr, dev, files)
     }
-    text_use_gpu <- isTRUE(want_gpu) && !isTRUE(low_vram)
+    # the text encoder runs once per prompt (~2 s on the CPU) and would fill a small GPU
+    small_gpu <- !is.null(vr) && is.finite(vr$budget_mb) && vr$budget_mb < 4800
+    if (pf_hit) {
+      # the background session holds the encoder on the same card
+      low_vram <- isTRUE(low_vram_opt)
+      small_gpu <- TRUE
+    }
+    text_use_gpu <- isTRUE(want_gpu) && !isTRUE(low_vram) && !small_gpu
     if (!is.null(getOption("pliman.sam3_text_gpu", NULL))) {
       text_use_gpu <- isTRUE(want_gpu) && isTRUE(getOption("pliman.sam3_text_gpu"))
     }
   }
   run <- function(gpu, t_gpu = text_use_gpu, lv = low_vram) {
-    lib <- pliman_onnx_lib_path(engine = if (gpu) "gpu" else "cpu")
     run_sam3_cpp(
       tensor_vec = sam_tensor,
       img_h = size,
@@ -863,7 +1057,7 @@
       vision_path = files$vision,
       text_path = files$text,
       decoder_path = files$decoder,
-      lib_path = normalizePath(lib, winslash = "/", mustWork = FALSE),
+      lib_path = .sam3_lib(if (gpu) dev else "cpu"),
       input_ids = tok$input_ids,
       attention_mask = tok$attention_mask,
       boxes = ex$boxes,
@@ -885,26 +1079,18 @@
       msg_done = "{disp} inference complete"
     )
   }
+  # A GPU run can also "succeed" with empty outputs (device reset, exhausted memory); the
+  # C++ code turns that into an error, so it is never reported as "no object found".
   res <- tryCatch(run(isTRUE(want_gpu)), error = function(e) {
     if (!isTRUE(want_gpu)) stop(e)
-    .sam3_gpu_failed(conditionMessage(e))
-    if (isTRUE(verbose)) {
-      cli::cli_alert_warning("{disp} on the GPU failed ({conditionMessage(e)}); running on the CPU.")
-    }
+    msg <- conditionMessage(e)
+    cli::cli_alert_warning("{disp} on the GPU failed ({msg}); repeating on the CPU.")
+    .sam3_gpu_failed(msg, dev)
+    want_gpu <<- FALSE
+    files <<- cpu_files()
     run(FALSE, t_gpu = FALSE, lv = FALSE)
   })
-  # Under DirectML, VRAM exhaustion or a GPU TDR can fail silently with all-zero/NaN
-  # outputs (presence_logits = 0 -> presence == 0.5, zero scores). Detect that degenerate
-  # GPU state, drop the dead DirectML sessions, and retry cleanly on the CPU.
-  if (isTRUE(want_gpu) && !.gpu_lost() &&
-      length(res$scores) == 0L && is.numeric(res$presence) && length(res$presence) == 1L &&
-      (!is.finite(res$presence) || res$presence == 0.5)) {
-    .sam3_gpu_failed("DmlExecutionProvider returned silent zero/NaN output (possible GPU reset or OOM)")
-    if (isTRUE(verbose)) {
-      cli::cli_alert_warning("{disp} on the GPU returned degenerate outputs (possible VRAM overflow / device reset); retrying on the CPU.")
-    }
-    res <- run(FALSE, t_gpu = FALSE, lv = FALSE)
-  }
+  if (isTRUE(want_gpu) && identical(dev, "cuda")) .sam3_check_cuda(files$decoder)
   if (isTRUE(verbose)) cli::cli_progress_done()
   if (!is.null(crop_w) && length(res$scores) > 0L) {
     # drop what was found on the exemplar strip

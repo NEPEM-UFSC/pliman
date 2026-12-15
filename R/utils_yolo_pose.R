@@ -865,13 +865,7 @@ yolo_dataset_pose_preview <- function(dir = ".",
 
         if (isTRUE(show_labels)) {
           tag <- if (!is.null(bx$class_name) && nzchar(bx$class_name)) paste0("#", i, " ", bx$class_name) else paste0("#", i)
-          tw <- graphics::strwidth(tag, cex = 0.75)
-          th <- graphics::strheight(tag, cex = 0.75)
-          y_top <- max(th + 6, bx$ymin)
-          graphics::rect(bx$xmin, y_top - th - 5, bx$xmin + tw + 6, y_top,
-                         col = grDevices::adjustcolor(bc, alpha.f = 0.85), border = NA)
-          graphics::text(bx$xmin + 3, y_top - 2.5, labels = tag, col = "#FFFFFF",
-                         cex = 0.75, font = 2, adj = c(0, 1))
+          .yolo_tag_badge(bx$xmin, bx$ymin, tag, col = bc, cex = 0.75, alpha = 0.85)
         }
       }
     }
@@ -1249,11 +1243,7 @@ yolo_pose_preview <- yolo_dataset_pose_preview
 
     # Object badge
     tag <- sprintf("#%d %s", i, bx$class_name)
-    tw <- graphics::strwidth(tag, cex = 0.72)
-    th <- graphics::strheight(tag, cex = 0.72)
-    y_badge <- max(th + 6, bx$ymin)
-    graphics::rect(bx$xmin, y_badge - th - 4, bx$xmin + tw + 6, y_badge, col = grDevices::adjustcolor(oc, alpha.f = 0.85), border = NA)
-    graphics::text(bx$xmin + 3, y_badge - 2, labels = tag, col = "#FFFFFF", cex = 0.70, font = 2, adj = c(0, 1))
+    .yolo_tag_badge(bx$xmin, bx$ymin, tag, col = oc, cex = 0.70, alpha = 0.85)
 
     # Draw skeleton lines
     k_mat <- keypoints[[i]]

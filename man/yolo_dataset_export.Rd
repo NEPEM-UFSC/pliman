@@ -94,12 +94,25 @@ Apple MobileCLIP-derived text weights (check upstream terms).
 \item \code{"sam3"}: SAM 3 (Segment Anything with Concepts, Meta). Segments every instance of a
 concept in one pass. The concept is given by drawing a box around 1 to 5 exemplar
 objects (interactive, \code{prompt = NULL}: 2 opposite corners per box, \verb{<Esc>} when done),
-by exemplar points in \code{prompt} (each point is turned into the object's box by SAM 2.1),
+by exemplar points in \code{prompt} (each point is turned into the object's box by the SAM 3
+click decoder, on the same image features; by SAM 2.1 when the click decoder is missing),
 or by a short English noun phrase (\code{prompt} as text, one per class). The drawn boxes
-are SAM 3 exemplars as they are, with no SAM 2.1 pass. Exemplars are carried to the
-next images by an exemplar memory: crops of the exemplars and of the accepted
-instances (up to \code{memory_size}, passed in \code{...}, default 3) are shown to SAM 3 next to
-each new image, so with \code{prompt_mode = "first"} only the first image needs exemplars.
+are SAM 3 exemplars as they are, with no SAM 2.1 pass. In interactive sessions the
+exemplars are drawn on every image (\verb{<Esc>} with no box uses the class name as the
+text prompt). With \code{double_click = TRUE} (passed in \code{...}, or
+\code{options(pliman.sam3_double_click = TRUE)}; off by default), two clicks on the same
+spot (closer than 1\% of the image's larger side) mark an exemplar with a point
+instead of a box: the SAM 3 click decoder turns it into the object's box, and boxes
+and points can be mixed. A point needs no precise corners, but the box comes from
+the decoder (on flax capsules, box IoU 0.81 with the reference; it may include a
+strong shadow), so draw a box when the object's extent is ambiguous.
+Exemplars can be carried to the next images by an exemplar memory:
+crops of the exemplars and of the accepted instances (up to \code{memory_size}, passed in
+\code{...}, or \code{options(pliman.sam3_memory)}) are shown to SAM 3 on a strip next to each
+new image, so with \code{prompt_mode = "first"} only the first image needs exemplars. The
+memory is off by default in interactive sessions (\code{memory_size = 0}), because the
+strip shrinks the image seen by the encoder and lowers the scores; without
+interaction it defaults to 3, so exemplars given in \code{prompt} reach the next images.
 Without exemplars, the class name is used as the text prompt. In the interactive
 review, \code{e} (one click per missed object) and \code{a} (boxes) add positive exemplars and
 \code{r} removes instances as negative exemplars, and the image is re-segmented after each
@@ -109,7 +122,15 @@ SAM License (commercial use allowed, with restrictions), not under pliman's lice
 GPU is strongly recommended (\code{engine = "gpu"}: DirectML on Windows; CUDA on Linux or
 CoreML on macOS after \code{\link[=pliman_gpu_provider]{pliman_gpu_provider()}}): on the CPU the first pass on an image
 takes about a minute and needs about 6 GB of free RAM, while re-segmentations in the review reuse the
-cached image features (a few seconds each).
+cached image features (a few seconds each). In interactive sessions with image files,
+a background R session (requires the \pkg{callr} package) encodes the next 2 images
+while the current one is reviewed, so after the first image the next proposal appears
+in a few seconds instead of the full encoder time (on a GTX 1650 with CUDA, about 3 s
+instead of about 20 s, when the review lasts longer than the encoder). When the
+exemplar memory is on, an image is encoded with the memory as it was when it was
+queued (one image older). Set \code{options(pliman.sam3_prefetch = 0)} to turn it off, or another
+number to change how many images are encoded ahead. It uses CUDA or the CPU, not
+DirectML; the speed-up depends on the GPU and on how long each review takes.
 \item Path to a trained YOLO \code{.onnx} model (e.g. \code{"capsulas_det.onnx"}): Assisted labeling / pseudo-labeling.
 \item \code{"ben2"}, \code{"u2netp"}, \code{"birefnet-lite"}: Salient foreground object auto-segmentation.
 \item \code{NULL} (default): Uses classical computer vision segmentation via \code{\link[=analyze_objects]{analyze_objects()}}.
@@ -160,14 +181,16 @@ allowing the user to click exemplars, review instant detections with confidence 
 Defaults to \code{TRUE} if \code{model = "persam"} and \code{prompt = NULL}, or if \code{model} is \code{"sam3"}
 or \code{"efficientsam3"}, and R is running interactively.}
 
-\item{sim_threshold}{Numeric cosine similarity threshold in \verb{[0, 1]} for \code{model = "persam"}. Defaults to \code{0.70} (raise it towards \code{0.80} if similar background textures are proposed, lower it towards \code{0.60} to recover shadowed or atypical instances).}
+\item{sim_threshold}{Numeric cosine similarity threshold in \verb{[0, 1]} for \code{model = "persam"}. Defaults to \code{0.70} (raise it towards \code{0.80} if similar background textures are proposed, lower it towards \code{0.60} to recover shadowed or atypical instances). Not used by
+\code{model = "sam3"} or \code{"efficientsam3"}, which use \code{box_threshold}.}
 
 \item{min_dist}{Minimum distance (in pixels) between detected objects/peaks for PerSAM exemplar segmentation. Defaults to \code{20}.}
 
 \item{box_threshold}{Bounding box confidence threshold for Grounded-SAM or YOLO models. Defaults to \code{0.25}.
 For \code{model = "sam3"} it is the instance score threshold (the detection score times the
 probability that the concept is present): \code{0.5} unless set (\code{0.25} for
-\code{model = "efficientsam3"}).}
+\code{model = "efficientsam3"}). In the interactive review, \verb{t <value>} changes it, and the
+new value is kept for the next images.}
 
 \item{text_threshold}{Text confidence threshold for Grounded-SAM. Defaults to \code{0.25}.}
 
@@ -260,15 +283,20 @@ to limit the number of review images generated.}
 
 \item{bbox, polygon, points, labels}{Backward-compatible aliases for \code{show_bbox}, \code{show_polygon}, \code{show_points}, and \code{show_labels}.}
 
-\item{badge}{Logical. Whether to draw a filled background badge behind labels during interactive review. Defaults to \code{TRUE}.}
+\item{badge}{Logical. Whether to draw a filled background badge behind labels during interactive review. Defaults to \code{TRUE}.
+The badge is sized to its text and is drawn above the object, or inside it when the object
+touches the top of the image.}
 
 \item{engine}{Computing device engine: \code{"cpu"} (default) or \code{"gpu"}.}
 
-\item{sam_device}{Execution device for SAM 2.1 inference: \code{"auto"} (default), \code{"gpu"}, or \code{"cpu"}.}
+\item{sam_device}{Execution device for SAM 2.1, SAM 3 and EfficientSAM3 inference: \code{"auto"}
+(default, follows \code{engine}), \code{"gpu"}, or \code{"cpu"}.}
 
 \item{device_id}{GPU device ID (default \code{-1}).}
 
-\item{move}{Logical. If \code{TRUE} (default), moves the source images directly into the dataset's \verb{images/} split directories instead of copying them.}
+\item{move}{Logical. If \code{TRUE} (default), moves the source images directly into the dataset's \verb{images/} split directories instead of copying them.
+Use \code{move = FALSE} to keep the source folder untouched (for example, an image set that is
+labeled in several sessions or with several methods): the images are then copied.}
 
 \item{overwrite}{Logical. If \code{TRUE} (default), overwrites existing dataset files in \code{dir}.}
 
@@ -290,6 +318,15 @@ proposed before any correction), \code{removed} and \code{added} (instances remo
 boxes drawn in the review), \code{threshold_changes} and \code{final} (objects written to the
 label file). The review counters are filled for the interactive PerSAM mode; the
 other modes record \code{seconds}, \code{infer_sec} (non-interactive modes) and \code{final}.
+\code{start} and \code{end} give the wall-clock time of the image (seconds since 1970-01-01).
+Interactive SAM 3 also splits its time: \code{draw_sec} (drawing the exemplar boxes),
+\code{wait_sec} (part of \code{infer_sec} spent waiting for, and reading, the features of
+the background encoder), \code{decode_sec} (the rest of \code{infer_sec}: decoder, text
+encoder and clicks), \code{review_start} (when the first proposal was shown), and
+\code{encode_sec}, \code{encode_start} and \code{encode_end} (the background encode of the image,
+which runs during the review of the previous one; \code{NA} when it was encoded in the
+interactive session). A log written by an older version is rewritten with the new
+columns (\code{NA} for the earlier rows) when a session is resumed.
 Defaults to \code{FALSE}.}
 
 \item{max_prototypes}{Integer. Size of the PerSAM prototype memory (\code{model = "persam"}).
@@ -339,7 +376,14 @@ on the image are not known yet.
 Set to \code{FALSE} for positive prototypes only (still taken from the mask interior).}
 
 \item{...}{Additional arguments passed directly to \code{\link[=analyze_objects]{analyze_objects()}} when
-\code{model = NULL} and \code{annotations = "auto"} (e.g. \code{index = "B"}, \code{watershed = TRUE}, \code{tolerance = 1}).}
+\code{model = NULL} and \code{annotations = "auto"} (e.g. \code{index = "B"}, \code{watershed = TRUE}, \code{tolerance = 1}).
+For \code{model = "sam3"} or \code{"efficientsam3"}:
+\itemize{
+\item \code{double_click}: logical; two clicks on the same spot mark an exemplar with a point
+(default \code{getOption("pliman.sam3_double_click", FALSE)}).
+\item \code{memory_size}: number of exemplar crops carried to the next images (default
+\code{getOption("pliman.sam3_memory")}, else 0 in interactive sessions and 3 otherwise).
+}}
 }
 \value{
 An invisible list containing:
@@ -364,6 +408,9 @@ via deep learning foundation models:
 \item \strong{Manual interactive annotation} with \code{model = "manual"} (draw bounding boxes directly with 2 clicks per box: zero AI models or GPU required).
 \item \strong{One-shot visual exemplar auto-labeling} with \code{model = "persam"} (Roboflow-style 1-click annotation).
 \item \strong{Zero-shot text prompt detection} with \code{model = "grounded-sam"} (e.g. \code{prompt = "people"}).
+\item \strong{Concept segmentation from exemplar boxes, points or text} with \code{model = "sam3"}
+or \code{model = "efficientsam3"} (draw a box around 1 to 5 objects, or double-click them, and
+SAM 3 finds every instance of the same concept; reviewed and corrected interactively).
 \item \strong{Assisted labeling / pseudo-labeling} with pre-trained or fine-tuned YOLO models (\code{model = "custom.onnx"}).
 \item \strong{Classical image analysis} with \code{\link[=analyze_objects]{analyze_objects()}} (\code{model = NULL}).
 }
@@ -387,7 +434,55 @@ for rapid dataset expansion. If a YOLO detection model is passed with \code{task
 precise sub-pixel instance segmentation polygons.
 \item \strong{Classical Image Analysis (\code{model = NULL}):}
 Extracts contours via \code{\link[=analyze_objects]{analyze_objects()}} using thresholding, color indexes, and watershed algorithms.
+\item \strong{SAM 3 Concept Segmentation (\code{model = "sam3"} or \code{"efficientsam3"}):}
+Finds every instance of a concept given by exemplar boxes, exemplar points or a short
+English noun phrase. See the next section for the interactive workflow.
 }
+}
+
+\subsection{Interactive SAM 3 workflow}{
+With \code{model = "sam3"} and \code{interactive = TRUE} (default in interactive sessions
+when \code{prompt = NULL}), each image goes through three steps:
+\enumerate{
+\item \strong{Exemplars.} Draw a box around 1 to 5 typical objects (2 opposite corners
+per box) and press \code{<Esc>}. With \code{double_click = TRUE}, two clicks on the same
+spot mark an object with a point instead (boxes and points can be mixed). \code{<Esc>}
+with no exemplar uses the class name as the text prompt.
+\item \strong{Proposals.} SAM 3 segments every instance of the concept on the image.
+\item \strong{Review.} \code{<Enter>} accepts; \code{r} removes false positives (they
+become negative exemplars); \code{e} adds missed objects with one click each (the SAM 3
+click decoder outlines each one from the image features already computed; SAM 2.1 only
+when the click decoder file is missing); \code{a} adds boxes drawn by hand; after
+\code{r}, \code{e} or \code{a} the image is re-segmented, so similar instances elsewhere
+are fixed too. \code{t 0.40} changes the score threshold (kept for the next images),
+\code{s} starts the image over, \code{skip} discards it and \code{q} finishes with the
+images already done. With \code{task = "segment"} the masks are shown as filled
+polygons without an outline, so the object's own edge stays visible; the label badges
+fit their text and move inside the object when there is no room above it.
+}
+\strong{Encoding in the background.} The vision encoder is the slow part (about 12 to 20 s
+per image on a 4 GB GTX 1650; about a minute on a CPU). With image files, a background R
+session (\pkg{callr}) encodes the next images while the current one is reviewed, so after
+the first image (which also loads the model, about 35 s) the proposals appear in 2 to 4 s
+when the review takes longer than the encoder. The image after the next one is queued only
+when the review of the next one starts, and the background session does not start a new
+image while the interactive one runs the decoder or a click: sharing the GPU slowed that
+decoder from about 1.7 s to 3.4 s. On a card with 4 GB, keep the default precision (fp16):
+with \code{options(pliman.sam3_precision = "fp32")} the background encoder fills the
+memory and each encode takes two to four times longer. The gains depend on the GPU: fp16
+is fastest on GPUs with Tensor Cores, and on older GPUs the casting can cost speed. Turn
+the background encoder off with \code{options(pliman.sam3_prefetch = 0)}.
+
+\strong{Memory across images.} The exemplar memory (\code{memory_size} in \code{...}) is
+off by default in interactive sessions, so each image uses its own exemplars; without
+interaction it defaults to 3.
+
+\strong{Effort log.} With \code{annotation_log = TRUE}, each image's time is split into
+drawing the exemplars (\code{draw_sec}), waiting for the background encoder
+(\code{wait_sec}), decoder and clicks (\code{decode_sec}) and the review (the rest of
+\code{seconds}); the background encode of the image (\code{encode_sec},
+\code{encode_start}, \code{encode_end}) runs during the review of the previous image and
+is not part of \code{seconds}.
 }
 
 The exported directory adheres to the standard structure expected by YOLOv8, YOLO11, and YOLO26:
@@ -426,7 +521,21 @@ yolo_dataset_export(
   dir = "dataset_people"
 )
 
-# 3. Classical Auto-Annotation with analyze_objects:
+# 3. SAM 3 with exemplar boxes (or double-clicked points), reviewed image by image.
+# The source folder is kept (move = FALSE) and the labeling time is logged.
+yolo_dataset_export(
+  "capsulas_raw/",
+  model = "sam3",
+  task = "segment",
+  class_names = "capsule",
+  engine = "gpu",
+  dir = "dataset_capsulas_sam3",
+  move = FALSE,
+  annotation_log = TRUE,
+  double_click = TRUE
+)
+
+# 4. Classical Auto-Annotation with analyze_objects:
 yolo_dataset_export(
   "cafe_grains/",
   task = "segment",

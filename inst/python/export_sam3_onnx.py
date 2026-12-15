@@ -23,11 +23,6 @@ Graphs (inputs -> outputs):
                             -> pred_masks [1, 4, 288, 288] (logits),
                                iou_scores [1, 4], object_score_logits [1, 1]
 
-By default (--attn-chunks 24), global self-attention in sam3_vision_encoder.onnx
-is rewritten into 24 query chunks via chunk_sam3_attention.py so 4 GB GPUs
-(e.g. GTX 1650 under DirectML) avoid 1.7 GB score/softmax allocations without
-changing numerical results (--attn-chunks 0 disables this).
-
 With --fp16 each graph is also written as *_fp16.onnx: weights and activations in
 float16, inputs and outputs kept in float32 (pliman converts either way). RoiAlign and
 the other ops in onnxruntime's default block list stay in float32.
@@ -596,13 +591,35 @@ def _annotate_onnx_metadata(onnx_path: Path, props: dict[str, str]) -> None:
     onnx.save_model(model, str(onnx_path))
 
 
-def _maybe_chunk_onnx(onnx_path: Path, attn_chunks: int, seq_len: int) -> None:
-    if attn_chunks <= 1:
-        return
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from chunk_sam3_attention import chunk_global_attention
+def fix_vision_output_shapes(path: Path, image_height: int = 1008, image_width: int = 1008) -> None:
+    """Write the real output sizes into a vision encoder graph, in place.
 
-    chunk_global_attention(onnx_path, onnx_path, num_chunks=attn_chunks, seq_len=seq_len, force=True)
+    torch.onnx.export() gives the spatial sizes of fpn_feat_0, fpn_feat_1 and fpn_feat_2
+    the same symbolic names although they differ (4x, 2x and 1x the patch grid). ONNX
+    Runtime's memory planner trusts those names and, on CUDA and DirectML, reuses a buffer
+    of the wrong size: "Shape mismatch attempting to re-use buffer" at
+    /neck/fpn_layers.1/proj2/Conv. Intermediate shapes left by the fp16 / int8 converters
+    are dropped for the same reason; ONNX Runtime infers them again when it loads the graph.
+    """
+    import onnx
+
+    gh, gw = image_height // 14, image_width // 14
+    sizes = {  # name: (channels, multiple of the patch grid)
+        "fpn_feat_0": (256, 4), "fpn_feat_1": (256, 2), "fpn_feat_2": (256, 1), "fpn_pos_2": (256, 1),
+        "embedding": (256, 1), "high0": (32, 4), "high1": (64, 2),
+    }
+    model = onnx.load(str(path), load_external_data=True)
+    for out in model.graph.output:
+        if out.name not in sizes:
+            continue
+        ch, k = sizes[out.name]
+        dims = out.type.tensor_type.shape.dim
+        for dim, value in zip(list(dims)[1:], (ch, k * gh, k * gw)):
+            dim.dim_value = value  # oneof: replaces dim_param
+    del model.graph.value_info[:]
+    tmp = path.with_name(path.name + ".tmp")
+    onnx.save_model(model, str(tmp))
+    tmp.replace(path)
 
 
 def export_vision_encoder(
@@ -612,7 +629,6 @@ def export_vision_encoder(
     image_height: int = 504,
     image_width: int = 896,
     tracker_parts: dict | None = None,
-    attn_chunks: int = 24,
 ):
     tp = tracker_parts or {}
     has_tracker = bool(tp)
@@ -650,10 +666,9 @@ def export_vision_encoder(
         dynamo=False,
         dynamic_axes=dyn_axes,
     )
-    seq_len = (image_height // 14) * (image_width // 14)
-    _maybe_chunk_onnx(dst, attn_chunks, seq_len)
     if has_tracker:
         _annotate_onnx_metadata(dst, {"pliman.sam3_has_tracker": "1"})
+    fix_vision_output_shapes(dst, image_height, image_width)
 
 
 def export_text_encoder(model: Sam3Model, output_dir: Path, device: str = "cuda"):
@@ -1013,8 +1028,6 @@ def main():
                         help="Export one graph only (default: all four)")
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--image-size", type=int, default=1008, help="Square input size, multiple of 14")
-    parser.add_argument("--attn-chunks", type=int, default=24,
-                        help="Chunk global self-attention in vision/decoder (0 disables; default: 24)")
     parser.add_argument("--no-tracker", action="store_true",
                         help="Omit tracker outputs (embedding, high0, high1) from the vision encoder")
     parser.add_argument("--fp16", action="store_true", help="Also write float16 copies (*_fp16.onnx)")
@@ -1072,7 +1085,7 @@ def main():
                         export_vision_encoder(
                             model, output_dir, args.device,
                             image_height=args.image_size, image_width=args.image_size,
-                            tracker_parts=tracker_parts, attn_chunks=args.attn_chunks,
+                            tracker_parts=tracker_parts,
                         )
                     elif m == "text":
                         export_text_encoder(model, output_dir, args.device)
@@ -1085,10 +1098,19 @@ def main():
             del tracker_parts
             gc.collect()
 
+    def fix_vision(suffix):
+        f = output_dir / f"{GRAPH_NAMES['vision']}{suffix}.onnx"
+        if "vision" in modules and f.exists():
+            fix_vision_output_shapes(f, args.image_size, args.image_size)
+
+    if args.skip_export:
+        fix_vision("")  # graphs exported before the output sizes were corrected
+
     if args.fp16:
         for m in modules:
             src = output_dir / f"{GRAPH_NAMES[m]}.onnx"
             convert_fp16(src, output_dir / f"{GRAPH_NAMES[m]}_fp16.onnx")
+        fix_vision("_fp16")
 
     if args.int8:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1097,6 +1119,7 @@ def main():
         for m in [m for m in modules if m != "text"]:
             src = output_dir / f"{GRAPH_NAMES[m]}.onnx"
             convert_int8(src, output_dir / f"{GRAPH_NAMES[m]}_int8.onnx")
+        fix_vision("_int8")
 
     lic = Path(args.model_path) / "LICENSE"
     if lic.exists():

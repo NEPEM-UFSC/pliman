@@ -4158,7 +4158,7 @@ preds <- yolo_predict(
     }
     aug_breakdown_html <- paste0(
       '<div class="content-card" style="margin-top: 1.5rem;">\n',
-      '  <h3 class="card-subtitle">Augmentation Breakdown (', format(desc$total_augmented, big.mark = ","), ' Augmented Images — click a row to expand files)</h3>\n',
+      '  <h3 class="card-subtitle">Augmentation Breakdown (', format(desc$total_augmented, big.mark = ","), ' Augmented Images &mdash; click a row to expand files)</h3>\n',
       aug_filter_bar_html,
       '  <div class="table-responsive">\n',
       '    <table class="report-table" id="augBreakdownTable">\n',

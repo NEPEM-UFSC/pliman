@@ -81,6 +81,8 @@ test_that("instance segmentation survives a detection whose mask is fully overla
   expect_s3_class(res, "image_segment_dl")
   expect_true(is.data.frame(res$results))
   # Every box keeps its own row, whether or not a contour was recoverable for it.
-  expect_equal(nrow(res$results), nrow(res$boxes))
+  # (`boxes` is merged into `results`, so the rows are checked against the counts.)
+  expect_equal(nrow(res$results), sum(res$counts$count))
+  expect_false(anyNA(res$results$xmin))
   expect_true(all(c("area", "perimeter") %in% names(res$results)))
 })

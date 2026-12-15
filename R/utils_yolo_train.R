@@ -52,17 +52,10 @@
       score_txt <- if (!is.null(bx$score) && !is.na(bx$score)) sprintf("%.2f", bx$score) else ""
       lbl_txt <- if (!is.null(bx$label) && bx$label != "exemplar") bx$label else class_name
       tag <- if (nzchar(score_txt)) paste0(lbl_txt, ": ", score_txt) else lbl_txt
-      tw <- graphics::strwidth(tag, cex = 0.7)
-      th <- graphics::strheight(tag, cex = 0.7)
-      y_top <- max(th + 6, bx$ymin)
       rgb_b <- grDevices::col2rgb(col_b)
       lum <- (0.299 * rgb_b[1] + 0.587 * rgb_b[2] + 0.114 * rgb_b[3]) / 255.0
       txt_col <- if (lum > 0.65) "#000000" else "#FFFFFF"
-      bg_tag <- grDevices::adjustcolor(col_b, alpha.f = 0.90)
-      graphics::rect(bx$xmin, y_top - th - 6, bx$xmin + tw + 6, y_top,
-                     col = bg_tag, border = NA)
-      graphics::text(bx$xmin + 3, y_top - 3, labels = tag,
-                     col = txt_col, cex = 0.7, font = 2, adj = c(0, 1))
+      .yolo_tag_badge(bx$xmin, bx$ymin, tag, col = col_b, cex = 0.7, text_col = txt_col)
     }
   }
   title_str <- sprintf("Image [%d/%d] - %d %s detected (sim >= %.2f)",
@@ -178,6 +171,9 @@
 #'   \item \strong{Manual interactive annotation} with \code{model = "manual"} (draw bounding boxes directly with 2 clicks per box: zero AI models or GPU required).
 #'   \item \strong{One-shot visual exemplar auto-labeling} with \code{model = "persam"} (Roboflow-style 1-click annotation).
 #'   \item \strong{Zero-shot text prompt detection} with \code{model = "grounded-sam"} (e.g. \code{prompt = "people"}).
+#'   \item \strong{Concept segmentation from exemplar boxes, points or text} with \code{model = "sam3"}
+#'     or \code{model = "efficientsam3"} (draw a box around 1 to 5 objects, or double-click them, and
+#'     SAM 3 finds every instance of the same concept; reviewed and corrected interactively).
 #'   \item \strong{Assisted labeling / pseudo-labeling} with pre-trained or fine-tuned YOLO models (\code{model = "custom.onnx"}).
 #'   \item \strong{Classical image analysis} with [analyze_objects()] (\code{model = NULL}).
 #' }
@@ -201,7 +197,55 @@
 #'     precise sub-pixel instance segmentation polygons.
 #'   \item \strong{Classical Image Analysis (\code{model = NULL}):}
 #'     Extracts contours via [analyze_objects()] using thresholding, color indexes, and watershed algorithms.
+#'   \item \strong{SAM 3 Concept Segmentation (\code{model = "sam3"} or \code{"efficientsam3"}):}
+#'     Finds every instance of a concept given by exemplar boxes, exemplar points or a short
+#'     English noun phrase. See the next section for the interactive workflow.
 #' }
+#' }
+#'
+#' \subsection{Interactive SAM 3 workflow}{
+#' With \code{model = "sam3"} and \code{interactive = TRUE} (default in interactive sessions
+#' when \code{prompt = NULL}), each image goes through three steps:
+#' \enumerate{
+#'   \item \strong{Exemplars.} Draw a box around 1 to 5 typical objects (2 opposite corners
+#'     per box) and press \code{<Esc>}. With \code{double_click = TRUE}, two clicks on the same
+#'     spot mark an object with a point instead (boxes and points can be mixed). \code{<Esc>}
+#'     with no exemplar uses the class name as the text prompt.
+#'   \item \strong{Proposals.} SAM 3 segments every instance of the concept on the image.
+#'   \item \strong{Review.} \code{<Enter>} accepts; \code{r} removes false positives (they
+#'     become negative exemplars); \code{e} adds missed objects with one click each (the SAM 3
+#'     click decoder outlines each one from the image features already computed; SAM 2.1 only
+#'     when the click decoder file is missing); \code{a} adds boxes drawn by hand; after
+#'     \code{r}, \code{e} or \code{a} the image is re-segmented, so similar instances elsewhere
+#'     are fixed too. \code{t 0.40} changes the score threshold (kept for the next images),
+#'     \code{s} starts the image over, \code{skip} discards it and \code{q} finishes with the
+#'     images already done. With \code{task = "segment"} the masks are shown as filled
+#'     polygons without an outline, so the object's own edge stays visible; the label badges
+#'     fit their text and move inside the object when there is no room above it.
+#' }
+#' \strong{Encoding in the background.} The vision encoder is the slow part (about 12 to 20 s
+#' per image on a 4 GB GTX 1650; about a minute on a CPU). With image files, a background R
+#' session (\pkg{callr}) encodes the next images while the current one is reviewed, so after
+#' the first image (which also loads the model, about 35 s) the proposals appear in 2 to 4 s
+#' when the review takes longer than the encoder. The image after the next one is queued only
+#' when the review of the next one starts, and the background session does not start a new
+#' image while the interactive one runs the decoder or a click: sharing the GPU slowed that
+#' decoder from about 1.7 s to 3.4 s. On a card with 4 GB, keep the default precision (fp16):
+#' with \code{options(pliman.sam3_precision = "fp32")} the background encoder fills the
+#' memory and each encode takes two to four times longer. The gains depend on the GPU: fp16
+#' is fastest on GPUs with Tensor Cores, and on older GPUs the casting can cost speed. Turn
+#' the background encoder off with \code{options(pliman.sam3_prefetch = 0)}.
+#'
+#' \strong{Memory across images.} The exemplar memory (\code{memory_size} in \code{...}) is
+#' off by default in interactive sessions, so each image uses its own exemplars; without
+#' interaction it defaults to 3.
+#'
+#' \strong{Effort log.} With \code{annotation_log = TRUE}, each image's time is split into
+#' drawing the exemplars (\code{draw_sec}), waiting for the background encoder
+#' (\code{wait_sec}), decoder and clicks (\code{decode_sec}) and the review (the rest of
+#' \code{seconds}); the background encode of the image (\code{encode_sec},
+#' \code{encode_start}, \code{encode_end}) runs during the review of the previous image and
+#' is not part of \code{seconds}.
 #' }
 #'
 #' The exported directory adheres to the standard structure expected by YOLOv8, YOLO11, and YOLO26:
@@ -235,12 +279,25 @@
 #'   * `"sam3"`: SAM 3 (Segment Anything with Concepts, Meta). Segments every instance of a
 #'     concept in one pass. The concept is given by drawing a box around 1 to 5 exemplar
 #'     objects (interactive, `prompt = NULL`: 2 opposite corners per box, `<Esc>` when done),
-#'     by exemplar points in `prompt` (each point is turned into the object's box by SAM 2.1),
+#'     by exemplar points in `prompt` (each point is turned into the object's box by the SAM 3
+#'     click decoder, on the same image features; by SAM 2.1 when the click decoder is missing),
 #'     or by a short English noun phrase (`prompt` as text, one per class). The drawn boxes
-#'     are SAM 3 exemplars as they are, with no SAM 2.1 pass. Exemplars are carried to the
-#'     next images by an exemplar memory: crops of the exemplars and of the accepted
-#'     instances (up to `memory_size`, passed in `...`, default 3) are shown to SAM 3 next to
-#'     each new image, so with `prompt_mode = "first"` only the first image needs exemplars.
+#'     are SAM 3 exemplars as they are, with no SAM 2.1 pass. In interactive sessions the
+#'     exemplars are drawn on every image (`<Esc>` with no box uses the class name as the
+#'     text prompt). With `double_click = TRUE` (passed in `...`, or
+#'     `options(pliman.sam3_double_click = TRUE)`; off by default), two clicks on the same
+#'     spot (closer than 1% of the image's larger side) mark an exemplar with a point
+#'     instead of a box: the SAM 3 click decoder turns it into the object's box, and boxes
+#'     and points can be mixed. A point needs no precise corners, but the box comes from
+#'     the decoder (on flax capsules, box IoU 0.81 with the reference; it may include a
+#'     strong shadow), so draw a box when the object's extent is ambiguous.
+#'     Exemplars can be carried to the next images by an exemplar memory:
+#'     crops of the exemplars and of the accepted instances (up to `memory_size`, passed in
+#'     `...`, or `options(pliman.sam3_memory)`) are shown to SAM 3 on a strip next to each
+#'     new image, so with `prompt_mode = "first"` only the first image needs exemplars. The
+#'     memory is off by default in interactive sessions (`memory_size = 0`), because the
+#'     strip shrinks the image seen by the encoder and lowers the scores; without
+#'     interaction it defaults to 3, so exemplars given in `prompt` reach the next images.
 #'     Without exemplars, the class name is used as the text prompt. In the interactive
 #'     review, `e` (one click per missed object) and `a` (boxes) add positive exemplars and
 #'     `r` removes instances as negative exemplars, and the image is re-segmented after each
@@ -250,7 +307,15 @@
 #'     GPU is strongly recommended (`engine = "gpu"`: DirectML on Windows; CUDA on Linux or
 #'     CoreML on macOS after [pliman_gpu_provider()]): on the CPU the first pass on an image
 #'     takes about a minute and needs about 6 GB of free RAM, while re-segmentations in the review reuse the
-#'     cached image features (a few seconds each).
+#'     cached image features (a few seconds each). In interactive sessions with image files,
+#'     a background R session (requires the \pkg{callr} package) encodes the next 2 images
+#'     while the current one is reviewed, so after the first image the next proposal appears
+#'     in a few seconds instead of the full encoder time (on a GTX 1650 with CUDA, about 3 s
+#'     instead of about 20 s, when the review lasts longer than the encoder). When the
+#'     exemplar memory is on, an image is encoded with the memory as it was when it was
+#'     queued (one image older). Set `options(pliman.sam3_prefetch = 0)` to turn it off, or another
+#'     number to change how many images are encoded ahead. It uses CUDA or the CPU, not
+#'     DirectML; the speed-up depends on the GPU and on how long each review takes.
 #'   * Path to a trained YOLO `.onnx` model (e.g. `"capsulas_det.onnx"`): Assisted labeling / pseudo-labeling.
 #'   * `"ben2"`, `"u2netp"`, `"birefnet-lite"`: Salient foreground object auto-segmentation.
 #'   * `NULL` (default): Uses classical computer vision segmentation via [analyze_objects()].
@@ -285,12 +350,14 @@
 #'   allowing the user to click exemplars, review instant detections with confidence tags, and confirm or adjust.
 #'   Defaults to `TRUE` if `model = "persam"` and `prompt = NULL`, or if `model` is `"sam3"`
 #'   or `"efficientsam3"`, and R is running interactively.
-#' @param sim_threshold Numeric cosine similarity threshold in `[0, 1]` for `model = "persam"`. Defaults to `0.70` (raise it towards `0.80` if similar background textures are proposed, lower it towards `0.60` to recover shadowed or atypical instances).
+#' @param sim_threshold Numeric cosine similarity threshold in `[0, 1]` for `model = "persam"`. Defaults to `0.70` (raise it towards `0.80` if similar background textures are proposed, lower it towards `0.60` to recover shadowed or atypical instances). Not used by
+#'   `model = "sam3"` or `"efficientsam3"`, which use `box_threshold`.
 #' @param min_dist Minimum distance (in pixels) between detected objects/peaks for PerSAM exemplar segmentation. Defaults to `20`.
 #' @param box_threshold Bounding box confidence threshold for Grounded-SAM or YOLO models. Defaults to `0.25`.
 #'   For `model = "sam3"` it is the instance score threshold (the detection score times the
 #'   probability that the concept is present): `0.5` unless set (`0.25` for
-#'   `model = "efficientsam3"`).
+#'   `model = "efficientsam3"`). In the interactive review, `t <value>` changes it, and the
+#'   new value is kept for the next images.
 #' @param text_threshold Text confidence threshold for Grounded-SAM. Defaults to `0.25`.
 #' @param iou_threshold Non-Maximum Suppression (NMS) IoU threshold. Defaults to `0.50`.
 #' @param feat_res Feature map resolution for PerSAM (`64`, `256` (default), `"sr"`, or `1024`).
@@ -335,8 +402,11 @@
 #' @param show_conf Logical. Whether to display confidence score on labels/badges during review previews. Defaults to `TRUE`. Supported alias: `show_scores`.
 #' @param bbox,polygon,points,labels Backward-compatible aliases for `show_bbox`, `show_polygon`, `show_points`, and `show_labels`.
 #' @param badge Logical. Whether to draw a filled background badge behind labels during interactive review. Defaults to `TRUE`.
+#'   The badge is sized to its text and is drawn above the object, or inside it when the object
+#'   touches the top of the image.
 #' @param engine Computing device engine: `"cpu"` (default) or `"gpu"`.
-#' @param sam_device Execution device for SAM 2.1 inference: `"auto"` (default), `"gpu"`, or `"cpu"`.
+#' @param sam_device Execution device for SAM 2.1, SAM 3 and EfficientSAM3 inference: `"auto"`
+#'   (default, follows `engine`), `"gpu"`, or `"cpu"`.
 #' @param device_id GPU device ID (default `-1`).
 #' @param lower_size Optional numeric value to filter out small detected objects.
 #'   When `size_mode = "relative"` (default), objects with a bounding box area
@@ -354,6 +424,8 @@
 #'   `"relative"` (default) treats values as proportions/multiples of the mean bounding box area.
 #'   `"absolute"` treats values as area in pixels.
 #' @param move Logical. If `TRUE` (default), moves the source images directly into the dataset's `images/` split directories instead of copying them.
+#'   Use `move = FALSE` to keep the source folder untouched (for example, an image set that is
+#'   labeled in several sessions or with several methods): the images are then copied.
 #' @param overwrite Logical. If `TRUE` (default), overwrites existing dataset files in `dir`.
 #' @param as_job Logical. If `TRUE` and running inside RStudio, runs the dataset export as an RStudio Background Job in the Jobs tab, keeping the current R session free. Defaults to `FALSE`.
 #' @param verbose Logical. If `TRUE` (default), displays live progress information.
@@ -371,6 +443,15 @@
 #'   boxes drawn in the review), `threshold_changes` and `final` (objects written to the
 #'   label file). The review counters are filled for the interactive PerSAM mode; the
 #'   other modes record `seconds`, `infer_sec` (non-interactive modes) and `final`.
+#'   `start` and `end` give the wall-clock time of the image (seconds since 1970-01-01).
+#'   Interactive SAM 3 also splits its time: `draw_sec` (drawing the exemplar boxes),
+#'   `wait_sec` (part of `infer_sec` spent waiting for, and reading, the features of
+#'   the background encoder), `decode_sec` (the rest of `infer_sec`: decoder, text
+#'   encoder and clicks), `review_start` (when the first proposal was shown), and
+#'   `encode_sec`, `encode_start` and `encode_end` (the background encode of the image,
+#'   which runs during the review of the previous one; `NA` when it was encoded in the
+#'   interactive session). A log written by an older version is rewritten with the new
+#'   columns (`NA` for the earlier rows) when a session is resumed.
 #'   Defaults to `FALSE`.
 #' @param max_prototypes Integer. Size of the PerSAM prototype memory (`model = "persam"`).
 #'   Every exemplar clicked and every box added in the review (`a`) adds prototypes to
@@ -415,6 +496,11 @@
 #'   Set to `FALSE` for positive prototypes only (still taken from the mask interior).
 #' @param ... Additional arguments passed directly to [analyze_objects()] when
 #'   `model = NULL` and `annotations = "auto"` (e.g. `index = "B"`, `watershed = TRUE`, `tolerance = 1`).
+#'   For `model = "sam3"` or `"efficientsam3"`:
+#'   * `double_click`: logical; two clicks on the same spot mark an exemplar with a point
+#'     (default `getOption("pliman.sam3_double_click", FALSE)`).
+#'   * `memory_size`: number of exemplar crops carried to the next images (default
+#'     `getOption("pliman.sam3_memory")`, else 0 in interactive sessions and 3 otherwise).
 #'
 #' @return An invisible list containing:
 #'   * `dir`: Root directory of the dataset.
@@ -450,7 +536,21 @@
 #'   dir = "dataset_people"
 #' )
 #'
-#' # 3. Classical Auto-Annotation with analyze_objects:
+#' # 3. SAM 3 with exemplar boxes (or double-clicked points), reviewed image by image.
+#' # The source folder is kept (move = FALSE) and the labeling time is logged.
+#' yolo_dataset_export(
+#'   "capsulas_raw/",
+#'   model = "sam3",
+#'   task = "segment",
+#'   class_names = "capsule",
+#'   engine = "gpu",
+#'   dir = "dataset_capsulas_sam3",
+#'   move = FALSE,
+#'   annotation_log = TRUE,
+#'   double_click = TRUE
+#' )
+#'
+#' # 4. Classical Auto-Annotation with analyze_objects:
 #' yolo_dataset_export(
 #'   "cafe_grains/",
 #'   task = "segment",
@@ -888,7 +988,11 @@ yolo_dataset_export <- function(img,
     } else if (is_sam3) {
       paste0(.sam3_display_name(sam3_variant), " (", if (isTRUE(interactive)) "Interactive, " else "",
              if (is.character(prompt)) paste0("Text Prompt: '", paste(prompt, collapse = ", "), "'")
-             else if (!is.null(prompt) || isTRUE(interactive)) "Exemplar prompts + memory" else
+             else if (!is.null(prompt) || isTRUE(interactive)) {
+               mem_n <- suppressWarnings(as.integer(if (!is.null(dots$memory_size)) dots$memory_size else
+                 getOption("pliman.sam3_memory", if (isTRUE(interactive)) 0L else 3L)))
+               if (isTRUE(mem_n > 0L)) "Exemplar prompts + memory" else "Exemplar prompts"
+             } else
                paste0("Text Prompt: '", paste(class_names, collapse = ", "), "'"), ")")
     } else if (is_yolo) {
       if (identical(task, "segment") && !grepl("[-_]seg", tolower(model[1]))) {
@@ -917,11 +1021,18 @@ yolo_dataset_export <- function(img,
   }
   accumulated_prototypes_list <- vector("list", length(class_names))
   names(accumulated_prototypes_list) <- class_names
-  # SAM 3 exemplar memory: crops of confirmed exemplars, reused on the next images
+  # SAM 3 exemplar memory: crops of confirmed exemplars, reused on the next images. Off by
+  # default in interactive sessions, where exemplars are drawn on every image: the strip
+  # shrinks the image in the encoder input (lower scores) and ties each image's input to
+  # the review of the previous one. memory_size (in ...) or options(pliman.sam3_memory)
+  # turns it on; without interaction it stays at 3, the only way to carry exemplars given
+  # in code to the next images.
   sam3_memory_list <- vector("list", length(class_names))
   names(sam3_memory_list) <- class_names
-  sam3_memory_size <- max(1L, as.integer(if (!is.null(dots$memory_size)) dots$memory_size else
-    getOption("pliman.sam3_memory", 3L)))
+  # double-click mode of the SAM 3 exemplar drawing (see .sam3_double_click())
+  sam3_dbl <- .sam3_double_click(dots$double_click)
+  sam3_memory_size <- max(0L, as.integer(if (!is.null(dots$memory_size)) dots$memory_size else
+    getOption("pliman.sam3_memory", if (isTRUE(interactive)) 0L else 3L)))
   cached_pts_list <- vector("list", length(class_names))
   names(cached_pts_list) <- class_names
   if (!is.null(prompt)) {
@@ -962,13 +1073,58 @@ yolo_dataset_export <- function(img,
       clear = FALSE
     )
   } else NULL
+  # SAM 3 (interactive): a background R process runs the vision encoder for the next
+  # images while the current one is reviewed (options(pliman.sam3_prefetch), default 2
+  # images; see utils_sam3_prefetch.R). Images are encoded with the exemplar memory of
+  # the moment they are queued.
+  pf_on <- FALSE
+  if (is_sam3 && identical(sam3_variant, "sam3") && isTRUE(interactive) && num_imgs > 1L &&
+      all(vapply(img_list, is.character, logical(1))) && .sam3_pf_depth() > 0L) {
+    pf_dev <- .sam3_device(switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu")),
+                           "sam3", quiet = TRUE)
+    pf_prec <- .sam3_precision("sam3", pf_dev)
+    pf_files <- .resolve_sam3_files(pliman_model_dir(), strict = TRUE, variant = "sam3", precision = pf_prec)
+    if (is.null(pf_files)) {
+      try(.sam3_download(verbose = verbose, variant = "sam3", precision = pf_prec), silent = TRUE)
+      pf_files <- .resolve_sam3_files(pliman_model_dir(), strict = TRUE, variant = "sam3", precision = pf_prec)
+    }
+    # click decoder and a vision encoder with tracker outputs (clicks without SAM 2.1)
+    pf_files <- .sam3_refresh(pf_files, verbose = verbose)
+    pf_on <- isTRUE(.sam3_pf_start(pf_files, pf_dev, device_id = device_id, verbose = verbose))
+    if (pf_on) on.exit(.sam3_pf_stop(), add = TRUE)
+  }
+  # queues the images after `done_i` (up to the prefetch depth) for every class
+  # Queues photos done_i + 1 ... done_i + ahead (already queued ones are kept) and drops
+  # the jobs of photos before done_i + 1.
+  pf_dispatch <- function(done_i, ahead = .sam3_pf$depth) {
+    if (!pf_on || !.sam3_pf_active()) return(invisible(NULL))
+    .sam3_pf_forget_before(done_i + 1L)
+    last <- min(num_imgs, done_i + min(ahead, .sam3_pf$depth))
+    if (last > done_i) {
+      for (k in seq.int(done_i + 1L, last)) {
+        for (cl in seq_along(class_names)) {
+          .sam3_pf_request(k, cl, img_list[[k]], sam3_memory_list[[cl]])
+        }
+      }
+    }
+    invisible(NULL)
+  }
+  # exemplar memory for image k: the one it was queued with, when prefetched
+  sam3_mem_for <- function(k, cl) {
+    m <- .sam3_pf_memory(k, cl)
+    if (is.null(m)) sam3_memory_list[[cl]] else m
+  }
+  pf_dispatch(0L)
   for (i in seq_len(num_imgs)) {
     curr_item <- img_list[[i]]
     curr_img <- if (is.character(curr_item)) image_import(curr_item) else curr_item
     t_img0 <- Sys.time()
+    # draw_sec: drawing SAM 3 exemplar boxes; review_start: first proposal shown;
+    # wait0: background-encoder wait so far (the wait of this image is the difference)
     img_eff <- list(infer_sec = 0, prototypes_before = NA_integer_, exemplar_clicks = 0L,
                     resamples = 0L, proposed = NA_integer_, removed = 0L, added = 0L,
-                    threshold_changes = 0L)
+                    threshold_changes = 0L, draw_sec = 0, review_start = NA_real_,
+                    wait0 = .sam3_pf_wait_total())
     base_name <- img_names[i]
     split_name <- split_assign[i]
     dest_img_dir <- file.path(dir, "images", split_name)
@@ -1435,6 +1591,7 @@ yolo_dataset_export <- function(img,
       for (cl_idx in seq_along(class_names)) {
         curr_cl_name <- class_names[cl_idx]
         curr_cl_id <- class_id[cl_idx]
+        .sam3_pf_hint(i, cl_idx)
         user_text <- is.character(prompt) && length(prompt) == length(class_names)
         cached_pts <- cached_pts_list[[cl_idx]]
         curr_clicks <- NULL
@@ -1460,7 +1617,9 @@ yolo_dataset_export <- function(img,
           if (isTRUE(verbose)) {
             cli::cli_alert_info(paste0(
               "Image {i}/{num_imgs} ({base_name}) - Class {cl_idx}/{length(class_names)} ({.val {curr_cl_name}}): ",
-              "draw a box around 1 to 5 exemplar instances (2 opposite corners each), <Esc> when done",
+              "draw a box around 1 to 5 exemplar instances (2 opposite corners each",
+              if (sam3_dbl) "; or double-click an instance to mark it with a point" else "",
+              "), <Esc> when done",
               if (is.null(sam3_memory_list[[cl_idx]])) " (<Esc> with no box uses the text {.val {curr_cl_name}})."
               else " (<Esc> with no box uses the exemplar memory)."))
           }
@@ -1474,9 +1633,19 @@ yolo_dataset_export <- function(img,
                                          i, num_imgs, base_name, cl_idx, length(class_names), curr_cl_name),
                           col.main = "#0066cc", font.main = 2, cex.main = 1.05)
           # SAM 3 / EfficientSAM3 take exemplars as boxes directly
-          drawn_ex <- .sam3_draw_boxes(img_w, img_h, verbose = verbose)
+          t_draw <- Sys.time()
+          drawn_ex <- .sam3_draw_boxes(img_w, img_h, verbose = verbose, points = sam3_dbl)
+          img_eff$draw_sec <- img_eff$draw_sec + as.numeric(difftime(Sys.time(), t_draw, units = "secs"))
+          # double-clicked points: turned into exemplar boxes by the SAM 3 click decoder
+          # below, like the points of `prompt`
+          drawn_pts <- attr(drawn_ex, "points")
+          if (NROW(drawn_pts) > 0L) {
+            curr_clicks <- drawn_pts
+            img_eff$exemplar_clicks <- img_eff$exemplar_clicks + 2L * nrow(drawn_pts)
+          }
           if (nrow(drawn_ex) > 0L) {
             img_eff$exemplar_clicks <- img_eff$exemplar_clicks + 2L * nrow(drawn_ex)
+            drawn_ex <- drawn_ex[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE]
           } else {
             drawn_ex <- NULL
           }
@@ -1488,6 +1657,9 @@ yolo_dataset_export <- function(img,
         # Clicks -> exemplar boxes once per image, reused by every re-run below.
         click_boxes <- pre_boxes
         if (!is.null(curr_clicks) && nrow(.sam3_parse_points(curr_clicks)) > 0L) {
+          t_clk <- Sys.time()
+          on_clk_done <- function() img_eff$infer_sec <<- img_eff$infer_sec +
+            as.numeric(difftime(Sys.time(), t_clk, units = "secs"))
           pt_boxes <- tryCatch(
             .sam3_points_to_boxes(c_num_arr, curr_clicks, engine = engine, sam_device = sam_device,
                                   device_id = device_id, verbose = FALSE, variant = sam3_variant)$boxes,
@@ -1495,6 +1667,7 @@ yolo_dataset_export <- function(img,
               cli::cli_alert_danger("Could not turn the clicks into exemplars: {conditionMessage(e)}")
               NULL
             })
+          on_clk_done()   # the click decoder (and any wait for the encoder) is model time
           if (!is.null(pt_boxes) && nrow(pt_boxes) > 0L) {
             click_boxes <- if (is.null(click_boxes)) pt_boxes else
               rbind(click_boxes[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE],
@@ -1527,7 +1700,7 @@ yolo_dataset_export <- function(img,
             prompt = sam3_text,
             boxes = bx,
             box_labels = lab,
-            memory = sam3_memory_list[[cl_idx]],
+            memory = sam3_mem_for(i, cl_idx),
             conf_threshold = conf,
             iou_threshold = iou_threshold,
             max_objects = max_objects,
@@ -1575,6 +1748,10 @@ yolo_dataset_export <- function(img,
             accepted <- TRUE
             break
           }
+          # the decoder of this photo is done: queue the photos further ahead now, so
+          # their encoding runs during the review and not on top of that decoder
+          pf_dispatch(i - 1L)
+          if (is.na(img_eff$review_start)) img_eff$review_start <- as.numeric(Sys.time())
           prev_bxs <- if (length(img_boxes_list) > 0L) do.call(rbind, img_boxes_list) else NULL
           prev_pls <- if (length(img_polys_list) > 0L) unlist(img_polys_list, recursive = FALSE) else NULL
           rev <- .interactive_fewshot_review_step(
@@ -1631,7 +1808,7 @@ yolo_dataset_export <- function(img,
         # exemplars of this image first, then its accepted instances by confidence (boxes
         # drawn in the review have conf = 1, so they come first). One slot keeps an older
         # exemplar, so the memory follows changes along the images without forgetting.
-        if (!is.null(click_boxes) || !is.null(sam3_memory_list[[cl_idx]])) {
+        if (sam3_memory_size > 0L && (!is.null(click_boxes) || !is.null(sam3_memory_list[[cl_idx]]))) {
           old_mem <- sam3_memory_list[[cl_idx]]
           n_new <- if (is.null(old_mem)) sam3_memory_size else max(1L, sam3_memory_size - 1L)
           cand <- if (nrow(r_boxes) > 0L) r_boxes[order(-r_boxes$conf), c("xmin", "ymin", "xmax", "ymax"), drop = FALSE] else NULL
@@ -1678,6 +1855,9 @@ yolo_dataset_export <- function(img,
       }
       conts_list <- unlist(img_polys_list, recursive = FALSE)
       if (is.null(conts_list)) conts_list <- list()
+      # only the next photo here (with the memory updated by this review); the ones
+      # after it are queued once its decoder has run (see pf_dispatch(i - 1L) above)
+      pf_dispatch(i, ahead = 1L)
     # --------------------------------------------------------------------------
     # MODEL 2: Grounded-SAM (Open-Vocabulary Text Prompt)
     # --------------------------------------------------------------------------
@@ -2202,6 +2382,8 @@ yolo_dataset_export <- function(img,
     if (annotation_log) {
       img_sec <- as.numeric(difftime(Sys.time(), t_img0, units = "secs"))
       is_human <- is_manual || ((is_persam || is_sam3) && isTRUE(interactive))
+      sam3_wait <- round(max(0, min(img_eff$infer_sec, .sam3_pf_wait_total() - img_eff$wait0)), 2)
+      sam3_enc <- if (is_sam3) .sam3_pf_encode_info(i) else list(sec = NA_real_, start = NA_real_, end = NA_real_)
       log_row <- data.frame(
         session = ann_session,
         order = i,
@@ -2218,13 +2400,24 @@ yolo_dataset_export <- function(img,
         added = if (is_persam || is_sam3) img_eff$added else NA_integer_,
         threshold_changes = if (is_persam || is_sam3) img_eff$threshold_changes else NA_integer_,
         final = length(txt_lines),
+        # wall-clock times (seconds since 1970) and, for interactive SAM 3, the parts
+        # of infer_sec: wait_sec (waiting for / reading the background encoder),
+        # decode_sec (the rest: decoder, text encoder, clicks) and the background
+        # encode of this image, which overlaps the review of the previous one
+        start = round(as.numeric(t_img0), 3),
+        end = round(as.numeric(t_img0) + img_sec, 3),
+        draw_sec = if (is_sam3 && isTRUE(interactive)) round(img_eff$draw_sec, 2) else NA_real_,
+        wait_sec = if (is_sam3 && isTRUE(interactive)) sam3_wait else NA_real_,
+        decode_sec = if (is_sam3 && isTRUE(interactive)) round(max(0, img_eff$infer_sec - sam3_wait), 2) else NA_real_,
+        review_start = if (is_sam3 && isTRUE(interactive)) round(img_eff$review_start, 3) else NA_real_,
+        encode_sec = round(sam3_enc$sec, 2),
+        encode_start = round(sam3_enc$start, 3),
+        encode_end = round(sam3_enc$end, 3),
         stringsAsFactors = FALSE
       )
       ann_log_rows[[length(ann_log_rows) + 1L]] <- log_row
       tryCatch(
-        utils::write.table(log_row, ann_log_file, sep = ",", row.names = FALSE,
-                           col.names = !file.exists(ann_log_file),
-                           append = file.exists(ann_log_file), qmethod = "double"),
+        .ann_log_append(log_row, ann_log_file),
         error = function(e) cli::cli_alert_warning("Could not write {.file annotation_log.csv}: {conditionMessage(e)}")
       )
     }
@@ -2387,16 +2580,7 @@ yolo_dataset_export <- function(img,
                 }
                 tag <- paste(lbl_parts, collapse = " ")
                 if (nzchar(tag)) {
-                  tw <- graphics::strwidth(tag, cex = 0.8)
-                  th <- graphics::strheight(tag, cex = 0.8)
-                  y_top <- max(th + 6, obj$ymin)
-                  if (isTRUE(badge)) {
-                    bg_tag <- grDevices::adjustcolor(col_b, alpha.f = 0.90)
-                    graphics::rect(obj$xmin, y_top - th - 6, obj$xmin + tw + 6, y_top, col = bg_tag, border = NA)
-                    graphics::text(obj$xmin + 3, y_top - 3, labels = tag, col = "#FFFFFF", cex = 0.8, font = 2, adj = c(0, 1))
-                  } else {
-                    graphics::text(obj$xmin + 3, y_top - 3, labels = tag, col = col_b, cex = 0.8, font = 2, adj = c(0, 1))
-                  }
+                  .yolo_tag_badge(obj$xmin, obj$ymin, tag, col = col_b, cex = 0.8, badge = badge)
                 }
               }
             }
@@ -4817,13 +5001,7 @@ yolo_image_edit <- yolo_dataset_review
       tag <- paste(tag_parts, collapse = " ")
 
       if (nzchar(tag)) {
-        tw <- graphics::strwidth(tag, cex = 0.72)
-        th <- graphics::strheight(tag, cex = 0.72)
-        y_top <- max(th + 6, bx$ymin)
-        graphics::rect(bx$xmin, y_top - th - 5, bx$xmin + tw + 6, y_top,
-                       col = grDevices::adjustcolor(cb, alpha.f = 0.85), border = NA)
-        graphics::text(bx$xmin + 3, y_top - 2.5, labels = tag, col = "#FFFFFF",
-                       cex = 0.72, font = 2, adj = c(0, 1))
+        .yolo_tag_badge(bx$xmin, bx$ymin, tag, col = cb, cex = 0.72, alpha = 0.85)
       }
     }
   }
@@ -10883,4 +11061,25 @@ yolo_checkpoint_recover <- function(path = NULL,
     )
   }
   c(bg$negative, carried)
+}
+
+# Appends one row to annotation_log.csv. A log written by an older version of pliman
+# (other columns) is rewritten with the union of the columns, the missing ones as NA,
+# so a session resumed after an update keeps one consistent table.
+.ann_log_append <- function(row, file) {
+  if (file.exists(file)) {
+    old_names <- names(utils::read.csv(file, nrows = 1L, check.names = FALSE))
+    if (!identical(old_names, names(row))) {
+      old <- utils::read.csv(file, check.names = FALSE, stringsAsFactors = FALSE)
+      cols <- union(names(old), names(row))
+      for (n in setdiff(cols, names(old))) old[[n]] <- rep(NA, nrow(old))
+      for (n in setdiff(cols, names(row))) row[[n]] <- NA
+      all_rows <- rbind(old[, cols, drop = FALSE], row[, cols, drop = FALSE])
+      utils::write.table(all_rows, file, sep = ",", row.names = FALSE, qmethod = "double")
+      return(invisible(TRUE))
+    }
+  }
+  utils::write.table(row, file, sep = ",", row.names = FALSE, col.names = !file.exists(file),
+                     append = file.exists(file), qmethod = "double")
+  invisible(TRUE)
 }

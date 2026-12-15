@@ -118,9 +118,12 @@ benchmark(
 # Compare models and engines on the same image
 img <- image_pliman("farm.jpg")
 res <- benchmark(
-  yolo26n_cpu = image_detect_dl(img, model = "yolo26n", engine = "cpu", plot = FALSE, verbose = FALSE),
-  yolo26n_gpu = image_detect_dl(img, model = "yolo26n", engine = "gpu", plot = FALSE, verbose = FALSE),
-  yolo26s_gpu = image_detect_dl(img, model = "yolo26s", engine = "gpu", plot = FALSE, verbose = FALSE),
+  yolo26n_cpu = image_detect_dl(img, model = "yolo26n", engine = "cpu",
+                        plot = FALSE, verbose = FALSE),
+  yolo26n_gpu = image_detect_dl(img, model = "yolo26n", engine = "gpu",
+                        plot = FALSE, verbose = FALSE),
+  yolo26s_gpu = image_detect_dl(img, model = "yolo26s", engine = "gpu",
+                        plot = FALSE, verbose = FALSE),
   times = 20,
   warmup = 3
 )
