@@ -118,7 +118,7 @@ dl_extract_phenotypes <- function(data,
 
     if (!any(sub_mask)) sub_mask <- matrix(TRUE, nrow = bw, ncol = bh)
 
-    area_px <- sum(sub_mask)
+    area_px <- .mask_npix(sub_mask)
     perimeter_px <- 2 * (bw + bh)
 
     # Basic morphometry

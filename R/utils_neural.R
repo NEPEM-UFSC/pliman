@@ -9643,7 +9643,7 @@ image_detect_dl <- function(img,
       lbl
     }
     m <- sub == k
-    n_k <- sum(m)
+    n_k <- .mask_npix(m)
     if (n_k == 0L) return(list())
     cc <- bwlabel_cpp(m)
     storage.mode(cc) <- "integer"
@@ -10359,7 +10359,7 @@ image_compare_dl <- function(x,
     if (identical(dim(m1), dim(m2))) {
       inter_px <- sum(m1 & m2, na.rm = TRUE)
       union_px <- sum(m1 | m2, na.rm = TRUE)
-      sum_px <- sum(m1, na.rm = TRUE) + sum(m2, na.rm = TRUE)
+      sum_px <- .mask_npix(m1) + .mask_npix(m2)
       mask_iou <- if (union_px > 0) round(inter_px / union_px, 4) else 1
       mask_dice <- if (sum_px > 0) round(2 * inter_px / sum_px, 4) else 1
     }

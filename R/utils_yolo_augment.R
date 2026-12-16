@@ -450,7 +450,7 @@
       }
 
       m_poly <- polygon_mask_cpp(xs * W - (px1 - 1.0), ys * H - (py1 - 1.0), lw, lh)
-      orig_px <- sum(m_poly)
+      orig_px <- .mask_npix(m_poly)
       if (orig_px < 4L) next
 
       for (r in ov) {
@@ -458,7 +458,7 @@
         oy1 <- max(1L, ry1_v[r] - py1 + 1L); oy2 <- min(lh, ry2_v[r] - py1 + 1L)
         if (ox2 >= ox1 && oy2 >= oy1) m_poly[ox1:ox2, oy1:oy2] <- FALSE
       }
-      rem_px <- sum(m_poly)
+      rem_px <- .mask_npix(m_poly)
       if (rem_px < 4L || (rem_px / orig_px) < min_area) next
 
       lbl_m <- bwlabel_cpp(m_poly)
@@ -550,13 +550,13 @@
       if (lw < 2L || lh < 2L) next
 
       m_poly <- polygon_mask_cpp(xs * W - (px1 - 1.0), ys * H - (py1 - 1.0), lw, lh)
-      orig_px <- sum(m_poly)
+      orig_px <- .mask_npix(m_poly)
       if (orig_px < 4L) next
 
       ox1 <- max(1L, rx1 - px1 + 1L); ox2 <- min(lw, rx2 - px1 + 1L)
       oy1 <- max(1L, ry1 - py1 + 1L); oy2 <- min(lh, ry2 - py1 + 1L)
       if (ox2 >= ox1 && oy2 >= oy1) m_poly[ox1:ox2, oy1:oy2] <- FALSE
-      rem_px <- sum(m_poly)
+      rem_px <- .mask_npix(m_poly)
       if (rem_px < 4L || (rem_px / orig_px) < min_area) next
 
       lbl_m <- bwlabel_cpp(m_poly)

@@ -66,7 +66,7 @@ compute_measures_mosaic <- function(contour){
   lw <- help_lw(contour)
   cdist <- help_centdist(contour)
   data.frame(area = help_area(contour),
-             perimeter = sum(help_distpts(contour)),
+             perimeter = help_perimeter(contour),
              length = lw[[1]],
              width = lw[[2]],
              diam_min = min(cdist) * 2,

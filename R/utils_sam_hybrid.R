@@ -176,15 +176,15 @@
   }
 
   m_best <- (lbl == best_id)
-  area_px <- sum(m_best)
+  area_px <- .mask_npix(m_best)
   box_area <- bw * bh
 
   if (isTRUE(strict)) {
     if (area_px < max(min_area, 0.15 * box_area) || area_px > 0.95 * box_area) {
       return(NULL)
     }
-    border_hits <- sum(m_best[b_mask])
-    if (border_hits / sum(b_mask) >= 0.35) {
+    border_hits <- .mask_npix(m_best[b_mask])
+    if (border_hits / .mask_npix(b_mask) >= 0.35) {
       return(NULL)
     }
     pos_idx <- which(m_best, arr.ind = TRUE)

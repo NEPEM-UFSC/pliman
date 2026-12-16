@@ -303,6 +303,17 @@ as.raster.image <- function(x, ...) {
   grDevices::as.raster(arr_t)
 }
 
+# Number of foreground pixels in a mask. Works for raw masks (0/255),
+# logical masks, numeric masks (0/1 or labels) and EBImage `Image` objects.
+# Use it instead of `sum(mask)`: for raw masks `sum()` returns 255 times the
+# number of pixels, and for label images it returns the sum of the labels.
+.mask_npix <- function(x, na.rm = TRUE) {
+  u <- if (isS4(x) && methods::.hasSlot(x, ".Data")) methods::slot(x, ".Data") else unclass(x)
+  if (is.raw(u)) return(sum(u != as.raw(0L)))
+  if (is.logical(u)) return(sum(u, na.rm = na.rm))
+  sum(u != 0, na.rm = na.rm)
+}
+
 #' Group generic Summary method for `image` objects (min, max, range, sum, prod, any, all)
 #'
 #' @param ... `image` objects or numbers.

@@ -563,6 +563,11 @@ List analyze_objects_cpp(SEXP img_sexp,
         double dx = px[j+1] - px[j], dy = py[j+1] - py[j];
         p += std::sqrt(dx * dx + dy * dy);
       }
+      // close the contour: add the segment from the last point back to the first
+      if (n_pts > 2) {
+        double dx = px[0] - px[n_pts-1], dy = py[0] - py[n_pts-1];
+        if (dx != 0.0 || dy != 0.0) p += std::sqrt(dx * dx + dy * dy);
+      }
       m.perimeter = p;
 
       // Centroid distance

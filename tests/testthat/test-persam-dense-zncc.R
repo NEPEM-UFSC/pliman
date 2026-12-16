@@ -45,10 +45,13 @@ test_that("the FFT dense path agrees with direct evaluation", {
   if (nrow(direct$results) > 0) {
     cols <- c("xmin", "ymin", "xmax", "ymax")
     # Spectral and direct summation differ in rounding, not in result: boxes land on
-    # the same pixels.
-    expect_equal(as.matrix(fft$results[, cols]),
-                 as.matrix(direct$results[, cols]),
-                 tolerance = 1e-6)
+    # the same pixels. Objects with tied scores may come out in a different order,
+    # so the boxes are compared as a set (sorted by position).
+    by_pos <- function(r) {
+      b <- as.matrix(r[, cols])
+      unname(b[do.call(order, as.data.frame(b)), , drop = FALSE])
+    }
+    expect_equal(by_pos(fft$results), by_pos(direct$results), tolerance = 1e-6)
   }
 
   a <- attr(direct$similarity_map, "raw_matrix")

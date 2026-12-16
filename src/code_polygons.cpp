@@ -896,6 +896,12 @@ DataFrame poly_measures_cpp(List contours, bool calc_pcv = false) {
             double dy = py[j+1] - py[j];
             p += std::sqrt(dx * dx + dy * dy);
         }
+        // close the contour: add the segment from the last point back to the first
+        if (n_pts > 2) {
+            double dx = px[0] - px[n_pts-1];
+            double dy = py[0] - py[n_pts-1];
+            if (dx != 0.0 || dy != 0.0) p += std::sqrt(dx * dx + dy * dy);
+        }
         perimeter[i] = p;
 
         // 4. Centdist (radius metrics)
@@ -1192,6 +1198,12 @@ DataFrame poly_measures_minimal_cpp(List contours) {
             double dy = C(j+1, 1) - C(j, 1);
             p += std::sqrt(dx*dx + dy*dy);
         }
+        // close the contour: add the segment from the last point back to the first
+        if (n_pts > 2) {
+            double dx = C(0, 0) - C(n_pts-1, 0);
+            double dy = C(0, 1) - C(n_pts-1, 1);
+            if (dx != 0.0 || dy != 0.0) p += std::sqrt(dx*dx + dy*dy);
+        }
         perimeter[i] = p;
 
         // 7. Length and Width (from help_lw)
@@ -1292,6 +1304,12 @@ DataFrame poly_measures_disease_cpp(List contours) {
             double dx = C(j+1, 0) - C(j, 0);
             double dy = C(j+1, 1) - C(j, 1);
             p += std::sqrt(dx*dx + dy*dy);
+        }
+        // close the contour: add the segment from the last point back to the first
+        if (n_pts > 2) {
+            double dx = C(0, 0) - C(n_pts-1, 0);
+            double dy = C(0, 1) - C(n_pts-1, 1);
+            if (dx != 0.0 || dy != 0.0) p += std::sqrt(dx*dx + dy*dy);
         }
         perimeter[i] = p;
 

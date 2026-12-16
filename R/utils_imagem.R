@@ -3440,12 +3440,12 @@ image_thinning <- function(img,
       }
 
       if (is.null(niter)) {
-        li <- sum(im)
+        li <- .mask_npix(im)
         lf <- 1
         while ((li - lf) != 0) {
-          li <- sum(im)
+          li <- .mask_npix(im)
           im <- help_edge_thinning(im)
-          lf <- sum(im)
+          lf <- .mask_npix(im)
         }
       } else {
         for (i in seq_len(niter)) {
@@ -3506,12 +3506,12 @@ image_thinning <- function(img,
     }
 
     if (is.null(niter)) {
-      li <- sum(img)
+      li <- .mask_npix(img)
       lf <- 1
       while ((li - lf) != 0) {
-        li <- sum(img)
+        li <- .mask_npix(img)
         img <- help_edge_thinning(img)
-        lf <- sum(img)
+        lf <- .mask_npix(img)
       }
     } else {
       for (i in seq_len(niter)) {

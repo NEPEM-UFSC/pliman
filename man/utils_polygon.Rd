@@ -203,7 +203,9 @@ the perimeter and the centroid of the object.
 \item \code{poly_centdist_mass()} Computes the Euclidean distance between every point on
 the perimeter and the center of mass of the object.
 \item \code{poly_perimeter()} Computes the perimeter of a polygon given by the
-vertices in the vectors x and y.
+vertices in the vectors x and y. The segment joining the last vertex to the
+first is always included, so open (\code{poly_unclose()}) and closed
+(\code{poly_close()}) representations of a polygon have the same perimeter.
 \item \code{poly_caliper()} Computes the caliper (also called the Feret's diameter)
 of a polygon given by the vertices in the vectors x and y.
 }

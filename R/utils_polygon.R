@@ -54,7 +54,9 @@
 #' the perimeter and the center of mass of the object.
 #'
 #'    - `poly_perimeter()` Computes the perimeter of a polygon given by the
-#' vertices in the vectors x and y.
+#' vertices in the vectors x and y. The segment joining the last vertex to the
+#' first is always included, so open (`poly_unclose()`) and closed
+#' (`poly_close()`) representations of a polygon have the same perimeter.
 #'
 #'    - `poly_caliper()` Computes the caliper (also called the Feret's diameter)
 #' of a polygon given by the vertices in the vectors x and y.
@@ -428,14 +430,31 @@ poly_centdist_mass <- function(x) {
 
 
 
+# Perimeter of a polygon given by a two-column coordinate matrix. The segment
+# from the last vertex back to the first is included when the polygon is not
+# explicitly closed (first point != last point), so open and closed
+# representations of the same polygon give the same perimeter.
+help_perimeter <- function(x) {
+  p <- sum(help_distpts(x))
+  n <- nrow(x)
+  if (!is.null(n) && n > 2) {
+    p1 <- as.numeric(unlist(x[1, 1:2]))
+    pn <- as.numeric(unlist(x[n, 1:2]))
+    if (!isTRUE(all(p1 == pn))) {
+      p <- p + sqrt(sum((pn - p1)^2))
+    }
+  }
+  p
+}
+
 #' @name utils_polygon
 #' @export
 # calculates the perimeter
 poly_perimeter <- function(x) {
   if (inherits(x, "list")) {
-    sapply(x, function(x){sum(help_distpts(x))})
+    sapply(x, function(x){help_perimeter(x)})
   } else{
-    return(sum(help_distpts(x)))
+    return(help_perimeter(x))
   }
 }
 
@@ -518,9 +537,9 @@ poly_eccentricity <- function(x) {
 # computes the convexity
 poly_convexity <- function(x) {
   if (inherits(x, "list")) {
-    sapply(x, function(x){sum(help_distpts(x[chull(x), ])) / sum(help_distpts(x))})
+    sapply(x, function(x){help_perimeter(x[chull(x), ]) / help_perimeter(x)})
   } else{
-    return(sum(help_distpts(x[chull(x), ])) / sum(help_distpts(x)))
+    return(help_perimeter(x[chull(x), ]) / help_perimeter(x))
   }
 }
 
@@ -641,10 +660,10 @@ poly_jitter <- function(x,
 poly_circularity <- function(x) {
   if (inherits(x, "list")) {
     sapply(x, function(x){
-      sum(help_distpts(x))^2 / help_area(x)
+      help_perimeter(x)^2 / help_area(x)
     })
   } else{
-    sum(help_distpts(x))^2 / help_area(x)
+    help_perimeter(x)^2 / help_area(x)
   }
 }
 
@@ -654,10 +673,10 @@ poly_circularity <- function(x) {
 poly_circularity_norm <- function(x) {
   if (inherits(x, "list")) {
     sapply(x, function(x){
-      (help_area(x) * 4 * pi) / sum(help_distpts(x))^2
+      (help_area(x) * 4 * pi) / help_perimeter(x)^2
     })
   } else{
-    (help_area(x) * 4 * pi) / sum(help_distpts(x))^2
+    (help_area(x) * 4 * pi) / help_perimeter(x)^2
   }
 }
 
@@ -796,7 +815,7 @@ poly_measures <- function(x){
                         y = mass[[2]],
                         area = area,
                         area_ch = area_ch,
-                        perimeter = sum(help_distpts(coord)),
+                        perimeter = help_perimeter(coord),
                         radius_mean = radius_mean,
                         radius_min = radius_min,
                         radius_max = radius_max,

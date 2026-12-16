@@ -908,7 +908,7 @@ features_moment <- function(x){
 
 features_shape <- function(x){
   perimeter <- sapply(x, function(x) {
-    sum(help_distpts(x))
+    help_perimeter(x)
   })
   distp <- lapply(x, function(x) {
     help_centdist(x)

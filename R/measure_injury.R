@@ -79,7 +79,8 @@ measure_injury <- function(img = NULL,
       plot(img_obj)
     }
 
-    pct <- (sum(segfill) - sum(seg)) / sum(segfill) * 100
+    n_fill <- .mask_npix(segfill)
+    pct <- (n_fill - .mask_npix(seg)) / n_fill * 100
     pct
   }
 

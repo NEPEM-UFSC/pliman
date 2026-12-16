@@ -498,7 +498,7 @@ measure_disease <- function(img,
                                           data = sadio_sintoma))
           # isolate plant
           ID <- c(plant_background == 2)
-          usef_area <- sum(ID)
+          usef_area <- .mask_npix(ID)
           pred3 <- predict_binary_glm(modelo2, img)
           pred2 <- pred3[ID]
           pred3[!ID] <- 1
