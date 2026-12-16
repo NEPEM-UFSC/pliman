@@ -459,22 +459,39 @@
 # <Esc> or a right-click. SAM 3 takes exemplars as boxes, so the interactive prompts draw
 # them directly (no SAM 2.1 pass to turn clicks into boxes). Returns a data frame (xmin,
 # ymin, xmax, ymax) in image pixels, clipped to the image; boxes under 3 px are ignored.
-# `points = TRUE` (double-click mode): two clicks on the same spot (closer than 1% of the
-# image's larger side) mark a point instead of a box; the points are returned as an
+# `points = TRUE` (double-click mode): two clicks on the same spot (closer than 2% of the
+# image's larger side) mark a point instead of a box (both clicks are read by a single
+# locator() call, so the first corner of a box is not shown before the second click); the points are returned as an
 # n x 2 matrix (x, y) in attribute "points", for the SAM 3 click decoder to turn into
 # exemplar boxes. Boxes and points can be mixed.
 .sam3_draw_boxes <- function(img_w, img_h, col = "#00FF66", verbose = TRUE, points = FALSE) {
   out <- list()
   pts <- matrix(numeric(0), ncol = 2, dimnames = list(NULL, c("x", "y")))
-  same_spot <- 0.01 * max(img_w, img_h)
+  same_spot <- 0.02 * max(img_w, img_h)
   repeat {
-    p1 <- tryCatch(graphics::locator(n = 1), error = function(e) NULL)
-    if (is.null(p1) || length(p1$x) == 0L) break
-    graphics::points(p1$x, p1$y, pch = 3, col = "#FFFF00", cex = 1.3, lwd = 2.5)
-    p2 <- tryCatch(graphics::locator(n = 1), error = function(e) NULL)
-    if (is.null(p2) || length(p2$x) == 0L) {
-      if (isTRUE(verbose)) cli::cli_alert_warning("Incomplete box #{length(out) + 1L} cancelled.")
-      break
+    if (isTRUE(points)) {
+      # Both clicks are read by one locator() call. The device accepts clicks only while
+      # locator() waits, and drawing the first corner between two calls (slow on a large
+      # photo, above all in RStudio, which re-renders the whole plot) made the second click
+      # of a double-click arrive while nobody was listening: it was lost, and the next click
+      # became the second corner of a box.
+      pp <- tryCatch(graphics::locator(n = 2, type = "n"), error = function(e) NULL)
+      if (is.null(pp) || length(pp$x) == 0L) break
+      if (length(pp$x) < 2L) {
+        if (isTRUE(verbose)) cli::cli_alert_warning("Incomplete box #{length(out) + 1L} cancelled.")
+        break
+      }
+      p1 <- list(x = pp$x[1], y = pp$y[1])
+      p2 <- list(x = pp$x[2], y = pp$y[2])
+    } else {
+      p1 <- tryCatch(graphics::locator(n = 1), error = function(e) NULL)
+      if (is.null(p1) || length(p1$x) == 0L) break
+      graphics::points(p1$x, p1$y, pch = 3, col = "#FFFF00", cex = 1.3, lwd = 2.5)
+      p2 <- tryCatch(graphics::locator(n = 1), error = function(e) NULL)
+      if (is.null(p2) || length(p2$x) == 0L) {
+        if (isTRUE(verbose)) cli::cli_alert_warning("Incomplete box #{length(out) + 1L} cancelled.")
+        break
+      }
     }
     if (isTRUE(points) && sqrt((p2$x - p1$x)^2 + (p2$y - p1$y)^2) < same_spot) {
       px <- min(max(1, (p1$x + p2$x) / 2), img_w)
@@ -843,7 +860,9 @@
 # reference code. With no prompt at all in an interactive session, the user clicks the
 # exemplars (as with PerSAM). Returns the list returned by .run_persam() (boxes, counts,
 # summary, contours, labels, mask), plus `presence`, `timing` and `exemplar_boxes` (the
-# exemplar boxes used on this image, image pixels).
+# exemplar boxes used on this image, image pixels). `double_click` turns on the double-click
+# mode of the interactive drawing (NULL: options(pliman.sam3_double_click), see
+# .sam3_double_click()).
 .run_sam3 <- function(mat,
                       prompt = NULL,
                       boxes = NULL,
@@ -851,6 +870,7 @@
                       points = NULL,
                       negative_points = NULL,
                       memory = NULL,
+                      double_click = NULL,
                       conf_threshold = NULL,
                       iou_threshold = 0.7,
                       max_objects = NULL,
@@ -886,10 +906,12 @@
     if (!base::interactive()) {
       cli::cli_abort("{disp} needs a text {.arg prompt} (e.g. {.val capsule}), exemplar clicks or exemplar {.arg boxes}.")
     }
-    dbl <- .sam3_double_click()
-    cli::cli_alert_info(paste0("Draw a box around 1 or more exemplar object(s): click 2 opposite corners per box",
-                               if (dbl) " (or double-click an object to mark it with a point)" else "",
-                               ". Press <Esc> or right-click when finished."))
+    dbl <- .sam3_double_click(double_click)
+    cli::cli_alert_info(paste0(if (dbl) {
+      "Mark 1 or more exemplar object(s): double-click an object to mark it with a point, or click 2 opposite corners to draw a box around it"
+    } else {
+      "Draw a box around 1 or more exemplar object(s): click 2 opposite corners per box"
+    }, ". Press <Esc> or right-click when finished."))
     plot(as_image(mat))
     drawn <- .sam3_draw_boxes(dim(mat)[1], dim(mat)[2], verbose = verbose, points = dbl)
     drawn_pts <- attr(drawn, "points")

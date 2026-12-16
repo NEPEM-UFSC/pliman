@@ -206,9 +206,9 @@
   }
 
   cnt <- cnts[[1]]
-  # extract_contours_cpp returns 0-based indices + 2
-  cnt[, 1] <- (cnt[, 1] - 2.0) + x1
-  cnt[, 2] <- (cnt[, 2] - 2.0) + y1
+  # extract_contours_cpp returns 1-based pixel coordinates
+  cnt[, 1] <- (cnt[, 1] - 1.0) + x1
+  cnt[, 2] <- (cnt[, 2] - 1.0) + y1
 
   if (!is.null(n_points) && !is.na(n_points) && n_points > 0L) {
     n_cur <- nrow(cnt)

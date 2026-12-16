@@ -3926,6 +3926,34 @@ image_remove_bg_dl <- function(img,
   rbind(arc_tr, arc_tl, arc_bl, arc_br)
 }
 
+# Badge outline attached to a box: rounded corners, except the two on `square_side`
+# ("bottom" = larger y, the side resting on the box's top edge when the badge is above
+# the box; "top" when it hangs inside) and, with `square_left`, the left corner on the
+# other side as well. y grows downwards on image plots, so "top" is the smaller y.
+.badge_tag_pts <- function(xleft, ytop, xright, ybottom, r = 0, n = 8,
+                           square_side = c("bottom", "top"), square_left = TRUE) {
+  square_side <- match.arg(square_side)
+  x0 <- min(xleft, xright); x1 <- max(xleft, xright)
+  y0 <- min(ytop, ybottom); y1 <- max(ytop, ybottom)
+  r <- max(0, min(r, (x1 - x0) / 2, (y1 - y0) / 2))
+  theta <- seq(0, pi / 2, length.out = n)
+  corner <- function(cx, cy, sx, sy, round) {
+    # corner at (cx, cy); (sx, sy) point from the corner into the badge
+    if (!round || r <= 0) return(cbind(cx, cy))
+    cbind(cx + sx * r - sx * r * cos(theta), cy + sy * r - sy * r * sin(theta))
+  }
+  sq_top <- square_side == "top"
+  # attached side square; the left corner of the other side square with `square_left`
+  tl <- corner(x0, y0, 1, 1, if (sq_top) FALSE else !square_left)
+  tr <- corner(x1, y0, -1, 1, !sq_top)
+  br <- corner(x1, y1, -1, -1, sq_top)
+  bl <- corner(x0, y1, 1, -1, if (sq_top) !square_left else FALSE)
+  # each arc runs from its vertical side to its horizontal one; walk round the shape
+  # (left side -> top -> right side -> bottom), reversing the arcs that run backwards
+  rev_rows <- function(m) m[nrow(m):1, , drop = FALSE]
+  rbind(tl, rev_rows(tr), br, rev_rows(bl))
+}
+
 # Helper to expand/pad bounding boxes
 .apply_box_padding <- function(boxes, pad = 0, orig_w = NULL, orig_h = NULL) {
   if (is.null(boxes) || !is.data.frame(boxes) || nrow(boxes) == 0L) return(boxes)
@@ -4083,17 +4111,10 @@ image_remove_bg_dl <- function(img,
   cex_val <- max(0.01, base_cex * cex)
   draw_text <- isTRUE(show_text) && cex_val > 0.005
 
-  # Half of the box line width, in user units (1 lwd = 1/96 inch). Labels are placed
-  # against the outer edge of the line, so thick lines do not cover them.
-  half_lwd_y <- 0
-  half_lwd_x <- 0
-  if (isTRUE(show_box) && is.numeric(lwd) && length(lwd) == 1L && is.finite(lwd) && lwd > 0) {
-    pin <- graphics::par("pin")
-    if (all(pin > 0)) {
-      half_lwd_x <- (lwd / 96 / 2) * abs(u[2] - u[1]) / pin[1]
-      half_lwd_y <- (lwd / 96 / 2) * abs(u[4] - u[3]) / pin[2]
-    }
-  }
+  # The badge is anchored on the centre lines of the box edges and, with a box, outlined
+  # with the box's line width (see below), so its outer edges match the box line's at any
+  # scale; offsets computed in user units at drawing time drifted when the plot was
+  # replayed at another size.
 
   box_info <- function(i) {
     bx <- boxes[i, ]
@@ -4240,14 +4261,20 @@ image_remove_bg_dl <- function(img,
         graphics::text(t_pos[1], t_pos[2], labels = lbl_txt, col = k_col, font = 2, srt = srt_val, adj = c(0, 0.5), cex = cex_val)
       }
     } else {
-      # Place the badge against the outer edge of the box line (above the box when it
-      # fits, otherwise just inside it)
-      edge_top <- y1 - half_lwd_y
-      outside <- (edge_top - badge_h) >= min(u[3], u[4])
-      by0 <- if (outside) edge_top - badge_h else y1 + half_lwd_y
-      by1 <- if (outside) edge_top else y1 + half_lwd_y + badge_h
-      bx0 <- x1 - half_lwd_x
+      # Rest the badge on the centre line of the box's top edge (above the box when it
+      # fits, otherwise just inside it). The badge is drawn after the box, so it covers
+      # the outer half of the line and touches the box at any scale: an offset of half
+      # the line width, converted to user units at drawing time, opened a gap when the
+      # plot was replayed at another size (a resized or zoomed RStudio plot).
+      outside <- (y1 - badge_h) >= min(u[3], u[4])
+      by0 <- if (outside) y1 - badge_h else y1
+      by1 <- if (outside) y1 else y1 + badge_h
+      # The left side starts on the centre line of the box's left edge too; with a box,
+      # the badge is outlined with a line of the box's width (below), so the outer edges
+      # of the badge and of the box line coincide exactly, at any scale.
+      bx0 <- x1
       bx1 <- bx0 + badge_w
+      shifted <- FALSE
 
       # Ensure badge does not overflow right canvas boundary
       x_max_plot <- max(u[1], u[2])
@@ -4255,13 +4282,26 @@ image_remove_bg_dl <- function(img,
         shift <- bx1 - x_max_plot
         bx0 <- max(min(u[1], u[2]), bx0 - shift)
         bx1 <- bx0 + badge_w
+        shifted <- TRUE
       }
 
       if (isTRUE(badge)) {
         # YOLO rounded badge tag
         r_val <- min(badge_h * 0.28, max(0, 3 * pad_mult_y))
-        pts <- .rounded_rect_pts(bx0, by0, bx1, by1, r = r_val)
-        graphics::polygon(pts[, 1], pts[, 2], col = k_col, border = NA)
+        attached <- isTRUE(show_box) && is.numeric(lwd) && length(lwd) == 1L &&
+          is.finite(lwd) && lwd > 0
+        if (attached) {
+          # square on the side that meets the box (and on the left, which continues the
+          # box's left edge, unless the badge was shifted), rounded elsewhere; outlined in
+          # the box's colour and line width so its outer edge is the box line's outer edge
+          pts <- .badge_tag_pts(bx0, by0, bx1, by1, r = r_val,
+                                square_side = if (outside) "bottom" else "top",
+                                square_left = !shifted)
+          graphics::polygon(pts[, 1], pts[, 2], col = k_col, border = k_col, lwd = lwd)
+        } else {
+          pts <- .rounded_rect_pts(bx0, by0, bx1, by1, r = r_val)
+          graphics::polygon(pts[, 1], pts[, 2], col = k_col, border = NA)
+        }
         graphics::text(bx0 + pad_x, (by0 + by1) / 2, labels = lbl_txt, col = txt_col, font = 2, adj = c(0, 0.5), cex = cex_val)
       } else {
         # Draw text directly without badge background
@@ -5028,13 +5068,13 @@ image_remove_bg_dl <- function(img,
       if (length(cnts) > 0 && !is.null(cnts[[1]]) && nrow(cnts[[1]]) >= 3L) {
         cnt <- cnts[[1]]
         # Rescale local crop coords back to original image coordinates
-        # (extract_contours_cpp returns 0-based pixel indices + 2)
+        # (extract_contours_cpp returns 1-based pixel coordinates)
         if (bw > 1 && bh > 1) {
-          cnt[, 1] <- (cnt[, 1] - 2.0) / (bw - 1) * (bw_orig - 1) + x1
-          cnt[, 2] <- (cnt[, 2] - 2.0) / (bh - 1) * (bh_orig - 1) + y1
+          cnt[, 1] <- (cnt[, 1] - 1.0) / (bw - 1) * (bw_orig - 1) + x1
+          cnt[, 2] <- (cnt[, 2] - 1.0) / (bh - 1) * (bh_orig - 1) + y1
         } else {
-          cnt[, 1] <- cnt[, 1] + x1 - 2.0
-          cnt[, 2] <- cnt[, 2] + y1 - 2.0
+          cnt[, 1] <- cnt[, 1] + x1 - 1.0
+          cnt[, 2] <- cnt[, 2] + y1 - 1.0
         }
         if (!is.null(n_points) && !is.na(n_points) && n_points > 0L) {
           n_cur <- nrow(cnt)
@@ -6789,7 +6829,7 @@ plot_yolo_heatmap <- function(img,
     "show_text", "show_conf", "show_class", "show_id", "lwd", "box_lwd", "col", "border",
     "alpha", "pad", "cex", "dir", "exemplar", "sim_threshold", "min_dist",
     "feat_res", "max_objects", "superres_map", "k_steps", "sam_points", "grid",
-    "sam_device"
+    "sam_device", "double_click", "exemplar_points", "negative_points", "memory"
   )
   dots[setdiff(names(dots), exclude)]
 }
@@ -6846,7 +6886,9 @@ plot_yolo_heatmap <- function(img,
 #'     concept is given by exemplar boxes (`c(xmin, ymin, xmax, ymax)`, a 4-column matrix or a
 #'     data frame with `xmin`, `ymin`, `xmax`, `ymax` and optionally `positive`, `FALSE` for
 #'     negative exemplars; with `prompt = NULL` or `"exemplar"` in an interactive session, draw
-#'     them on the plot: 2 opposite corners per box, `<Esc>` when done), by exemplar points
+#'     them on the plot: 2 opposite corners per box, `<Esc>` when done; with
+#'     `double_click = TRUE` in `...`, or `options(pliman.sam3_double_click = TRUE)`, two clicks
+#'     on the same spot mark an exemplar with a point instead), by exemplar points
 #'     (`prompt = c(x, y)` or a 2-column matrix, as with `"persam"`; each point is turned into
 #'     the object's box by SAM 2.1), or by a short English noun phrase in `prompt` (several
 #'     concepts separated by commas). `negative_points` (in `...`)
@@ -7479,6 +7521,7 @@ image_segment_dl <- function(img,
         points = sam3_points,
         negative_points = dots_s3$negative_points,
         memory = dots_s3$memory,
+        double_click = dots_s3$double_click,
         conf_threshold = if (missing(box_threshold)) .sam3_default_conf(sam3_variant) else box_threshold,
         iou_threshold = if (missing(iou_threshold)) 0.7 else iou_threshold,
         max_objects = max_objects,

@@ -268,6 +268,26 @@ test_that(".sam3_draw_boxes reads 2 corners per box, clips them and stops at <Es
   expect_named(e, c("xmin", "ymin", "xmax", "ymax"))
 })
 
+test_that(".sam3_draw_boxes in double-click mode reads both clicks in one locator() call", {
+  calls <- list(list(x = c(50, 51), y = c(60, 61)),     # double-click: a point
+                list(x = c(10, 110), y = c(20, 80)),    # 2 corners: a box
+                list(x = 30, y = 30))                   # <Esc> after 1 click: cancelled
+  ns <- integer(0)
+  k <- 0L
+  local_mocked_bindings(locator = function(n = 1, ...) { ns <<- c(ns, n); k <<- k + 1L; calls[[k]] },
+                        .package = "graphics")
+  grDevices::png(tempfile(fileext = ".png"))
+  on.exit(grDevices::dev.off(), add = TRUE)
+  plot(1:10)
+  b <- pliman:::.sam3_draw_boxes(200, 300, verbose = FALSE, points = TRUE)
+  expect_true(all(ns == 2L))
+  expect_equal(nrow(b), 1L)
+  expect_equal(unlist(b[1, ]), c(xmin = 10, ymin = 20, xmax = 110, ymax = 80))
+  pts <- attr(b, "points")
+  expect_equal(nrow(pts), 1L)
+  expect_equal(unname(pts[1, ]), c(50.5, 60.5))
+})
+
 test_that(".sam3_file_names names the int8 graphs", {
   expect_equal(unname(pliman:::.sam3_file_names("int8")),
                c("sam3_vision_encoder_int8.onnx", "sam3_text_encoder_fp16.onnx", "sam3_decoder_int8.onnx"))
@@ -695,4 +715,23 @@ test_that("old SAM 3 vision encoders are recognised and the click decoder precis
   expect_equal(pliman:::.sam3_click_precision("int8"), "fp32")
   expect_equal(pliman:::.sam3_click_precision("fp16"), "fp16")
   expect_equal(pliman:::.sam3_click_precision("fp32"), "fp32")
+})
+
+test_that("image_segment_dl() passes double_click to the SAM 3 drawing", {
+  # the argument reaches .run_sam3() and its drawing mode
+  expect_true("double_click" %in% names(formals(pliman:::.run_sam3)))
+  seen <- NULL
+  local_mocked_bindings(
+    .run_sam3 = function(mat, ..., double_click = NULL) {
+      seen <<- double_click
+      stop("stop-here")
+    },
+    .package = "pliman"
+  )
+  img <- pliman::image_pliman("sev_leaf.jpg")
+  try(image_segment_dl(img, model = "sam3", double_click = TRUE, plot = FALSE,
+                       verbose = FALSE), silent = TRUE)
+  expect_true(isTRUE(seen))
+  # and stays out of the graphical parameters
+  expect_false("double_click" %in% names(pliman:::.filter_plot_dots(list(double_click = TRUE, lwd = 2))))
 })

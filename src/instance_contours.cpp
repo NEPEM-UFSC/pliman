@@ -275,8 +275,8 @@ List instance_contours_cpp(IntegerMatrix labels) {
     IntegerMatrix m(n_points, 2);
     int* mp = INTEGER(m);
     for (int j = 0; j < n_points; j++) {
-      mp[j] = out_x[id][j] + 2;
-      mp[j + n_points] = out_y[id][j] + 2;
+      mp[j] = out_x[id][j] + 1;          // 1-based pixel coordinates
+      mp[j + n_points] = out_y[id][j] + 1;
     }
     colnames(m) = col_names;
     out_list[id - 1] = m;
@@ -375,8 +375,8 @@ List instance_contour_parts_cpp(IntegerMatrix labels, int num_inst, bool use_box
         NumericMatrix m(n_points, 2);
         double* mp = REAL(m);
         for (int j = 0; j < n_points; j++) {
-          mp[j] = (double)(vx[j] + 2);
-          mp[j + n_points] = (double)(vy[j] + 2);
+          mp[j] = (double)(vx[j] + 1);    // 1-based pixel coordinates
+          mp[j + n_points] = (double)(vy[j] + 1);
         }
         colnames(m) = col_names;
         pk[i] = m;
@@ -384,8 +384,8 @@ List instance_contour_parts_cpp(IntegerMatrix labels, int num_inst, bool use_box
         IntegerMatrix m(n_points, 2);
         int* mp = INTEGER(m);
         for (int j = 0; j < n_points; j++) {
-          mp[j] = vx[j] + 2;
-          mp[j + n_points] = vy[j] + 2;
+          mp[j] = vx[j] + 1;              // 1-based pixel coordinates
+          mp[j + n_points] = vy[j] + 1;
         }
         colnames(m) = col_names;
         pk[i] = m;

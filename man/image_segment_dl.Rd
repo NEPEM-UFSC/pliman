@@ -181,7 +181,9 @@ MobileCLIP-derived text encoder weights (verify upstream license terms).
 concept is given by exemplar boxes (\code{c(xmin, ymin, xmax, ymax)}, a 4-column matrix or a
 data frame with \code{xmin}, \code{ymin}, \code{xmax}, \code{ymax} and optionally \code{positive}, \code{FALSE} for
 negative exemplars; with \code{prompt = NULL} or \code{"exemplar"} in an interactive session, draw
-them on the plot: 2 opposite corners per box, \verb{<Esc>} when done), by exemplar points
+them on the plot: 2 opposite corners per box, \verb{<Esc>} when done; with
+\code{double_click = TRUE} in \code{...}, or \code{options(pliman.sam3_double_click = TRUE)}, two clicks
+on the same spot mark an exemplar with a point instead), by exemplar points
 (\code{prompt = c(x, y)} or a 2-column matrix, as with \code{"persam"}; each point is turned into
 the object's box by SAM 2.1), or by a short English noun phrase in \code{prompt} (several
 concepts separated by commas). \code{negative_points} (in \code{...})

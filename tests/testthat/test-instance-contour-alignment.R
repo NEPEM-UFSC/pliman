@@ -86,3 +86,32 @@ test_that("instance segmentation survives a detection whose mask is fully overla
   expect_false(anyNA(res$results$xmin))
   expect_true(all(c("area", "perimeter") %in% names(res$results)))
 })
+
+test_that("contours run through the centres of the edge pixels (1-based coordinates)", {
+  # plot.image() draws pixel k centred on k, so a mask covering x 11-30, y 6-20 must get
+  # a contour spanning exactly those coordinates (it used to come out 1 px right/down)
+  lbl <- matrix(0L, 50, 40)
+  lbl[11:30, 6:20] <- 1L
+  lbl[36:45, 26:35] <- 2L
+  lbl[38:40, 28:30] <- 0L                                # a hole does not change the outline
+  for (cnt in list(extract_contours_cpp(lbl), instance_contours_cpp(lbl))) {
+    expect_equal(range(cnt[[1]][, 1]), c(11, 30))
+    expect_equal(range(cnt[[1]][, 2]), c(6, 20))
+    expect_equal(range(cnt[[2]][, 1]), c(36, 45))
+    expect_equal(range(cnt[[2]][, 2]), c(26, 35))
+  }
+  # pieces of a split mask, with and without boxes
+  split <- matrix(0L, 50, 40)
+  split[5:20, 5:20] <- 1L
+  split[30:45, 25:35] <- 1L
+  boxes <- data.frame(xmin = 5, ymin = 5, xmax = 45, ymax = 35)
+  for (ub in c(FALSE, TRUE)) {
+    parts <- instance_contour_parts_cpp(split, 1L, ub, if (ub) boxes$xmin else numeric(0),
+                                        if (ub) boxes$ymin else numeric(0),
+                                        if (ub) boxes$xmax else numeric(0),
+                                        if (ub) boxes$ymax else numeric(0))[[1]]
+    expect_length(parts, 2L)
+    expect_equal(range(parts[[1]][, 1]), c(5, 20))
+    expect_equal(range(parts[[2]][, 2]), c(25, 35))
+  }
+})

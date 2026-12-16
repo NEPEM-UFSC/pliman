@@ -101,7 +101,7 @@ are SAM 3 exemplars as they are, with no SAM 2.1 pass. In interactive sessions t
 exemplars are drawn on every image (\verb{<Esc>} with no box uses the class name as the
 text prompt). With \code{double_click = TRUE} (passed in \code{...}, or
 \code{options(pliman.sam3_double_click = TRUE)}; off by default), two clicks on the same
-spot (closer than 1\% of the image's larger side) mark an exemplar with a point
+spot (closer than 2\% of the image's larger side) mark an exemplar with a point
 instead of a box: the SAM 3 click decoder turns it into the object's box, and boxes
 and points can be mixed. A point needs no precise corners, but the box comes from
 the decoder (on flax capsules, box IoU 0.81 with the reference; it may include a

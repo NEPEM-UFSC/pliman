@@ -190,8 +190,10 @@ List extract_contours_cpp(IntegerMatrix labels) {
       IntegerMatrix mat(n_points, 2);
       int* mat_ptr = INTEGER(mat);
       for (int j = 0; j < n_points; j++) {
-        mat_ptr[j] = b_x[j] + 2;            // x = 1st dim + 1
-        mat_ptr[j + n_points] = b_y[j] + 2; // y = 2nd dim + 1
+        // 0-based indices -> 1-based pixel coordinates (pixel k is drawn centred on k
+        // by plot.image(), so the contour runs through the centres of the edge pixels)
+        mat_ptr[j] = b_x[j] + 1;            // x = 1st dim
+        mat_ptr[j + n_points] = b_y[j] + 1; // y = 2nd dim
       }
       colnames(mat) = col_names;
       out_list[id - 1] = mat;

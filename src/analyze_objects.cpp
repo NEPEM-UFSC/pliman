@@ -484,8 +484,9 @@ List analyze_objects_cpp(SEXP img_sexp,
 
       std::vector<double> px(n_pts), py(n_pts);
       for (int j = 0; j < n_pts; j++) {
-        px[j] = static_cast<double>(px_i[j] + 2);
-        py[j] = static_cast<double>(py_i[j] + 2);
+        // 1-based pixel coordinates, as extract_contours_cpp()
+        px[j] = static_cast<double>(px_i[j] + 1);
+        py[j] = static_cast<double>(py_i[j] + 1);
       }
 
       // Shoelace
@@ -686,8 +687,8 @@ List analyze_objects_cpp(SEXP img_sexp,
       IntegerMatrix cmat(n_pts, 2);
       int* cmat_ptr = INTEGER(cmat);
       for (int j = 0; j < n_pts; j++) {
-        cmat_ptr[j] = px_i[j] + 2;
-        cmat_ptr[j + n_pts] = py_i[j] + 2;
+        cmat_ptr[j] = px_i[j] + 1;
+        cmat_ptr[j + n_pts] = py_i[j] + 1;
       }
       cmat.attr("dimnames") = List::create(R_NilValue, col_names);
       ocont[i] = cmat;

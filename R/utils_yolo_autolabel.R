@@ -1348,7 +1348,8 @@ yolo_fewshot_fit <- function(img,
             poly_norm <- NULL
             if (length(conts_all) >= obj && is.matrix(conts_all[[obj]]) && nrow(conts_all[[obj]]) >= 3L) {
               poly_pts <- conts_all[[obj]]
-              gx <- poly_pts[, 1] / cw; gy <- poly_pts[, 2] / ch
+              # pixel k (1-based) is centred at (k - 0.5) / size in YOLO units
+              gx <- (poly_pts[, 1] - 0.5) / cw; gy <- (poly_pts[, 2] - 0.5) / ch
               if (length(gx) > 32L) {
                 idx <- round(seq(1, length(gx), length.out = 32))
                 gx <- gx[idx]; gy <- gy[idx]
@@ -1879,7 +1880,8 @@ yolo_fewshot_fit <- function(img,
       poly_norm <- NULL
       if (length(conts_all) >= obj && is.matrix(conts_all[[obj]]) && nrow(conts_all[[obj]]) >= 3L) {
         poly_pts <- conts_all[[obj]]
-        gx <- poly_pts[, 1] / w; gy <- poly_pts[, 2] / h
+        # pixel k (1-based) is centred at (k - 0.5) / size in YOLO units
+        gx <- (poly_pts[, 1] - 0.5) / w; gy <- (poly_pts[, 2] - 0.5) / h
         if (length(gx) > 32L) {
           idx <- round(seq(1, length(gx), length.out = 32))
           gx <- gx[idx]; gy <- gy[idx]
@@ -2545,7 +2547,8 @@ yolo_fewshot_predict <- function(model,
       poly_norm <- NULL
       if (length(conts_all) >= obj && is.matrix(conts_all[[obj]]) && nrow(conts_all[[obj]]) >= 3L) {
         poly_pts <- conts_all[[obj]]
-        gx <- poly_pts[, 1] / w; gy <- poly_pts[, 2] / h
+        # pixel k (1-based) is centred at (k - 0.5) / size in YOLO units
+        gx <- (poly_pts[, 1] - 0.5) / w; gy <- (poly_pts[, 2] - 0.5) / h
         if (length(gx) > 32L) {
           idx <- round(seq(1, length(gx), length.out = 32))
           gx <- gx[idx]; gy <- gy[idx]

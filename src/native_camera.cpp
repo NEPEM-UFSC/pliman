@@ -325,6 +325,10 @@ struct NativeVideoReader {
   int total_frames = 0;
   LONGLONG last_timestamp = 0;
   LONGLONG producer_last_ts = 0;
+  // Timestamp of the first decoded frame. Media Foundation ignores the MP4 edit list, so
+  // H.264 files with B-frames start at e.g. 0.2 s instead of 0; every timestamp read is
+  // shifted by this origin so that frame 1 is at t = 0, as in ffmpeg/av.
+  LONGLONG ts_origin = 0;
   int current_frame = 0;
   bool is_open = false;
 
@@ -1011,6 +1015,52 @@ Rcpp::List get_native_video_info_cpp(std::string video_path) {
 #endif
 }
 
+#ifdef _WIN32
+// Reads the timestamps of the first frames (up to 10) and rewinds the reader to the start.
+// Returns the first one (0 when the stream cannot be read: no shift is applied) and, in
+// `interval`, the median time between them (0 when unknown), used to check the declared fps.
+// The median ignores an atypical first frame (some phone videos hold it for ~180 ms).
+// Only the timestamps are read: the frames are not converted.
+static LONGLONG probe_mf_ts_origin(IMFSourceReader* pReader, LONGLONG* interval = nullptr) {
+  if (interval) *interval = 0;
+  if (!pReader) return 0;
+  const int n_probe = interval ? 10 : 1;
+  LONGLONG stamps[10] = {0};
+  int got = 0;
+  for (int tries = 0; tries < 2 * n_probe + 4 && got < n_probe; ++tries) {
+    DWORD streamIndex = 0, flags = 0;
+    LONGLONG ts = 0;
+    IMFSample* pSample = nullptr;
+    HRESULT hr = pReader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
+                                     &streamIndex, &flags, &ts, &pSample);
+    if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+      if (pSample) pSample->Release();
+      break;
+    }
+    if (!pSample) continue;
+    pSample->Release();
+    stamps[got++] = ts;
+  }
+  LONGLONG origin = (got >= 1 && stamps[0] > 0) ? stamps[0] : 0;
+  if (interval && got >= 3) {
+    std::vector<LONGLONG> gaps;
+    for (int i = 1; i < got; ++i) if (stamps[i] > stamps[i - 1]) gaps.push_back(stamps[i] - stamps[i - 1]);
+    if (gaps.size() >= 2) {
+      std::nth_element(gaps.begin(), gaps.begin() + gaps.size() / 2, gaps.end());
+      *interval = gaps[gaps.size() / 2];
+    }
+  }
+  static const GUID k_guid_null = { 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 } };
+  PROPVARIANT var;
+  PropVariantInit(&var);
+  var.vt = VT_I8;
+  var.hVal.QuadPart = 0;
+  pReader->SetCurrentPosition(k_guid_null, var);
+  PropVariantClear(&var);
+  return origin;
+}
+#endif
+
 static void render_c_progress_bar(int current, int total, double elapsed_sec) {
   const int bar_width = 30;
   int display_total = (total > current) ? total : current;
@@ -1171,6 +1221,7 @@ Rcpp::DataFrame split_video_native_cpp(std::string video_path,
 
   int check_interrupt_counter = 0;
   LONGLONG last_sample_time = 0;
+  const LONGLONG split_ts_origin = probe_mf_ts_origin(pReader);
   bool last_frame_valid = false;
 
   auto t_start = std::chrono::steady_clock::now();
@@ -1252,6 +1303,7 @@ Rcpp::DataFrame split_video_native_cpp(std::string video_path,
       continue;
     }
 
+    timestamp -= split_ts_origin;
     last_sample_time = timestamp;
 
     bool should_save = false;
@@ -1479,6 +1531,19 @@ SEXP open_native_video_reader_cpp(std::string video_path) {
   reader->fps = native_fps;
   reader->duration = dur_s;
   reader->total_frames = tot_frames;
+  LONGLONG probe_interval = 0;
+  reader->ts_origin = probe_mf_ts_origin(pReader, &probe_interval);
+  // The declared frame rate can be wrong (e.g. MP4 files whose duration stops at the
+  // last frame's start, where frames / duration overestimates it). Frame indices are
+  // mapped to times with the fps, so trust the spacing of the timestamps when they
+  // disagree by more than 1% (an error that size is already one frame off after 100 frames).
+  if (probe_interval > 0) {
+    double ts_fps = 10000000.0 / (double)probe_interval;
+    if (ts_fps > 0.5 && ts_fps < 1000.0 && std::fabs(ts_fps - native_fps) / ts_fps > 0.01) {
+      reader->fps = ts_fps;
+      reader->total_frames = (int)std::max(1.0, std::round(dur_s * ts_fps) + 1.0);
+    }
+  }
   reader->is_open = true;
 
   SEXP ptr = PROTECT(R_MakeExternalPtr(reader, R_NilValue, R_NilValue));
@@ -1551,6 +1616,7 @@ static bool decode_single_mf_frame(NativeVideoReader* reader, unsigned char* dst
     if (!pSample) {
       continue;
     }
+    timestamp -= reader->ts_origin;
 
     if (end_100ns > 0 && timestamp > end_100ns) {
       pSample->Release();
@@ -1684,7 +1750,7 @@ bool start_native_video_prefetch_cpp(SEXP reader_ptr, double target_fps = 0.0, d
     PROPVARIANT var;
     PropVariantInit(&var);
     var.vt = VT_I8;
-    var.hVal.QuadPart = (LONGLONG)(start_time * 10000000.0);
+    var.hVal.QuadPart = (LONGLONG)(start_time * 10000000.0) + reader->ts_origin;
     reader->pReader->SetCurrentPosition(k_guid_null, var);
     PropVariantClear(&var);
   }
@@ -1782,7 +1848,7 @@ SEXP extract_native_frame_to_image_cpp(SEXP reader_ptr, int target_frame) {
     PROPVARIANT var;
     PropVariantInit(&var);
     var.vt = VT_I8;
-    var.hVal.QuadPart = target_100ns;
+    var.hVal.QuadPart = target_100ns + reader->ts_origin;
     reader->pReader->SetCurrentPosition(k_guid_null, var);
     PropVariantClear(&var);
   }
@@ -1811,6 +1877,7 @@ SEXP extract_native_frame_to_image_cpp(SEXP reader_ptr, int target_frame) {
       return R_NilValue;
     }
     if (!pSample) continue;
+    ts -= reader->ts_origin;
 
     reader->last_timestamp = ts;
     reader->current_frame = (int)std::round(((double)ts / 10000000.0) * fps) + 1;
