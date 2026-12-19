@@ -44,6 +44,8 @@ yolo_dataset_review(
   engine = c("gpu", "cpu"),
   device_id = -1,
   verbose = TRUE,
+  sam3_tiles = "auto",
+  revise_tiles = FALSE,
   ...
 )
 
@@ -83,6 +85,8 @@ yolo_dataset_edit(
   engine = c("gpu", "cpu"),
   device_id = -1,
   verbose = TRUE,
+  sam3_tiles = "auto",
+  revise_tiles = FALSE,
   ...
 )
 
@@ -122,6 +126,8 @@ yolo_image_review(
   engine = c("gpu", "cpu"),
   device_id = -1,
   verbose = TRUE,
+  sam3_tiles = "auto",
+  revise_tiles = FALSE,
   ...
 )
 
@@ -161,6 +167,8 @@ yolo_image_edit(
   engine = c("gpu", "cpu"),
   device_id = -1,
   verbose = TRUE,
+  sam3_tiles = "auto",
+  revise_tiles = FALSE,
   ...
 )
 }
@@ -177,12 +185,13 @@ yolo_image_edit(
 
 \item{which}{Optional integer vector or character vector. Alias for \code{image} (e.g., \code{yolo_dataset_review("wood_log_seg", which = 12)}).}
 
-\item{split}{Optional character string (\code{"train"}, \code{"val"}, \code{"test"}, or \code{"all"}). When numeric indices are passed via \code{which} or \code{image}, selects which split folder to index (defaults to \code{"train"}, matching \code{\link[=yolo_dataset_preview]{yolo_dataset_preview()}}).}
+\item{split}{Optional character string (\code{"train"}, \code{"val"}, \code{"test"}, or \code{"all"}). When numeric indices are passed via \code{which} or \code{image}, selects which split folder to index (defaults to \code{"train"}, matching \code{\link[=yolo_dataset_preview]{yolo_dataset_preview()}}). Without \code{image}, a split given explicitly (e.g. \code{split = "val"}) reviews only the images of that split; when \code{split} is not given, all splits are reviewed.}
 
 \item{model}{Character or \code{NULL}. Model to use for re-labeling or object extraction:
 \itemize{
 \item \code{"persam"} or \code{"sam-exemplar"}: One-shot interactive exemplar-guided segmentation/detection using SAM 2.1.
 \item \code{"grounded-sam"}: Open-vocabulary text prompt detection using Grounding DINO + SAM.
+\item \code{"sam3"} or \code{"efficientsam3"}: SAM 3 with the existing labels as exemplars (see the section \emph{Reviewing with SAM 3}).
 \item An ONNX or PT model file path (e.g., \code{"yolo11n.onnx"}, \code{"best.pt"}, or standard YOLO model name).
 \item \code{NULL} (default): edits existing annotations without running a new model (or runs classical \code{\link[=analyze_objects]{analyze_objects()}} if segmentation arguments are passed).
 }}
@@ -193,7 +202,8 @@ Auto-detected from dataset if available.}
 \item{mode}{Character. How model predictions interact with existing labels:
 \itemize{
 \item \code{"replace"} (default when \code{model} is provided): Replaces existing annotations with new predictions.
-\item \code{"append"}: Keeps existing annotations and appends new model predictions.
+\item \code{"append"} (default with \code{model = "sam3"}): Keeps existing annotations and appends new model predictions.
+With SAM 3, only objects that overlap no existing label are added.
 \item \code{"edit"} (default when \code{model} is \code{NULL}): Starts from existing annotations and allows interactive or programmatic additions/deletions.
 }}
 
@@ -216,7 +226,8 @@ Defaults to \code{base::interactive()}.}
 \item{delete_image}{Logical. If \code{TRUE}, permanently deletes the specified image(s), matching \code{.txt} label file(s),
 and review preview(s) from the dataset. Can also be triggered interactively by typing \code{rm}. Defaults to \code{FALSE}. Supported alias: \code{rm}.}
 
-\item{box_threshold}{Numeric. Confidence threshold for bounding box detection (default: \code{0.25}).}
+\item{box_threshold}{Numeric. Confidence threshold for bounding box detection (default: \code{0.25}; \code{0.5} with
+\code{model = "sam3"}, where \verb{t <value>} changes it during the review).}
 
 \item{text_threshold}{Numeric. Text threshold for Grounded-SAM (default: \code{0.25}).}
 
@@ -243,7 +254,10 @@ shown, reviewed or not.}
 
 \item{review}{Logical. Whether to update the visual review image in \verb{review/review_<stem>.jpg} if present (default: \code{TRUE}).}
 
-\item{rainbow}{Logical. If \code{TRUE} (default), uses distinct rainbow palette colors for each object.}
+\item{rainbow}{Logical. If \code{TRUE} (default), uses distinct rainbow palette colors for each object. With
+\code{model = "sam3"} the colors tell the labels apart: the ones already in the file are thin and cyan, and the ones added
+in this session (found by SAM 3, clicked or drawn) have a slightly thicker line, in distinct warm colors from
+purple to yellow (\code{TRUE}) or all in magenta (\code{FALSE}).}
 
 \item{show_bbox}{Logical. Whether to display bounding box rectangles (default: \code{TRUE}).}
 
@@ -264,6 +278,19 @@ shown, reviewed or not.}
 \item{device_id}{Integer. GPU device ID (default: \code{-1} for auto).}
 
 \item{verbose}{Logical. Whether to display formatted progress and messages via \code{cli} (default: \code{TRUE}).}
+
+\item{sam3_tiles}{With \code{model = "sam3"}: in how many parts each photo is analysed. \code{"auto"} (default) chooses from
+the size of the labelled objects (1 to 3 parts per side); \code{1} uses the whole photo; \code{2} is a 2 x 2 grid;
+\code{c(3, 2)} is 3 columns by 2 rows. More parts find smaller objects and take proportionally longer.}
+
+\item{revise_tiles}{Logical, or the number of parts (\code{2} for a 2 x 2 grid, \code{c(3, 2)} for 3 columns by 2 rows, the same
+as \code{TRUE} with that value in \code{sam3_tiles}). If \code{TRUE}, each photo is reviewed part by part (the parts of \code{sam3_tiles}): the first
+part is shown, enlarged, as soon as it is ready, and the others are encoded while it is reviewed. \verb{[Enter]} goes to
+the next part and, after the last one, saves the photo; \code{p} goes back one part; \code{save} saves the photo without
+seeing the remaining parts. Commands act on the part on screen. Useful for photos with many small objects; photos
+with a single part are reviewed as usual. Without \code{model = "sam3"} the parts only enlarge the photo, and the
+automatic grid has at least 2 x 2 parts. The editor command \code{tiles} changes the parts of one photo (or turns
+them on in a review without \code{revise_tiles}). Interactive sessions only. Default: \code{FALSE}, the whole photo at once.}
 
 \item{...}{Additional arguments passed to \code{\link[=analyze_objects]{analyze_objects()}} or model inference.}
 }
@@ -296,6 +323,69 @@ specific instances, or pass \code{model = "persam"} / \code{model = "best.onnx"}
 When changes are confirmed, the original \code{.txt} file is safely backed up as \verb{<stem>.txt.bak} (if \code{backup = TRUE}),
 coordinates are written in normalized YOLO format, and the review image in \verb{review/review_<stem>.jpg} is updated.
 }
+\section{Reviewing with SAM 3}{
+
+With \code{model = "sam3"} the labels already in each photo are the exemplars, so no click or text prompt is needed.
+The photo opens with its labels plus the similar objects that had no label (thicker line, in warm colors); check them, remove
+the wrong ones (\code{r}) and save. In photos without labels the exemplars come from the photos saved before in the same
+session, or from a text \code{prompt} in English (e.g. \code{"capsule"}; one per class). Extra commands:
+\itemize{
+\item \code{e [class]}: one click on each object still missing, until \verb{<Esc>};
+\item \code{x}: searches again with the labels as they are now and adds what is missing;
+\item \verb{t <value>}: confidence threshold of the added objects;
+\item \code{f}: click inside the badly placed boxes to refit them, until \verb{<Esc>}; \verb{f 3,5} refits boxes 3 and 5, and
+\verb{f all} every box (boxes that are already tight may get slightly worse, so check the result);
+\item \code{u}: undoes the last change (available with any model);
+\item \code{z}: click 2 corners to enlarge an area; all commands work in it, and \verb{z off} shows the whole photo again
+(available with any model).
+\item \code{pick} (SAM 3): starts the photo over when its labels are wrong (so they would be bad exemplars): draw
+a box around 1 or 2 typical objects (2 opposite corners each) and press \verb{<Esc>}; the labels of the photo are
+replaced by the boxes drawn and SAM 3 adds the objects like them. In parts (\code{revise_tiles} or \code{tiles}) only
+the part on screen is replaced and searched; the other parts keep their labels. The photo is encoded again,
+since the parts without an exemplar see the drawn ones on a strip. \code{u} brings back the labels as they were
+before \code{pick}. In a review without a model, \verb{model sam3 pick} turns SAM 3 on and opens the photo straight
+into \code{pick} (in the same part), without a first search.
+\item \code{crop}: crops the photo on screen. Click 2 opposite corners of the area to keep; the area grows to the
+proportion (width / height) of the photo and, after a confirmation, the image file is overwritten with it
+(the original is kept once in \verb{<dir>/crop_backup/<name>.orig}, a file not read as an image). The labels
+follow: objects cut by the edge keep the part inside, and those with less than half of their area inside are
+left out. The labels are saved (with the usual \code{.bak}) and the photo is opened again. \code{u} does not undo a crop:
+copy the \code{.orig} file back (and the \code{.txt.bak}) to restore it.
+\item \code{tiles}: reviews the photo on screen in parts, with or without \code{revise_tiles} and with or without a
+model: \code{tiles} gives 2 x 2 parts, \verb{tiles 3} 3 x 3 and \verb{tiles 3x2} 3 columns by 2 rows (at most 4 x 4);
+\verb{tiles off} shows it whole. The photo is saved (not yet recorded as reviewed) and opened again in the new
+parts; the grid is kept for that photo until the session ends, and the other photos are not changed. With
+SAM 3 the parts are encoded again, and objects removed before are proposed again.
+\item \verb{model sam3} (or \verb{model efficientsam3}): in a review started without a model, turns SAM 3 on for the rest
+of the session when it becomes useful (e.g. a photo with many objects still unlabeled). The photo on screen
+is saved (not yet recorded as reviewed) and opened again with its labels as exemplars, so the objects SAM 3
+finds are added and \code{e}, \code{x}, \code{t} and \code{f} work from then on; \code{mode} becomes \code{"append"} unless it was given.
+\verb{model off} goes back to reviewing without a model (the boxes on screen are kept, and the background
+process stops); \verb{model sam3} can turn it on again.
+}
+Proposals removed with \code{r} or \code{d} are not proposed again in that photo. \code{mode = "edit"} opens the photo with its
+labels only, and SAM 3 runs when one of these commands asks for it.
+
+SAM 3 sees every image at 1008 x 1008 pixels. When the objects are small the photo is analysed in parts
+(\code{sam3_tiles}), each at that size. The vision encoder is the slow step and runs once per part: about 17 s on a
+GTX 1650 (CUDA), so a photo in 4 parts takes about 70 s; times depend on the hardware, and are much longer on the CPU. As in
+\code{\link[=yolo_dataset_export]{yolo_dataset_export()}}, only the first photo is waited for: the next ones (\code{options(pliman.sam3_prefetch = 2)})
+are encoded by a background R process during the review (needs the package \code{callr}). \code{"efficientsam3"}
+is much faster and less accurate, and does not need the background process.
+
+The same background process also runs the search (the SAM 3 decoder) of each part right after encoding it,
+with the labels that part would use as exemplars, so that with \code{revise_tiles} the boxes of the next part
+appear as soon as \verb{<Enter>} is pressed instead of after the decoder (about 1.5 to 3.5 s per part on a
+GTX 1650). While a part is reviewed, the next one is searched again whenever its exemplars change (labels
+drawn or removed with \code{a}, \code{e}, \code{r} or \code{d} near it). A search made ahead is used only when its exemplars,
+threshold and model are exactly those of the search that would run on \verb{<Enter>}; otherwise it runs again in
+the session, so the boxes are the same as without it. \code{options(pliman.sam3_predecode)} controls it: \code{"auto"}
+(default) turns it on with the CPU and with GPUs with at least 6 GB of memory, where the decoder of the
+background process fits next to its encoder; \code{TRUE} also uses it on smaller GPUs (which may be slower
+there: the two processes then share the GPU memory), and \code{FALSE} turns it off. The gain depends on the
+hardware. At the end of the session the number of searches made ahead is reported.
+}
+
 \examples{
 \dontrun{
 # 1. Interactive editing: click to remove broken/unwanted seeds, press [c] to save
@@ -314,5 +404,11 @@ yolo_dataset_review("meu_dataset", image = "img_005.jpg", remove = c(2, 5))
 #    images not reviewed yet; resume = FALSE starts over from the first image
 yolo_dataset_review("meu_dataset")
 yolo_dataset_review("meu_dataset", resume = FALSE)
+
+# 6. Complete and correct the labels with SAM 3 (existing labels are the exemplars)
+yolo_dataset_review("meu_dataset", model = "sam3")
+
+# 7. The same, one enlarged part of each photo at a time (many small objects)
+yolo_dataset_review("meu_dataset", model = "sam3", revise_tiles = TRUE)
 }
 }

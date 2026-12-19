@@ -19,7 +19,8 @@ image_mosaic(
   sample = FALSE,
   return_list = FALSE,
   plot = TRUE,
-  verbose = TRUE
+  verbose = TRUE,
+  min_alpha = 0.15
 )
 }
 \arguments{
@@ -55,7 +56,10 @@ Image 3 crops bottom-left, Image 4 crops bottom-right.
 
 \item{blend}{Blending mode for the overlapping regions:
 \itemize{
-\item \code{"feather"} (default): Linear alpha cross-fading across the overlap seam.
+\item \code{"feather"}: Linear alpha cross-fading across the overlap zone. Objects of a tile
+stay visible (semi-transparent) beyond the canvas midpoint, so their labels are
+clipped to the whole tile and kept while their blending weight at the object
+center is at least \code{min_alpha}.
 \item \code{"overlay"}: Sequential overlay where subsequent tiles cover previous ones.
 \item \code{"none"}: Hard cut at the canvas midpoint.
 }}
@@ -70,6 +74,12 @@ annotations attached as an attribute \code{attr(out, "labels")}.}
 \item{plot}{Logical. Whether to display the resulting mosaic. Defaults to \code{TRUE}.}
 
 \item{verbose}{Logical. Whether to display informative progress/messages. Defaults to \code{TRUE}.}
+
+\item{min_alpha}{Minimum blending weight (between 0 and 1) at the center of an object,
+used only when \code{blend = "feather"}, for the object to be labeled (default \code{0.15}).
+In the overlap zone each tile is drawn with a weight that falls linearly from 1 to 0;
+objects drawn with a weight below \code{min_alpha} are nearly invisible and are dropped,
+while all the others keep their label, including those beyond the canvas midpoint.}
 }
 \value{
 An \code{Image} object of class \code{c("pliman_mosaic", "Image")} (with \code{attr(out, "labels")}

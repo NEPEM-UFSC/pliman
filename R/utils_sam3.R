@@ -803,7 +803,11 @@
 
 # Adds the crops of `boxes` (image pixels) of `mat` to the memory (a list of raw arrays,
 # most recent first), keeping at most `max_n` crops.
-.sam3_memory_add <- function(memory, mat, boxes, max_n = getOption("pliman.sam3_memory", 3L)) {
+# `context`: margin around each object, in longest sides of the object (0: tight crop). With
+# it the crop shows the object on its background and carries attr "box", the object in crop
+# pixels. Small objects need it: from tight crops of 22-pixel capsules SAM 3 found none of 63
+# capsules in another part of the photo (score >= 0.3); with the margin, 51.
+.sam3_memory_add <- function(memory, mat, boxes, max_n = getOption("pliman.sam3_memory", 3L), context = 0) {
   if (is.null(boxes) || NROW(boxes) == 0L) return(memory)
   dims <- dim(mat)
   bx <- as.matrix(as.data.frame(boxes)[, c("xmin", "ymin", "xmax", "ymax"), drop = FALSE])
@@ -812,6 +816,16 @@
     x1 <- max(1L, floor(bx[k, 1]) + 1L); x2 <- min(dims[1], ceiling(bx[k, 3]))
     y1 <- max(1L, floor(bx[k, 2]) + 1L); y2 <- min(dims[2], ceiling(bx[k, 4]))
     if (x2 - x1 < 3L || y2 - y1 < 3L) next
+    if (context > 0) {
+      side <- max(x2 - x1, y2 - y1) + 1
+      # at most about 1/6 of the image, so that the strip does not shrink it much
+      m <- round(min(context * side, max(0.1 * side, (0.16 * min(dims[1:2]) - side) / 2)))
+      cx <- c(max(1L, x1 - m), min(dims[1], x2 + m)); cy <- c(max(1L, y1 - m), min(dims[2], y2 + m))
+      a <- mat[cx[1]:cx[2], cy[1]:cy[2], 1:3, drop = FALSE]
+      attr(a, "box") <- c(x1 - cx[1], y1 - cy[1], x2 - cx[1] + 1, y2 - cy[1] + 1)
+      new[[length(new) + 1L]] <- a
+      next
+    }
     new[[length(new) + 1L]] <- mat[x1:x2, y1:y2, 1:3, drop = FALSE]
   }
   out <- c(new, memory)
@@ -837,16 +851,22 @@
     a[pmax(1L, round(seq(1, dim(a)[1], length.out = nw))), pmax(1L, round(seq(1, dim(a)[2], length.out = nh))), , drop = FALSE]
   }
   crops <- lapply(memory, rs)
+  # the object in each crop: all of it, or attr "box" when the crop has a margin
+  obj <- lapply(seq_along(crops), function(i) {
+    d <- dim(crops[[i]]); b <- attr(memory[[i]], "box")
+    if (is.null(b)) c(0, 0, d[1], d[2]) else b * rep(d[1:2] / dim(memory[[i]])[1:2], 2)
+  })
   sw <- max(vapply(crops, function(a) dim(a)[1], numeric(1))) + 2L * pad
   canvas <- array(as.raw(127L), dim = c(w + sw, h, 3L))
   if (!is.raw(mat)) canvas <- array(if (max(mat, na.rm = TRUE) <= 1) 0.5 else 127, dim = c(w + sw, h, 3L))
   canvas[seq_len(w), seq_len(h), ] <- mat[, , 1:3]
   y <- pad
   sb <- matrix(numeric(0), ncol = 4)
-  for (a in crops) {
+  for (i in seq_along(crops)) {
+    a <- crops[[i]]
     x0 <- w + pad
     canvas[x0 + seq_len(dim(a)[1]), y + seq_len(dim(a)[2]), ] <- a
-    sb <- rbind(sb, c(x0, y, x0 + dim(a)[1], y + dim(a)[2]))
+    sb <- rbind(sb, obj[[i]] + c(x0, y, x0, y))
     y <- y + dim(a)[2] + pad
   }
   list(mat = canvas, boxes = sb, width = w)

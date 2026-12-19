@@ -37,7 +37,9 @@
 #'           \item Create a free account at \url{https://huggingface.co}.
 #'           \item Go to \strong{Settings -> Access Tokens} (\url{https://huggingface.co/settings/tokens}).
 #'           \item Click \strong{Create New Token}, select the \strong{Write} role, and copy it.
-#'           \item Pass it via the `token` argument or save it in your `.Renviron` as `HF_TOKEN="hf_..."`.
+#'           \item Run [set_hf_token()] once (asks for the token and keeps it in `~/.Renviron`
+#'                 for new sessions; `persist = FALSE` on a shared computer). `pliman_model_share()` then finds it in `HF_TOKEN`, so the token
+#'                 never needs to be written in a script.
 #'         }
 #'   \item \strong{Share the model:} Call `pliman_model_share(...)`.
 #'   \item \strong{Review the Pull Request:} Open the URL printed in the console to track discussion
@@ -109,7 +111,8 @@
 #' @param repo_id Character string. Target Hugging Face repository ID. Defaults to `"NEPEM-UFSC/dl_models"`.
 #' @param repo_type Character string. Hugging Face repository type: `"dataset"` (default for `dl_models`) or `"model"`.
 #' @param token Character string. Hugging Face user access token (with `Write` permissions).
-#'   If `NULL` (default), checked in environment variables (`HF_TOKEN`, `HUGGINGFACE_TOKEN`) or R options (`hf_token`).
+#'   If `NULL` (default), checked in environment variables (`HF_TOKEN`, `HUGGINGFACE_TOKEN`) or R options (`hf_token`);
+#'   use [set_hf_token()] to set `HF_TOKEN` without writing the token in your script.
 #'   If still missing, prompted interactively. Free tokens can be created at \url{https://huggingface.co/settings/tokens}.
 #' @param create_pr Logical. If `TRUE` (default), creates a Community Pull Request on Hugging Face for
 #'   moderation and review. If `FALSE`, attempts a direct push (for repository maintainers with write access).
@@ -128,7 +131,7 @@
 #'   * `repo_id`: Destination repository ID.
 #'
 #' @aliases yolo_model_share pliman_share_model
-#' @seealso [yolo_model_test()], [yolo_export()], [pliman_download_model()], [image_detect_dl()]
+#' @seealso [set_hf_token()], [yolo_model_test()], [yolo_export()], [pliman_download_model()], [image_detect_dl()]
 #' @export
 #' @examplesIf interactive()
 #' library(pliman)
@@ -143,7 +146,10 @@
 #'   data = "dataset_capsules"
 #' )
 #'
-#' # Step 2: Share model to the NEPEM community repository
+#' # Step 2: Set your Hugging Face token once (asked for, hidden; never in the script)
+#' set_hf_token()
+#'
+#' # Step 3: Share model to the NEPEM community repository
 #' share_res <- pliman_model_share(
 #'   model = "capsule_model/weights/best.pt",
 #'   sample_image = "sample_test_image.jpg",
@@ -156,11 +162,11 @@
 #'   species = "Linum usitatissimum",
 #'   organ = "capsule",
 #'   description = "High-accuracy YOLO26l model for flax capsule detection and counting.",
-#'   test_res = test_res,
-#'   token = "hf_..." # Hugging Face token with Write role
+#'   test_res = test_res
+#'   # no `token`: it is read from HF_TOKEN, set once with set_hf_token()
 #' )
 #'
-#' # Step 3: Inspect share results and open Pull Request URL
+#' # Step 4: Inspect share results and open Pull Request URL
 #' print(share_res)
 #' browseURL(share_res$pr_url)
 
@@ -216,7 +222,7 @@ pliman_model_share <- function(model,
     cli::cli_abort(c(
       "x" = "A valid Hugging Face access token is required to contribute a model.",
       "i" = "Create a free token with {.strong Write} permissions at {.url https://huggingface.co/settings/tokens}.",
-      "i" = "Provide it via {.code token = 'hf_...'}, or set {.code Sys.setenv(HF_TOKEN = 'hf_...')}."
+      "i" = "Run {.code set_hf_token()} to set it without writing it in your script (or pass {.code token})."
     ))
   }
 
@@ -471,19 +477,18 @@ pliman_model_share <- function(model,
     }
 
     tryCatch({
-      args_call <- c(
+      thr_arg <- if (identical(task, "segment")) list(box_threshold = 0.25) else list(conf_threshold = 0.25)
+      base_call <- c(
         list(
           img = sample_image_path,
           model = onnx_file,
-          conf_threshold = 0.25,
           plot = FALSE,
-          save_image = TRUE,
-          dir_processed = stage_dir,
-          file_name = paste0(model_name, "_preview.jpg"),
-          prefix = ""
+          output = dest_preview_path
         ),
-        dl_args
+        thr_arg
       )
+      # Let user-supplied dl_args override defaults without duplicate names
+      args_call <- utils::modifyList(base_call, dl_args)
       if (identical(task, "segment")) {
         do.call(image_segment_dl, args_call)
       } else {
@@ -1116,4 +1121,78 @@ print.pliman_model_share <- function(x, ...) {
     commit_url = commit_data$commitUrl,
     commit_oid = commit_data$commitOid
   )
+}
+
+#' Set the Hugging Face access token
+#'
+#' @description
+#' `set_hf_token()` stores a Hugging Face access token in the `HF_TOKEN` environment
+#' variable, where [pliman_model_share()] (with `token = NULL`, the default) looks for it.
+#' This keeps the token out of scripts: a token written in a script is easily shared by
+#' mistake (in a screenshot, a repository or an e-mail), and anyone with it can write to
+#' your Hugging Face account.
+#'
+#' Without `token`, an interactive session asks for it (in RStudio with a hidden prompt,
+#' via \pkg{rstudioapi}; elsewhere in the console). The token is never printed.
+#'
+#' @param token Character string. The token (starts with `hf_`). If `NULL` (default), it is
+#'   asked for interactively. Create one with the \strong{Write} role at
+#'   \url{https://huggingface.co/settings/tokens}.
+#' @param persist Logical. If `TRUE` (default), the token is also written to `renviron` as
+#'   `HF_TOKEN=...` (an existing `HF_TOKEN` line is replaced), so it is set in every new R
+#'   session and is asked for only once. On a shared computer use `FALSE`: the token then
+#'   lasts until R is closed.
+#' @param renviron Path of the `.Renviron` file used when `persist = TRUE`. Defaults to the
+#'   user's `~/.Renviron`.
+#' @param verbose Logical. Whether to show messages. Defaults to `TRUE`.
+#'
+#' @return Invisibly, `TRUE` when the token was set.
+#' @seealso [pliman_model_share()]
+#' @export
+#' @examplesIf interactive()
+#' # asks for the token once (hidden in RStudio) and keeps it for every new session
+#' # (written to ~/.Renviron)
+#' set_hf_token()
+#'
+#' # on a shared computer: only for this R session
+#' set_hf_token(persist = FALSE)
+#'
+#' # then no token is needed in the call
+#' # pliman_model_share(model = "best.onnx", sample_image = "photo.jpg", ...)
+set_hf_token <- function(token = NULL,
+                         persist = TRUE,
+                         renviron = file.path(Sys.getenv("HOME"), ".Renviron"),
+                         verbose = TRUE) {
+  if (is.null(token)) {
+    if (!interactive()) {
+      cli::cli_abort("Give {.arg token}, or call {.fn set_hf_token} in an interactive session to be asked for it.")
+    }
+    msg <- "Hugging Face token (starts with hf_): "
+    token <- if (requireNamespace("rstudioapi", quietly = TRUE) && rstudioapi::isAvailable()) {
+      rstudioapi::askForPassword(msg)
+    } else {
+      readline(msg)
+    }
+  }
+  token <- trimws(as.character(if (is.null(token)) "" else token))
+  if (length(token) != 1L || !nzchar(token)) {
+    cli::cli_abort("No token given.")
+  }
+  if (!grepl("^hf_[A-Za-z0-9]+$", token)) {
+    cli::cli_abort(c("x" = "This does not look like a Hugging Face token (it should start with {.code hf_}).",
+                     "i" = "Create one with the {.strong Write} role at {.url https://huggingface.co/settings/tokens}."))
+  }
+  Sys.setenv(HF_TOKEN = token)
+  masked <- paste0(substr(token, 1, 5), strrep("*", 6), substr(token, nchar(token) - 1L, nchar(token)))
+  if (isTRUE(persist)) {
+    lines <- if (file.exists(renviron)) readLines(renviron, warn = FALSE) else character(0)
+    lines <- c(lines[!grepl("^\\s*HF_TOKEN\\s*=", lines)], paste0("HF_TOKEN=", token))
+    writeLines(lines, renviron)
+    if (isTRUE(verbose)) {
+      cli::cli_alert_success("Hugging Face token {.val {masked}} set and saved in {.path {renviron}} (read by every new R session).")
+    }
+  } else if (isTRUE(verbose)) {
+    cli::cli_alert_success("Hugging Face token {.val {masked}} set for this R session only.")
+  }
+  invisible(TRUE)
 }

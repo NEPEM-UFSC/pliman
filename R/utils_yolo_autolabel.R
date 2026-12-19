@@ -96,14 +96,26 @@
                                         class_idx = 1L,
                                         total_classes = 1L,
                                         prior_boxes = NULL,
-                                        prior_polygons = NULL) {
+                                        prior_polygons = NULL,
+                                        core = NULL,
+                                        view = NULL) {
+  # `view`: zoom, c(x1, x2, y1, y2) in pixels of the image (NULL: the whole image)
   w <- dim(im)[1]
   h <- dim(im)[2]
   n_b <- if (is.data.frame(boxes)) nrow(boxes) else 0L
   n_p <- if (is.list(polygons)) length(polygons) else 0L
   n_inst <- if (task == "segment" && n_p > 0L) n_p else n_b
 
-  plot(im)
+  plot(im, xlim = view[1:2], ylim = view[3:4])
+  # part of a photo (revise_tiles): what is outside the dashed line belongs to other parts
+  if (!is.null(core)) {
+    graphics::rect(core[1] + 0.5, core[3] + 0.5, core[2] + 0.5, core[4] + 0.5, border = "#FFFF00", lty = 2, lwd = 1)
+    # with many small objects the tags hide the neighbouring ones
+    if (n_b + NROW(prior_boxes) > 20L) {
+      show_class <- show_conf <- FALSE
+      if (is.data.frame(prior_boxes)) prior_boxes <- prior_boxes[, intersect(names(prior_boxes), .sam3_rv_xy), drop = FALSE]
+    }
+  }
 
   # Draw prior annotations from earlier classes if present
   if ((!is.null(prior_boxes) && is.data.frame(prior_boxes) && nrow(prior_boxes) > 0L) ||
@@ -140,7 +152,7 @@
     for (b in seq_len(n_b)) {
       bx <- boxes[b, ]
       cb <- cols_border[((b - 1L) %% length(cols_border)) + 1L]
-      graphics::rect(bx$xmin, bx$ymin, bx$xmax, bx$ymax, border = cb, lwd = 2)
+      graphics::rect(bx$xmin, bx$ymin, bx$xmax, bx$ymax, border = cb, lwd = if (is.null(core)) 2 else 1.2)
     }
   }
 
@@ -216,7 +228,13 @@
                                              prior_boxes = NULL,
                                              prior_polygons = NULL,
                                              max_prototypes = 48L,
-                                             rerun_fn = NULL) {
+                                             rerun_fn = NULL,
+                                             core = NULL,
+                                             next_item = "next image",
+                                             click_mat = NULL) {
+  # `core`: when the image is a part of a photo, its limits without the margins (x0, x1, y0,
+  # y1, pixels); proposals centred outside it belong to the neighbouring parts. `click_mat`:
+  # the array given to the click decoder (default `c_num_arr`).
   # `rerun_fn` (used by model = "sam3" in yolo_dataset_export()) re-segments the image
   # from the review's own exemplars: function(conf, positive, negative) returning a list
   # with `boxes` (xmin, ymin, xmax, ymax, score) and `contours`, like .run_persam().
@@ -226,6 +244,15 @@
   # it the PerSAM behaviour below is unchanged.
   if (is.null(pre_proto) && !is.null(latest_proto)) {
     pre_proto <- latest_proto
+  }
+  # zoom (`z`): every redraw of this review keeps the area chosen, and `z off` the whole image
+  zoom_view <- NULL
+  last_plot <- NULL
+  .render_fewshot_review_plot <- function(...) {
+    a <- list(...)
+    a$view <- zoom_view
+    last_plot <<- a
+    do.call(get(".render_fewshot_review_plot", envir = asNamespace("pliman")), a)
   }
 
   .render_fewshot_review_plot(
@@ -246,7 +273,8 @@
     class_idx = class_idx,
     total_classes = total_classes,
     prior_boxes = prior_boxes,
-    prior_polygons = prior_polygons
+    prior_polygons = prior_polygons,
+    core = core
   )
 
   deleted_centers <- list()
@@ -268,6 +296,7 @@
   # center of a removed instance are dropped (removals stay removed) and the boxes drawn
   # with `a` are kept, replacing any proposal centered inside them.
   merge_rerun <- function(new_pres) {
+    new_pres <- .tile_filter_core(new_pres, core)
     if (!is.null(new_pres) && !is.null(new_pres$boxes) && nrow(new_pres$boxes) > 0L) {
       nbx <- data.frame(
         xmin = as.numeric(new_pres$boxes$xmin),
@@ -378,7 +407,8 @@
       class_idx = class_idx,
       total_classes = total_classes,
       prior_boxes = prior_boxes,
-      prior_polygons = prior_polygons
+      prior_polygons = prior_polygons,
+      core = core
     )
     invisible(NULL)
   }
@@ -401,7 +431,7 @@
         "next class"
       }
     } else {
-      "next image"
+      next_item
     }
 
     if (is.function(rerun_fn)) {
@@ -411,6 +441,7 @@
         "*" = paste0(cli::col_green("e"), ": Click missed objects (1 click each, <Esc> when done); the SAM 3 click decoder outlines each one from its click (SAM 2.1 when the click decoder file is missing), they become positive exemplars and the image is re-segmented"),
         "*" = paste0(cli::col_green("a"), ": Add missed boxes (2 opposite corners per box, <Esc> when done); they become positive exemplars and the image is re-segmented"),
         "*" = paste0(cli::col_green("t <val>"), ": Adjust confidence threshold (e.g. {.code t 0.50} or {.code t 0.30})"),
+        "*" = paste0(cli::col_green("z"), ": Zoom: click 2 opposite corners of the area to enlarge ({.code z off} shows the whole image)"),
         "*" = paste0(cli::col_green("s"), ": Start over on this image (drop the exemplars added in this review)"),
         "*" = paste0(cli::col_green("skip"), ": Skip / discard detections for this class and proceed to {next_prompt}"),
         "*" = paste0(cli::col_green("q"), ": Quit / finish now with completed images")
@@ -421,6 +452,7 @@
         "*" = paste0(cli::col_green("r"), ": Remove false positives (click on masks/boxes to delete, <Esc> when done)"),
         "*" = paste0(cli::col_green("a"), ": Add missed boxes (click 2 opposite corners per box, <Esc> when done; proposals are kept, the boxes also update the memory)"),
         "*" = paste0(cli::col_green("t <val>"), ": Adjust confidence threshold (e.g. {.code t 0.70} or {.code t 0.50})"),
+        "*" = paste0(cli::col_green("z"), ": Zoom: click 2 opposite corners of the area to enlarge ({.code z off} shows the whole image)"),
         "*" = paste0(cli::col_green("s"), ": Sample again (re-click exemplars and re-run PerSAM on this image)"),
         "*" = paste0(cli::col_green("skip"), ": Skip / discard detections for this class and proceed to {next_prompt}"),
         "*" = paste0(cli::col_green("q"), ": Quit / finish model fitting now with completed images")
@@ -431,6 +463,15 @@
       tolower(trimws(readline(sprintf("Select action [Enter to proceed to %s]: ", next_prompt)))),
       interrupt = function(e) "c"
     )
+
+    if (grepl("^(z|zoom)(\\s|$)", ans)) {
+      zoom_view <- if (ans %in% c("z", "zoom")) .zoom_pick(cw, ch, zoom_view, function() {
+        zoom_view <<- NULL
+        if (!is.null(last_plot)) do.call(.render_fewshot_review_plot, last_plot)
+      }) else NULL
+      if (!is.null(last_plot)) do.call(.render_fewshot_review_plot, last_plot)
+      next
+    }
 
     if (ans == "" || ans %in% c("c", "continue", "y", "yes", "ok", "esc")) {
       return(list(
@@ -463,7 +504,8 @@
     }
 
     if (ans %in% c("s", "sample", "resample", "retry")) {
-      return(list(action = "resample", removed_boxes = removed_boxes, stats = rv_stats))
+      return(list(action = "resample", removed_boxes = removed_boxes, stats = rv_stats,
+                  view = zoom_view))   # the exemplars are clicked again in the same zoom
     }
 
     if (ans %in% c("q", "quit", "stop", "abort")) {
@@ -587,7 +629,8 @@
             class_idx = class_idx,
             total_classes = total_classes,
             prior_boxes = prior_boxes,
-            prior_polygons = prior_polygons
+            prior_polygons = prior_polygons,
+            core = core
           )
         } else {
           cli::cli_alert_warning("No instance was close to the clicked point(s).")
@@ -606,7 +649,7 @@
       if (is.null(clk) || length(clk$x) == 0L) next
       t_inf <- Sys.time()
       cb <- tryCatch(
-        .sam3_points_to_boxes(c_num_arr, cbind(clk$x, clk$y), engine = engine,
+        .sam3_points_to_boxes(if (is.null(click_mat)) c_num_arr else click_mat, cbind(clk$x, clk$y), engine = engine,
                               sam_device = if (identical(engine, "gpu")) "gpu" else "cpu",
                               device_id = device_id, verbose = FALSE),
         error = function(e) {
@@ -799,7 +842,8 @@
           class_idx = class_idx,
           total_classes = total_classes,
           prior_boxes = prior_boxes,
-          prior_polygons = prior_polygons
+          prior_polygons = prior_polygons,
+          core = core
         )
       }
       next
@@ -868,7 +912,8 @@
           class_idx = class_idx,
           total_classes = total_classes,
           prior_boxes = prior_boxes,
-          prior_polygons = prior_polygons
+          prior_polygons = prior_polygons,
+          core = core
         )
       } else {
         cli::cli_alert_warning("Invalid threshold value. Must be between 0 and 1 (e.g. 't 0.70').")
@@ -3933,6 +3978,7 @@ print.yolo_fewshot_model <- function(x, ...) {
 
   stop_early <- FALSE
   all_cls_boxes <- vector("list", length(class_names))
+  man_view <- NULL   # zoom (`z`): c(x1, x2, y1, y2); NULL: the whole image
 
   class_colors <- if (isTRUE(rainbow) && length(class_names) > 1L) {
     grDevices::rainbow(length(class_names), s = 0.85, v = 0.95)
@@ -3948,7 +3994,7 @@ print.yolo_fewshot_model <- function(x, ...) {
     cur_boxes <- list()
 
     render_canvas <- function(temp_point = NULL) {
-      plot(img)
+      plot(img, xlim = man_view[1:2], ylim = man_view[3:4])
 
       # 1. Draw completed boxes from previous classes
       if (cl_i > 1L) {
@@ -4001,6 +4047,9 @@ print.yolo_fewshot_model <- function(x, ...) {
         cli::cli_alert_info("Drawing boxes for class {.val {c_name}}:")
         cli::cli_alert_info("Click TWO opposite corners for each box (e.g. top-left then bottom-right).")
         cli::cli_alert_info("Press <Esc> or right-click when finished with this class.")
+        if (length(cur_boxes) == 0L && is.null(man_view)) {
+          cli::cli_alert_info("To zoom in first, press <Esc> now and type {.code z}.")
+        }
       }
 
       repeat {
@@ -4069,6 +4118,7 @@ print.yolo_fewshot_model <- function(x, ...) {
         "*" = paste0(cli::col_green("a"), ": Add more boxes (click 2 opposite corners per box, <Esc> when done)"),
         "*" = paste0(cli::col_green("r"), ": Remove false boxes (click inside box to delete, <Esc> when done)"),
         "*" = paste0(cli::col_green("s"), ": Clear all boxes and re-draw for this class"),
+        "*" = paste0(cli::col_green("z"), ": Zoom: click 2 opposite corners of the area to enlarge, then draw in it ({.code z off} shows the whole image)"),
         "*" = paste0(cli::col_green("skip"), ": Skip this class (0 boxes) and proceed to ", next_label),
         "*" = paste0(cli::col_green("q"), ": Quit / finish dataset export now")
       ))
@@ -4077,6 +4127,20 @@ print.yolo_fewshot_model <- function(x, ...) {
         tolower(trimws(readline(sprintf("Select action [Enter to proceed to %s]: ", next_label)))),
         interrupt = function(e) "c"
       )
+
+      if (grepl("^(z|zoom)(\\s|$)", ans)) {
+        man_view <- if (ans %in% c("z", "zoom")) .zoom_pick(cw, ch, man_view, function() {
+          man_view <<- NULL
+          render_canvas()
+        }) else NULL
+        render_canvas()
+        # a zoom is asked to draw in it: start drawing right away (<Esc> back to the menu)
+        if (!is.null(man_view)) {
+          collect_loop()
+          render_canvas()
+        }
+        next
+      }
 
       if (ans == "" || ans %in% c("c", "continue", "y", "yes", "ok", "esc")) {
         break

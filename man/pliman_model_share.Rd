@@ -138,7 +138,8 @@ model weights (\code{.onnx} and \code{.pt}). If \code{FALSE}, only model weights
 \item{repo_type}{Character string. Hugging Face repository type: \code{"dataset"} (default for \code{dl_models}) or \code{"model"}.}
 
 \item{token}{Character string. Hugging Face user access token (with \code{Write} permissions).
-If \code{NULL} (default), checked in environment variables (\code{HF_TOKEN}, \code{HUGGINGFACE_TOKEN}) or R options (\code{hf_token}).
+If \code{NULL} (default), checked in environment variables (\code{HF_TOKEN}, \code{HUGGINGFACE_TOKEN}) or R options (\code{hf_token});
+use \code{\link[=set_hf_token]{set_hf_token()}} to set \code{HF_TOKEN} without writing the token in your script.
 If still missing, prompted interactively. Free tokens can be created at \url{https://huggingface.co/settings/tokens}.}
 
 \item{create_pr}{Logical. If \code{TRUE} (default), creates a Community Pull Request on Hugging Face for
@@ -199,7 +200,9 @@ run inference on it and generate a side-by-side visual reproduction card.
 \item Create a free account at \url{https://huggingface.co}.
 \item Go to \strong{Settings -> Access Tokens} (\url{https://huggingface.co/settings/tokens}).
 \item Click \strong{Create New Token}, select the \strong{Write} role, and copy it.
-\item Pass it via the \code{token} argument or save it in your \code{.Renviron} as \code{HF_TOKEN="hf_..."}.
+\item Run \code{\link[=set_hf_token]{set_hf_token()}} once (asks for the token and keeps it in \verb{~/.Renviron}
+for new sessions; \code{persist = FALSE} on a shared computer). \code{pliman_model_share()} then finds it in \code{HF_TOKEN}, so the token
+never needs to be written in a script.
 }
 \item \strong{Share the model:} Call \code{pliman_model_share(...)}.
 \item \strong{Review the Pull Request:} Open the URL printed in the console to track discussion
@@ -255,7 +258,10 @@ test_res <- yolo_model_test(
   data = "dataset_capsules"
 )
 
-# Step 2: Share model to the NEPEM community repository
+# Step 2: Set your Hugging Face token once (asked for, hidden; never in the script)
+set_hf_token()
+
+# Step 3: Share model to the NEPEM community repository
 share_res <- pliman_model_share(
   model = "capsule_model/weights/best.pt",
   sample_image = "sample_test_image.jpg",
@@ -268,15 +274,15 @@ share_res <- pliman_model_share(
   species = "Linum usitatissimum",
   organ = "capsule",
   description = "High-accuracy YOLO26l model for flax capsule detection and counting.",
-  test_res = test_res,
-  token = "hf_..." # Hugging Face token with Write role
+  test_res = test_res
+  # no `token`: it is read from HF_TOKEN, set once with set_hf_token()
 )
 
-# Step 3: Inspect share results and open Pull Request URL
+# Step 4: Inspect share results and open Pull Request URL
 print(share_res)
 browseURL(share_res$pr_url)
 \dontshow{\}) # examplesIf}
 }
 \seealso{
-\code{\link[=yolo_model_test]{yolo_model_test()}}, \code{\link[=yolo_export]{yolo_export()}}, \code{\link[=pliman_download_model]{pliman_download_model()}}, \code{\link[=image_detect_dl]{image_detect_dl()}}
+\code{\link[=set_hf_token]{set_hf_token()}}, \code{\link[=yolo_model_test]{yolo_model_test()}}, \code{\link[=yolo_export]{yolo_export()}}, \code{\link[=pliman_download_model]{pliman_download_model()}}, \code{\link[=image_detect_dl]{image_detect_dl()}}
 }

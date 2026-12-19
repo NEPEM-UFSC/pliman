@@ -173,7 +173,7 @@ object differently (e.g. a horse detected as \code{"cow"}).}
 \item{add}{Logical; \code{TRUE} (default) draws on the current plot. \code{FALSE} (or no
 open graphics device) first plots the image the result carries.}
 
-\item{...}{Arguments passed to \code{\link[=plot]{plot()}} when the image is plotted (\code{add = FALSE}).}
+\item{...}{Arguments passed to \code{\link[graphics:plot]{graphics::plot()}} when the image is plotted (\code{add = FALSE}).}
 
 \item{alpha}{Opacity of the mask fill, from \code{0} (transparent) to \code{1} (opaque).}
 

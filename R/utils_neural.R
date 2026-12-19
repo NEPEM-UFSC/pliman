@@ -201,6 +201,21 @@ NULL
     }
   }
 
+  # 3b. Models stored as several files whose main file has another name. Without this,
+  # the fuzzy match below picks the first file in alphabetical order: for "clip-vit-b32"
+  # that is the text encoder, which image_embed_dl() then fed with pixels ("expected
+  # tensor(int64)").
+  primary <- c("clip-vit-b32" = "clip-vit-b32-vision.onnx")
+  for (cb in cand_bases) {
+    if (cb %in% names(primary)) {
+      cand <- file.path(dir, primary[[cb]])
+      if (file.exists(cand) && isTRUE(file.info(cand)$size > 1000)) {
+        return(.cache_and_return(normalizePath(cand, winslash = "/")))
+      }
+      return(NULL) # not downloaded yet: let the catalogue download every file
+    }
+  }
+
   if (!dir.exists(dir)) return(NULL)
   # Names that already failed to resolve against this (unchanged) directory skip the
   # listing / plural / fuzzy-matching cascade below.
@@ -9646,7 +9661,14 @@ image_detect_dl <- function(img,
     attr(df_boxes, "heatmap") <- res$heatmap
     attr(df_boxes, "feature_energy") <- res$feature_energy
     attr(df_boxes, "feature_map") <- res$feature_map
-    attr(df_boxes, "embeddings") <- res$embeddings
+    emb <- res$embeddings
+    # With feature_model = "dinov2" or "clip-vit-b32" the instance vectors are in
+    # attr(, "features"), and the native YOLO embeddings may be empty (n x 0): use the
+    # foundation-model vectors then, so attr(, "embeddings") always has one usable row
+    # per instance.
+    feats <- attr(df_boxes, "features")
+    if ((is.null(emb) || NCOL(emb) == 0L) && !is.null(feats) && NCOL(feats) > 0L) emb <- feats
+    attr(df_boxes, "embeddings") <- emb
   }
   class(df_boxes) <- c("image_detect_dl", "data.frame")
   invisible(df_boxes)

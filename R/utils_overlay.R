@@ -91,7 +91,7 @@
 #' @param limb_col Color of the limbs (`overlay_pose()`): `NULL` (default) one
 #'   color per body part (face, torso, arms, legs), as `image_pose_dl()` draws
 #'   them; `"instance"` the color of the instance; or a color.
-#' @param ... Arguments passed to [plot()] when the image is plotted (`add =
+#' @param ... Arguments passed to [graphics::plot()] when the image is plotted (`add =
 #'   FALSE`).
 #'
 #' @details

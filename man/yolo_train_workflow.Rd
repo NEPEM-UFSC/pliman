@@ -40,6 +40,7 @@ yolo_train_workflow(
   badge = FALSE,
   interactive = is.null(prompt) && base::interactive(),
   verbose = TRUE,
+  labels = NULL,
   ...
 )
 }
@@ -122,6 +123,13 @@ If \code{TRUE}, keeps the folder intact.}
 \item{interactive}{Logical. Whether to allow interactive clicking/refinement (default \code{interactive()}).}
 
 \item{verbose}{Logical. Whether to display informative progress messages (default \code{TRUE}).}
+
+\item{labels}{Optional existing labels for the sampled images: a folder (or a vector of
+files) of YOLO \code{.txt} label files named after the images (\code{img_01.jpg} ->
+\code{img_01.txt}; boxes or polygons, normalized). When given, the few-shot labeling step is
+skipped (\code{model_fewshot}, \code{prompt} and \code{interactive} are ignored) and the workflow starts
+from these labels: useful when a few images were already labeled in another tool or with
+\code{\link[=yolo_dataset_review]{yolo_dataset_review()}}. A sampled image without a label file aborts the call.}
 
 \item{...}{Additional arguments passed to \code{\link[=yolo_train]{yolo_train()}} (e.g., \code{scale = 0.35}, \code{degrees = 15}).}
 }

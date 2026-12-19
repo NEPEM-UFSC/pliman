@@ -4498,6 +4498,10 @@ yolo_dataset_to_segment <- function(data,
   dots <- list(...)
   if ("box_margin" %in% names(dots)) box_margin <- as.numeric(dots$box_margin[1])
   if ("margin" %in% names(dots)) box_margin <- as.numeric(dots$margin[1])
+  if ((is.null(out_dir) || !nzchar(out_dir)) && "output_dir" %in% names(dots) &&
+      is.character(dots$output_dir) && nzchar(dots$output_dir[1])) {
+    out_dir <- dots$output_dir[1]
+  }
   if (!is.null(dots$parallel) && isTRUE(dots$parallel)) {
     if (isTRUE(verbose)) {
       cli::cli_alert_info("The {.code parallel} argument has been removed because multi-process GPU execution causes DirectML VRAM contention and freezes. Processing sequentially with batched decoder for maximum speed and stability.")
@@ -4505,6 +4509,42 @@ yolo_dataset_to_segment <- function(data,
   }
   engine <- match.arg(engine)
   method <- match.arg(method)
+
+  # Resolve source/destination early so interactive overwrite/resume prompts
+  # happen in the console BEFORE dispatching a non-interactive RStudio job.
+  dir_path <- .yolo_get_dir(data)
+  if (!dir.exists(dir_path)) {
+    cli::cli_abort("Directory {.path {dir_path}} does not exist.")
+  }
+  if (is.null(out_dir) || !nzchar(out_dir)) {
+    out_dir <- paste0(dir_path, "_seg")
+  }
+  out_dir_norm <- normalizePath(out_dir, winslash = "/", mustWork = FALSE)
+
+  if (dir.exists(out_dir_norm) && !isTRUE(overwrite) && !isTRUE(resume)) {
+    if (interactive()) {
+      existing_lbls <- list.files(file.path(out_dir_norm, "labels"), pattern = "\\.txt$", recursive = TRUE)
+      cli::cli_alert_warning("Directory {.path {out_dir_norm}} already exists ({length(existing_lbls)} label file{?s} already present).")
+      ans <- utils::menu(
+        choices = c(
+          "Resume from existing output (skip already converted images)",
+          "Overwrite directory and restart from scratch",
+          "Cancel"
+        ),
+        title = "How would you like to proceed?"
+      )
+      if (ans == 1L) {
+        resume <- TRUE
+      } else if (ans == 2L) {
+        overwrite <- TRUE
+      } else {
+        cli::cli_alert_info("Conversion cancelled.")
+        return(invisible(NULL))
+      }
+    } else {
+      cli::cli_abort("Directory {.path {out_dir_norm}} already exists. Use {.code overwrite = TRUE} or {.code resume = TRUE}.")
+    }
+  }
 
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
@@ -4514,11 +4554,14 @@ yolo_dataset_to_segment <- function(data,
       mc <- match.call(expand.dots = TRUE)
       eval_env <- parent.frame()
       evaluated_args <- list()
-      arg_names <- setdiff(names(mc), c("", "as_job"))
+      arg_names <- setdiff(names(mc), c("", "as_job", "output_dir"))
       for (arg_name in arg_names) {
         arg_val <- tryCatch(eval(mc[[arg_name]], envir = eval_env), error = function(e) mc[[arg_name]])
         evaluated_args[[arg_name]] <- arg_val
       }
+      evaluated_args$out_dir <- out_dir_norm
+      evaluated_args$overwrite <- isTRUE(overwrite)
+      evaluated_args$resume <- isTRUE(resume)
       evaluated_args$as_job <- FALSE
 
       job_dir <- file.path(tempdir(), "yolo_jobs")
@@ -4568,34 +4611,23 @@ yolo_dataset_to_segment <- function(data,
       cli::cli_ul(c(
         "Job name: {.val {j_name}}",
         "Working directory: {.path {getwd()}}",
-        "Target dataset: {.val {target_name}}"
+        "Target dataset: {.val {target_name}}",
+        "Destination: {.path {out_dir_norm}}",
+        if (isTRUE(resume)) "Mode: Resume (skipping already converted images)" else if (isTRUE(overwrite)) "Mode: Overwrite" else NULL
       ))
       cli::cli_alert_info("Your R console is free! You can track progress in the {.strong Jobs} tab.")
       return(invisible(job_id))
     }
   }
 
-  dir_path <- .yolo_get_dir(data)
-  if (!dir.exists(dir_path)) {
-    cli::cli_abort("Directory {.path {dir_path}} does not exist.")
-  }
   task_curr <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
   if (is.null(classes) || length(classes) == 0L) {
     classes <- c("object")
   }
 
-  if (is.null(out_dir) || !nzchar(out_dir)) {
-    out_dir <- paste0(dir_path, "_seg")
-  }
-  out_dir_norm <- normalizePath(out_dir, winslash = "/", mustWork = FALSE)
-
-  if (dir.exists(out_dir_norm)) {
-    if (isTRUE(overwrite)) {
-      unlink(out_dir_norm, recursive = TRUE, force = TRUE)
-    } else if (!isTRUE(resume)) {
-      cli::cli_abort("Directory {.path {out_dir_norm}} already exists. Use {.code overwrite = TRUE} or {.code resume = TRUE}.")
-    }
+  if (dir.exists(out_dir_norm) && isTRUE(overwrite)) {
+    unlink(out_dir_norm, recursive = TRUE, force = TRUE)
   }
 
   # Discover splits

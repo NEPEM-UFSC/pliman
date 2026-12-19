@@ -69,6 +69,7 @@ yolo_dataset_export(
   max_prototypes = 8L,
   keep_memory = FALSE,
   negative_prototypes = TRUE,
+  revise_tiles = FALSE,
   ...
 )
 }
@@ -317,7 +318,14 @@ from clicked exemplars), \code{exemplar_clicks}, \code{resamples}, \code{propose
 proposed before any correction), \code{removed} and \code{added} (instances removed and
 boxes drawn in the review), \code{threshold_changes} and \code{final} (objects written to the
 label file). The review counters are filled for the interactive PerSAM mode; the
-other modes record \code{seconds}, \code{infer_sec} (non-interactive modes) and \code{final}.
+other modes record \code{seconds}, \code{infer_sec} (non-interactive modes) and \code{final}; with a
+YOLO model \code{proposed} is also filled (the boxes written), and the review is done later
+with \code{\link[=yolo_dataset_review]{yolo_dataset_review()}}.
+With a YOLO model (whatever \code{annotation_log}), every label line is also appended, with
+the confidence of its detection, to \code{proposals.csv} in \code{dir} (columns \code{session},
+\code{image}, \code{split}, \code{id}, \code{class_id}, \code{cx}, \code{cy}, \code{w}, \code{h}, \code{conf}, \code{threshold}); after a
+review, \code{\link[=yolo_dataset_proposals]{yolo_dataset_proposals()}} scores each reviewed image (true positives, false
+positives, missed objects) and \code{\link[=count_ppi]{count_ppi()}} estimates the total of all images.
 \code{start} and \code{end} give the wall-clock time of the image (seconds since 1970-01-01).
 Interactive SAM 3 also splits its time: \code{draw_sec} (drawing the exemplar boxes),
 \code{wait_sec} (part of \code{infer_sec} spent waiting for, and reading, the features of
@@ -375,6 +383,28 @@ on the image are not known yet.
 
 Set to \code{FALSE} for positive prototypes only (still taken from the mask interior).}
 
+\item{revise_tiles}{Labels each image part by part (\code{model = "persam"}, \code{"sam3"} or \code{"efficientsam3"}), for images with
+many small objects. These models see about 1000 x 1000 pixels, so on a large photo objects of a few tens of pixels
+are missed; each part is analysed at that full size. \code{FALSE} (default) uses the whole image; \code{TRUE} chooses the
+number of parts; \code{2} is a 2 x 2 grid and \code{c(3, 2)} is 3 columns by 2 rows (at most 4 per side).
+\itemize{
+\item With \code{TRUE} the first image is cut in 2 parts along its longest side (2 x 2 for usual photos); the next ones
+use 1 to 3 parts per side, according to the size of the objects accepted so far.
+\item In interactive sessions each part is shown enlarged and reviewed like an image, with the same commands. The
+exemplars marked on the first part are used on the others (for SAM 3 \code{memory_size} is then 3 by default, and
+the default \code{box_threshold} is 0.3 on these parts, where scores are lower), and SAM 3
+encodes the next parts in the background during the review. A dashed yellow line shows the limits of the part;
+an object belongs to the part that holds its centre.
+\item The dataset stores the whole images: the objects of all parts are put together in one label file per image, and
+an object found in two parts is kept once. Exemplar coordinates in \code{prompt} are pixels of the whole first image.
+\code{max_objects} and the size filters apply to the whole image.
+\item If you stop (\code{q}) before the last part, the labels made so far are saved with a warning; complete that image
+with \code{\link[=yolo_dataset_review]{yolo_dataset_review()}}.
+}
+
+The time grows with the number of parts and depends on the hardware. Objects larger than about half a part are
+cut, so leave it off for large objects.}
+
 \item{...}{Additional arguments passed directly to \code{\link[=analyze_objects]{analyze_objects()}} when
 \code{model = NULL} and \code{annotations = "auto"} (e.g. \code{index = "B"}, \code{watershed = TRUE}, \code{tolerance = 1}).
 For \code{model = "sam3"} or \code{"efficientsam3"}:
@@ -382,7 +412,7 @@ For \code{model = "sam3"} or \code{"efficientsam3"}:
 \item \code{double_click}: logical; two clicks on the same spot mark an exemplar with a point
 (default \code{getOption("pliman.sam3_double_click", FALSE)}).
 \item \code{memory_size}: number of exemplar crops carried to the next images (default
-\code{getOption("pliman.sam3_memory")}, else 0 in interactive sessions and 3 otherwise).
+\code{getOption("pliman.sam3_memory")}, else 0 in interactive sessions without \code{revise_tiles} and 3 otherwise).
 }}
 }
 \value{
@@ -447,14 +477,18 @@ when \code{prompt = NULL}), each image goes through three steps:
 \item \strong{Exemplars.} Draw a box around 1 to 5 typical objects (2 opposite corners
 per box) and press \code{<Esc>}. With \code{double_click = TRUE}, two clicks on the same
 spot mark an object with a point instead (boxes and points can be mixed). \code{<Esc>}
-with no exemplar uses the class name as the text prompt.
+with no exemplar asks first: \code{<Enter>} uses the class name as the text prompt,
+\code{z} enlarges an area (2 clicks) to draw the exemplars in it, \code{r} draws again.
 \item \strong{Proposals.} SAM 3 segments every instance of the concept on the image.
 \item \strong{Review.} \code{<Enter>} accepts; \code{r} removes false positives (they
 become negative exemplars); \code{e} adds missed objects with one click each (the SAM 3
 click decoder outlines each one from the image features already computed; SAM 2.1 only
 when the click decoder file is missing); \code{a} adds boxes drawn by hand; after
 \code{r}, \code{e} or \code{a} the image is re-segmented, so similar instances elsewhere
-are fixed too. \code{t 0.40} changes the score threshold (kept for the next images),
+are fixed too. \code{z} enlarges an area (2 clicks; \code{z off} shows the whole image;
+also in the PerSAM review and with \code{model = "manual"}, where drawing starts in the
+area right away; to zoom before the first box, press Esc first).
+\code{t 0.40} changes the score threshold (kept for the next images),
 \code{s} starts the image over, \code{skip} discards it and \code{q} finishes with the
 images already done. With \code{task = "segment"} the masks are shown as filled
 polygons without an outline, so the object's own edge stays visible; the label badges
@@ -535,7 +569,18 @@ yolo_dataset_export(
   double_click = TRUE
 )
 
-# 4. Classical Auto-Annotation with analyze_objects:
+# 4. Many small objects per photo: label each photo in enlarged parts. The exemplars
+# drawn on the first part are reused, and whole photos are saved in the dataset.
+yolo_dataset_export(
+  "capsulas_raw/",
+  model = "sam3",
+  class_names = "capsule",
+  dir = "dataset_capsulas_parts",
+  move = FALSE,
+  revise_tiles = TRUE
+)
+
+# 5. Classical Auto-Annotation with analyze_objects:
 yolo_dataset_export(
   "cafe_grains/",
   task = "segment",

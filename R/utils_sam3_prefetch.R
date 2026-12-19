@@ -20,6 +20,19 @@
 # with the memory as it was when they were queued (one photo older with the default
 # depth of 2); a photo queued before any memory existed is queued again once there is
 # one.
+#
+# yolo_dataset_review(model = "sam3") uses the same worker. There a job may be a part of the
+# photo (`crop`), encoded at the full input size, so small objects keep enough detail (see
+# utils_sam3_review.R).
+#
+# In yolo_dataset_review() the worker can also run the decoder ahead (a "detect" job): right
+# after encoding a part it searches it with the exemplars that part would use, so the boxes
+# of the next part are ready when the user presses <Enter>. Each search is identified by its
+# exemplars (.sam3_rv_key()); when the user changed the labels the next part uses as
+# exemplars, the keys differ and the search runs again in the interactive session, so the
+# result never differs from a search without this. options(pliman.sam3_predecode): "auto"
+# (default; on with the CPU or a GPU with >= 6 GB, where the worker can hold the decoder next
+# to the encoder), TRUE or FALSE.
 
 .sam3_pf <- new.env(parent = emptyenv())
 
@@ -43,9 +56,11 @@
 }
 
 # Encoder input of a photo, exactly as .run_sam3() builds it (photo, plus the exemplar
-# strip of `memory` when there is one).
-.sam3_pf_tensor <- function(path, memory = NULL, size = 1008L) {
+# strip of `memory` when there is one). `crop`: c(x1, x2, y1, y2), the part of the photo to
+# encode (pixels, x = width); NULL is the whole photo.
+.sam3_pf_tensor <- function(path, memory = NULL, size = 1008L, crop = NULL) {
   mat <- image_data(image_import(path))
+  if (!is.null(crop)) mat <- .sam3_crop(mat, crop)
   if (is.list(memory) && length(memory) > 0L) mat <- .sam3_canvas(mat, memory)$mat
   .preprocess_nchw(mat, target_size = size, mean = c(0.5, 0.5, 0.5), std = c(0.5, 0.5, 0.5),
                    letterbox = FALSE)
@@ -69,9 +84,14 @@
     return(FALSE)
   }
   if (length(cfg$options)) options(cfg$options)
+  # the graphs were checked by the interactive session: no download check here
+  try(assign("sam3_refreshed", TRUE, envir = get(".gpu_state", envir = ns)), silent = TRUE)
+  # a part is decoded right after it is encoded: keep a few parts' features
+  if (is.na(suppressWarnings(as.integer(Sys.getenv("PLIMAN_SAM3_CACHE", NA))))) Sys.setenv(PLIMAN_SAM3_CACHE = "4")
   lib <- get(".sam3_lib", envir = ns)(cfg$dev)
   save_fn <- get("sam3_vision_save_cpp", envir = ns)
   tensor_fn <- get(".sam3_pf_tensor", envir = ns)
+  decode_fn <- get(".sam3_pf_decode", envir = ns)
   parent_alive <- function() {
     isTRUE(tryCatch(ps::ps_is_running(ps::ps_handle(cfg$parent_pid)), error = function(e) TRUE))
   }
@@ -102,9 +122,23 @@
     jb <- tryCatch(readRDS(q[1]), error = function(e) NULL)
     unlink(q[1], force = TRUE)
     if (is.null(jb)) next
+    if (identical(jb$type, "detect")) {
+      # decoder ahead (yolo_dataset_review): list of .run_sam3() results, one per call
+      tryCatch({
+        t_start <- as.numeric(Sys.time())
+        res <- decode_fn(jb)
+        attr(res, "sec") <- c(start = t_start, end = as.numeric(Sys.time()))
+        tmp <- paste0(jb$file, ".tmp")
+        saveRDS(res, tmp, compress = FALSE)
+        if (!file.rename(tmp, jb$file)) stop("could not rename ", tmp)
+      }, error = function(e) {
+        try(writeLines(conditionMessage(e), paste0(jb$file, ".err")), silent = TRUE)
+      })
+      next
+    }
     tryCatch({
       t_start <- as.numeric(Sys.time())
-      tensor <- if (!is.null(jb$tensor)) jb$tensor else tensor_fn(jb$path, jb$memory, cfg$size)
+      tensor <- if (!is.null(jb$tensor)) jb$tensor else tensor_fn(jb$path, jb$memory, cfg$size, jb$crop)
       tmp <- paste0(jb$file, ".tmp")
       r <- save_fn(tensor, cfg$size, cfg$size, cfg$vision, lib, tmp,
                    0L, isTRUE(cfg$use_gpu), as.integer(cfg$device_id))
@@ -170,6 +204,11 @@
   .sam3_pf$spec <- list()
   .sam3_pf$next_id <- 0L
   .sam3_pf$hint <- NULL
+  .sam3_pf$dec <- list()
+  .sam3_pf$dec_tile <- list()
+  .sam3_pf$dec_res <- list()
+  .sam3_pf$predecode <- .sam3_pf_predecode_auto(use_gpu, device_id)
+  .sam3_pf$load_noted <- FALSE
   .sam3_pf$active <- TRUE
   if (isTRUE(verbose)) {
     cli::cli_alert_info(paste0(
@@ -178,6 +217,121 @@
       " while you review ({.code options(pliman.sam3_prefetch = FALSE)} turns it off)."))
   }
   TRUE
+}
+
+# Decoder ahead (yolo_dataset_review): options(pliman.sam3_predecode) TRUE / FALSE, or "auto"
+# (default): on with the CPU, and with a GPU of at least 6 GB (on smaller cards the decoder of
+# the worker and the one of the interactive session (clicks, `x`) do not fit next to the
+# encoder).
+.sam3_pf_predecode_auto <- function(use_gpu, device_id = -1) {
+  o <- getOption("pliman.sam3_predecode", "auto")
+  if (isTRUE(o) || isFALSE(o)) return(o)
+  if (!isTRUE(use_gpu)) return(TRUE)
+  g <- .gpu_info_cached()
+  mb <- if (is.list(g) && isTRUE(g$available) && length(g$vram_mb)) {
+    i <- match(device_id, g$device_id)
+    if (is.na(i)) max(g$vram_mb) else g$vram_mb[i]
+  } else NA_real_
+  isTRUE(mb >= 6000)
+}
+
+.sam3_pf_predecode <- function() .sam3_pf_active() && isTRUE(.sam3_pf$predecode)
+
+# In the worker: runs the searches of a "detect" job on the part it describes, exactly as
+# .sam3_rv_detect() would (same encoder input; the features are usually still in the cache).
+.sam3_pf_decode <- function(jb) {
+  mat <- image_data(image_import(jb$path))
+  if (!is.null(jb$crop)) mat <- .sam3_crop(mat, jb$crop)
+  sb <- matrix(numeric(0), ncol = 4)
+  if (length(jb$memory)) {
+    cv <- .sam3_canvas(mat, jb$memory)
+    mat <- cv$mat
+    sb <- cv$boxes
+  }
+  lapply(jb$calls, function(cl) {
+    ex <- if (isTRUE(cl$strip)) sb[jb$strip_cls == cl$cid, , drop = FALSE] else cl$ex
+    ex <- unname(as.matrix(ex))
+    .run_sam3(mat, prompt = cl$txt,
+              boxes = if (nrow(ex)) data.frame(xmin = ex[, 1], ymin = ex[, 2], xmax = ex[, 3], ymax = ex[, 4]) else NULL,
+              conf_threshold = jb$floor, mask = jb$mask, label = "object",
+              engine = jb$engine, device_id = jb$device_id, verbose = FALSE, variant = jb$variant)
+  })
+}
+
+# Queues a "detect" job for photo `k` (searches `keys`, one per call of `job$calls`). `tile`
+# names the part: a job of the same part still in the queue with other keys is dropped.
+.sam3_pf_submit_decode <- function(k, tile, keys, job) {
+  if (!.sam3_pf_predecode() || !length(keys)) return(invisible(NULL))
+  have <- vapply(keys, function(kk) {
+    m <- .sam3_pf$dec[[kk]]
+    !is.null(m) && !is.null(.sam3_pf$jobs[[m$id]])
+  }, logical(1))
+  if (all(have)) return(invisible(NULL))
+  tk <- paste(k, tile)
+  old <- .sam3_pf$dec_tile[[tk]]
+  if (!is.null(old) && !is.null(.sam3_pf$jobs[[old]]) && file.exists(.sam3_pf$jobs[[old]]$queue_file)) {
+    .sam3_pf_cancel(old)
+  }
+  .sam3_pf$next_id <- .sam3_pf$next_id + 1L
+  id <- sprintf("j%06d", .sam3_pf$next_id)
+  job$type <- "detect"
+  job$id <- id
+  job$file <- file.path(.sam3_pf$dir, paste0(id, ".rds"))
+  qname <- file.path(.sam3_pf$cfg$queue, paste0("5_", id, ".rds"))
+  tmp <- paste0(qname, ".part")
+  ok <- tryCatch({
+    saveRDS(job, tmp, compress = FALSE)
+    file.rename(tmp, qname)
+  }, error = function(e) FALSE)
+  if (!isTRUE(ok)) return(invisible(NULL))
+  .sam3_pf$jobs[[id]] <- list(id = id, image = k, file = job$file, queue_file = qname,
+                              status = "sent", type = "detect")
+  for (i in seq_along(keys)) .sam3_pf$dec[[keys[i]]] <- list(id = id, i = i)
+  .sam3_pf$dec_tile[[tk]] <- id
+  invisible(id)
+}
+
+# Result of search `key` from the worker (waiting for it when it is queued or running), or
+# NULL when there is none or it failed: the caller then runs the search itself.
+.sam3_pf_decoded <- function(key, timeout = 300) {
+  if (!.sam3_pf_active()) return(NULL)
+  m <- .sam3_pf$dec[[key]]
+  if (is.null(m)) return(NULL)
+  jb <- .sam3_pf$jobs[[m$id]]
+  if (is.null(jb)) return(NULL)
+  res <- .sam3_pf$dec_res[[m$id]]
+  if (is.null(res)) {
+    q <- jb$queue_file
+    if (startsWith(basename(q), "5_") && file.exists(q)) {
+      q1 <- file.path(dirname(q), sub("^5_", "1_", basename(q)))
+      if (isTRUE(suppressWarnings(file.rename(q, q1)))) .sam3_pf$jobs[[m$id]]$queue_file <- q1
+    }
+    t0 <- Sys.time()
+    last_alive <- t0
+    beat <- 0
+    repeat {
+      if (file.exists(jb$file)) break
+      if (file.exists(paste0(jb$file, ".err"))) {
+        .sam3_pf_cancel(m$id)
+        return(NULL)
+      }
+      now <- Sys.time()
+      if (as.numeric(difftime(now, last_alive, units = "secs")) > 1) {
+        if (!.sam3_pf_alive()) return(NULL)
+        last_alive <- now
+      }
+      waited <- as.numeric(difftime(now, t0, units = "secs"))
+      if (waited > timeout) return(NULL)
+      beat <- .sam3_pf_heartbeat(waited, beat, "searching")
+      Sys.sleep(0.02)
+    }
+    res <- tryCatch(readRDS(jb$file), error = function(e) NULL)
+    if (is.null(res)) return(NULL)
+    unlink(jb$file, force = TRUE)
+    .sam3_pf$jobs[[m$id]]$status <- "loaded"
+    .sam3_pf$dec_res[[m$id]] <- res
+  }
+  if (m$i > length(res)) NULL else res[[m$i]]
 }
 
 .sam3_pf_stop <- function() {
@@ -198,8 +352,17 @@
 .sam3_pf_busy <- function(on = TRUE) {
   if (!.sam3_pf_active() || is.null(.sam3_pf$cfg$busy_file)) return(FALSE)
   f <- .sam3_pf$cfg$busy_file
-  if (isTRUE(on)) isTRUE(tryCatch(file.create(f, showWarnings = FALSE), error = function(e) FALSE))
-  else { unlink(f, force = TRUE); FALSE }
+  # calls nest: the file goes away with the last of them
+  n <- if (is.null(.sam3_pf$busy_n)) 0L else .sam3_pf$busy_n
+  if (isTRUE(on)) {
+    ok <- isTRUE(tryCatch(file.create(f, showWarnings = FALSE), error = function(e) FALSE))
+    if (ok) .sam3_pf$busy_n <- n + 1L
+    ok
+  } else {
+    .sam3_pf$busy_n <- max(0L, n - 1L)
+    if (.sam3_pf$busy_n == 0L) unlink(f, force = TRUE)
+    FALSE
+  }
 }
 
 # Turns the background encoder off after a failure; the interactive session encodes again.
@@ -231,10 +394,10 @@
 }
 
 .sam3_pf_submit <- function(path = NULL, memory = NULL, tensor = NULL, image = NA_integer_,
-                            urgent = FALSE) {
+                            urgent = FALSE, crop = NULL) {
   .sam3_pf$next_id <- .sam3_pf$next_id + 1L
   id <- sprintf("j%06d", .sam3_pf$next_id)
-  jb <- list(id = id, path = path, memory = memory, tensor = tensor,
+  jb <- list(id = id, path = path, memory = memory, tensor = tensor, crop = crop,
              file = file.path(.sam3_pf$dir, paste0(id, ".s3f")))
   qname <- file.path(.sam3_pf$cfg$queue, paste0(if (isTRUE(urgent)) "1_" else "5_", id, ".rds"))
   tmp <- paste0(qname, ".part")
@@ -255,13 +418,16 @@
   if (file.exists(jb$queue_file)) unlink(jb$queue_file, force = TRUE)
   unlink(c(jb$file, paste0(jb$file, c(".err", ".time"))), force = TRUE)
   .sam3_pf$jobs[[id]] <- NULL
+  .sam3_pf$dec_res[[id]] <- NULL
   invisible(NULL)
 }
 
 # Queues photo `k` (file `path`) for class `cl` with the exemplar `memory` of that class.
 # Classes without memory share one job per photo. A job queued with no memory is queued
 # again once the class has one (the old job is dropped if it has not started).
-.sam3_pf_request <- function(k, cl, path, memory = NULL) {
+# With `crop` the job encodes that part of the photo and `cl` names the part; `urgent` puts
+# it ahead of the photos queued for later.
+.sam3_pf_request <- function(k, cl, path, memory = NULL, crop = NULL, urgent = FALSE) {
   if (!.sam3_pf_active() || !is.character(path) || !file.exists(path)) return(invisible(NULL))
   key <- paste(k, cl)
   has_mem <- is.list(memory) && length(memory) > 0L
@@ -275,12 +441,15 @@
   id <- NULL
   if (!has_mem) {
     for (s in .sam3_pf$spec) {
-      if (identical(s$image, k) && !s$has_mem && !is.null(.sam3_pf$jobs[[s$id]])) { id <- s$id; break }
+      if (identical(s$image, k) && !s$has_mem && identical(s$crop, crop) &&
+          !is.null(.sam3_pf$jobs[[s$id]])) { id <- s$id; break }
     }
   }
-  if (is.null(id)) id <- .sam3_pf_submit(path = path, memory = if (has_mem) memory else NULL, image = k)
+  if (is.null(id)) id <- .sam3_pf_submit(path = path, memory = if (has_mem) memory else NULL, image = k,
+                                         urgent = urgent, crop = crop)
   if (is.null(id)) return(invisible(NULL))
-  .sam3_pf$spec[[key]] <- list(id = id, image = k, has_mem = has_mem, memory = if (has_mem) memory else NULL)
+  .sam3_pf$spec[[key]] <- list(id = id, image = k, has_mem = has_mem, memory = if (has_mem) memory else NULL,
+                              crop = crop)
   invisible(id)
 }
 
@@ -308,12 +477,63 @@
   invisible(NULL)
 }
 
+# Drops the jobs, queue entries and files of all photos but `ks`.
+.sam3_pf_forget_except <- function(ks) {
+  if (!.sam3_pf_active()) return(invisible(NULL))
+  for (id in names(.sam3_pf$jobs)) {
+    im <- .sam3_pf$jobs[[id]]$image
+    if (!is.na(im) && !im %in% ks) .sam3_pf_cancel(id)
+  }
+  .sam3_pf$spec <- Filter(function(s) s$image %in% ks, .sam3_pf$spec)
+  invisible(NULL)
+}
+
+# Drops every job of photo `k` (encodings and searches): its parts changed (editor command
+# `tiles`), so the jobs, named by part, would hand out the features of the old parts.
+.sam3_pf_forget_photo <- function(k) {
+  if (!.sam3_pf_active()) return(invisible(NULL))
+  same <- function(im) length(im) == 1L && !is.na(im) && identical(as.character(im), as.character(k))
+  for (id in names(.sam3_pf$jobs)) if (same(.sam3_pf$jobs[[id]]$image)) .sam3_pf_cancel(id)
+  .sam3_pf$spec <- Filter(function(s) !same(s$image), .sam3_pf$spec)
+  invisible(NULL)   # searches ahead (.sam3_pf$dec) point to cancelled jobs: read as missing
+}
+
+# Waits for the jobs of photo `k` that are still in the queue or running (`cl`: only those
+# parts). `progress(done, total)` is called before each wait.
+.sam3_pf_wait_photo <- function(k, progress = NULL, cl = NULL) {
+  if (!.sam3_pf_active()) return(invisible(FALSE))
+  # encoder jobs only (the decoder jobs are awaited by .sam3_pf_decoded())
+  ids <- names(Filter(function(j) identical(j$image, k) && identical(j$status, "sent") &&
+                        !identical(j$type, "detect"), .sam3_pf$jobs))
+  if (!is.null(cl)) {
+    ids <- intersect(ids, unlist(lapply(paste(k, cl), function(s) .sam3_pf$spec[[s]]$id)))
+  }
+  # a job somebody waits for goes ahead of the queue
+  for (id in ids) {
+    q <- .sam3_pf$jobs[[id]]$queue_file
+    if (startsWith(basename(q), "5_") && file.exists(q)) {
+      q1 <- file.path(dirname(q), sub("^5_", "1_", basename(q)))
+      if (isTRUE(suppressWarnings(file.rename(q, q1)))) .sam3_pf$jobs[[id]]$queue_file <- q1
+    }
+  }
+  t0 <- Sys.time()
+  for (i in seq_along(ids)) {
+    if (!is.null(progress) && !file.exists(.sam3_pf$jobs[[ids[i]]]$file)) progress(i, length(ids))
+    if (!isTRUE(.sam3_pf_wait(ids[i], quiet = !is.null(progress))) || !.sam3_pf_active()) break
+  }
+  if (.sam3_pf_active()) {
+    .sam3_pf$wait_acc <- .sam3_pf_wait_total() + as.numeric(difftime(Sys.time(), t0, units = "secs"))
+  }
+  invisible(TRUE)
+}
+
 # Waits for job `id`; TRUE when its file is ready.
-.sam3_pf_wait <- function(id, timeout = 900) {
+.sam3_pf_wait <- function(id, timeout = 900, quiet = FALSE) {
   jb <- .sam3_pf$jobs[[id]]
   if (is.null(jb)) return(FALSE)
   t0 <- Sys.time()
   told <- FALSE
+  beat <- 0
   last_alive <- t0
   repeat {
     if (file.exists(jb$file)) return(TRUE)
@@ -327,10 +547,11 @@
       last_alive <- now
     }
     waited <- as.numeric(difftime(now, t0, units = "secs"))
-    if (!told && waited > 1.5) {
+    if (!told && !isTRUE(quiet) && waited > 1.5) {
       cli::cli_alert_info("Waiting for the background SAM 3 encoder...")
       told <- TRUE
     }
+    beat <- .sam3_pf_heartbeat(waited, beat)
     if (waited > timeout) return(.sam3_pf_fail("no answer after 15 minutes"))
     Sys.sleep(0.05)
   }
@@ -369,7 +590,7 @@
 # 1970 (NA when photo k was not encoded in the background).
 .sam3_pf_encode_info <- function(k) {
   e <- .sam3_pf$enc
-  e <- if (is.null(e)) NULL else e[e$image == k, , drop = FALSE]
+  e <- if (is.null(e)) NULL else e[e$image %in% k, , drop = FALSE]
   if (is.null(e) || !nrow(e)) return(list(sec = NA_real_, start = NA_real_, end = NA_real_))
   list(sec = sum(e$end - e$start), start = min(e$start), end = max(e$end))
 }
@@ -407,7 +628,7 @@
       jb <- .sam3_pf$jobs[[id]]
       if (!.sam3_pf_active()) return(FALSE)
       if (is.null(jb) || !identical(jb$image, h$k) || identical(jb$status, "loaded") ||
-          !file.exists(jb$file)) next
+          identical(jb$type, "detect") || !file.exists(jb$file)) next
       if (.sam3_pf_load(id, vision_path) && cached()) return(.sam3_pf_used(id))
     }
   }
@@ -417,4 +638,19 @@
                         image = if (!is.null(h)) h$k else NA_integer_, urgent = TRUE)
   if (is.null(id)) return(FALSE)
   .sam3_pf_wait(id) && .sam3_pf_load(id, vision_path) && cached() && .sam3_pf_used(id)
+}
+
+# While the session waits for the background process: a line after 8 s and then every
+# 15 s, so a long wait (the first image, when the process also loads the encoder on the GPU,
+# or a slow CPU) is not taken for a freeze. `last`: seconds of the last line (0: none yet).
+.sam3_pf_heartbeat <- function(waited, last, what = "encoding") {
+  if (waited < 8 || (last > 0 && waited - last < 15)) return(last)
+  # the note on loading the encoder: once per background process, before anything was encoded
+  first <- (is.null(.sam3_pf$enc) || !nrow(.sam3_pf$enc)) && !isTRUE(.sam3_pf$load_noted)
+  if (first) .sam3_pf$load_noted <- TRUE
+  cli::cli_alert_info(paste0(
+    "SAM 3: the background process is still ", what, " (", round(waited), " s)",
+    if (first) "; the first image also loads the encoder, which can take a minute or more on smaller GPUs and on the CPU" else "",
+    "..."))
+  waited
 }

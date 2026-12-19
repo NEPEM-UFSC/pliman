@@ -735,3 +735,148 @@ test_that("image_segment_dl() passes double_click to the SAM 3 drawing", {
   # and stays out of the graphical parameters
   expect_false("double_click" %in% names(pliman:::.filter_plot_dots(list(double_click = TRUE, lwd = 2))))
 })
+
+test_that("SAM 3 searches ahead: queued once per set of exemplars, read back, replaced", {
+  pf <- pliman:::.sam3_pf
+  on.exit(pliman:::.sam3_pf_reset(), add = TRUE)
+  folder <- withr::local_tempdir()
+  queue <- file.path(folder, "queue")
+  dir.create(queue)
+  pf$active <- TRUE
+  pf$predecode <- TRUE
+  pf$dir <- folder
+  pf$cfg <- list(queue = queue, fatal_file = file.path(folder, "fatal"))
+  pf$jobs <- list(); pf$spec <- list(); pf$dec <- list(); pf$dec_tile <- list(); pf$dec_res <- list()
+  pf$next_id <- 0L
+  job <- list(path = "a.png", calls = list(list(cid = 0L), list(cid = 1L)))
+  id <- pliman:::.sam3_pf_submit_decode(3, "t2", c("k1", "k2"), job)
+  expect_length(list.files(queue, pattern = "^5_.*\\.rds$"), 1L)
+  q <- readRDS(pf$jobs[[id]]$queue_file)
+  expect_identical(q$type, "detect")
+  # the same exemplars: not queued again
+  expect_null(pliman:::.sam3_pf_submit_decode(3, "t2", c("k1", "k2"), job))
+  # other exemplars for the same part: the job not started yet is replaced
+  id2 <- pliman:::.sam3_pf_submit_decode(3, "t2", c("k3"), job)
+  expect_null(pf$jobs[[id]])
+  expect_length(list.files(queue, pattern = "\\.rds$"), 1L)
+  # the worker's result is read back (the job awaited goes ahead of the queue)
+  saveRDS(list(list(boxes = data.frame(xmin = 1), contours = list())), pf$jobs[[id2]]$file)
+  local_mocked_bindings(.sam3_pf_alive = function() TRUE)
+  r <- pliman:::.sam3_pf_decoded("k3")
+  expect_equal(r$boxes$xmin, 1)
+  expect_true(file.exists(file.path(queue, paste0("1_", id2, ".rds"))))
+  expect_equal(pliman:::.sam3_pf_decoded("k3")$boxes$xmin, 1)   # kept in memory
+  expect_null(pliman:::.sam3_pf_decoded("unknown"))
+  # a failed search is not used (the caller runs it) and does not stop the encoder
+  id3 <- pliman:::.sam3_pf_submit_decode(4, "t1", "k4", job)
+  writeLines("boom", paste0(pf$jobs[[id3]]$file, ".err"))
+  expect_null(pliman:::.sam3_pf_decoded("k4"))
+  expect_true(pliman:::.sam3_pf_active())
+  # photos left behind take their searches with them
+  pliman:::.sam3_pf_forget_except(4)
+  expect_null(pf$jobs[[id2]])
+  # nothing is queued when the searches ahead are off
+  pf$predecode <- FALSE
+  expect_null(pliman:::.sam3_pf_submit_decode(5, "t1", "k5", job))
+})
+
+test_that("a photo whose parts changed loses its encodings and searches, the others keep theirs", {
+  pf <- pliman:::.sam3_pf
+  on.exit(pliman:::.sam3_pf_reset(), add = TRUE)
+  folder <- withr::local_tempdir()
+  queue <- file.path(folder, "queue")
+  dir.create(queue)
+  pf$active <- TRUE
+  pf$predecode <- TRUE
+  pf$dir <- folder
+  pf$cfg <- list(queue = queue, fatal_file = file.path(folder, "fatal"))
+  pf$jobs <- list(); pf$spec <- list(); pf$dec <- list(); pf$dec_tile <- list(); pf$dec_res <- list()
+  pf$next_id <- 0L
+  job <- list(path = "a.png", calls = list(list(cid = 0L)))
+  d3 <- pliman:::.sam3_pf_submit_decode(3, "t1", "k31", job)
+  d4 <- pliman:::.sam3_pf_submit_decode(4, "t1", "k41", job)
+  pf$jobs$e3 <- list(id = "e3", image = 3, file = file.path(folder, "e3.rds"),
+                     queue_file = file.path(queue, "5_e3.rds"), status = "sent")
+  pf$spec[["3 t1"]] <- list(id = "e3", image = 3, has_mem = FALSE, crop = c(1, 10, 1, 10))
+  pf$spec[["4 t1"]] <- list(id = "e4", image = 4, has_mem = FALSE, crop = c(1, 10, 1, 10))
+  pliman:::.sam3_pf_forget_photo(3)
+  expect_null(pf$jobs$e3)
+  expect_null(pf$jobs[[d3]])
+  expect_null(pf$spec[["3 t1"]])
+  expect_false(is.null(pf$jobs[[d4]]))
+  expect_false(is.null(pf$spec[["4 t1"]]))
+  expect_length(list.files(queue, pattern = "\\.rds$"), 1L)
+})
+
+test_that("pick queues the parts of the photo again, the part on screen first", {
+  pf <- pliman:::.sam3_pf
+  on.exit(pliman:::.sam3_pf_reset(), add = TRUE)
+  withr::local_envvar(PLIMAN_SAM3_CACHE = "2")
+  folder <- withr::local_tempdir()
+  queue <- file.path(folder, "queue")
+  dir.create(queue)
+  img <- file.path(folder, "a.png")
+  writeLines("x", img)
+  pf$active <- TRUE
+  pf$dir <- folder
+  pf$cfg <- list(queue = queue, fatal_file = file.path(folder, "fatal"))
+  pf$jobs <- list(); pf$spec <- list(); pf$next_id <- 0L
+  rv <- new.env()
+  tl <- lapply(1:4, function(j) list(crop = c(j, j + 10, 1, 10), strip = if (j > 1) list(matrix(0, 2, 2)) else list()))
+  rv$plans <- list("7" = list(tiles = tl))
+  pliman:::.sam3_rv_requeue(rv, 7, img, first = 3L)
+  q <- list.files(queue, pattern = "\\.rds$")
+  expect_length(q, 4L)
+  expect_equal(sum(startsWith(q, "1_")), 1L)            # only the part on screen is urgent
+  expect_equal(pf$spec[["7 t3"]]$id, pf$jobs[[sub("^1_(.*)\\.rds$", "\\1", q[startsWith(q, "1_")])]]$id)
+  expect_equal(Sys.getenv("PLIMAN_SAM3_CACHE"), "5")    # room for every part
+  # nothing to do without a plan or without the background process
+  pliman:::.sam3_rv_requeue(rv, 8, img)
+  expect_length(list.files(queue, pattern = "\\.rds$"), 4L)
+})
+
+test_that("the SAM 3 worker runs a search job and writes its results", {
+  folder <- withr::local_tempdir()
+  queue <- file.path(folder, "queue")
+  dir.create(queue)
+  stop_file <- file.path(folder, "stop")
+  out <- file.path(folder, "j.rds")
+  saveRDS(list(id = "j", type = "detect", file = out), file.path(queue, "1_j000001.rds"))
+  cfg <- list(vision = "v.onnx", dev = "cpu", use_gpu = FALSE, device_id = -1L, size = 8L,
+              options = list(), queue = queue, stop_file = stop_file,
+              ready_file = file.path(folder, "ready"), fatal_file = file.path(folder, "fatal"),
+              parent_pid = Sys.getpid())
+  testthat::local_mocked_bindings(
+    .sam3_lib = function(...) "lib",
+    .sam3_pf_decode = function(jb) { writeLines("stop", stop_file); list(list(boxes = data.frame(xmin = 7))) },
+    .package = "pliman")
+  expect_true(pliman:::.sam3_pf_loop(cfg))
+  r <- readRDS(out)
+  expect_equal(r[[1]]$boxes$xmin, 7)
+  expect_named(attr(r, "sec"), c("start", "end"))
+})
+
+test_that("searches ahead follow the option and the GPU memory", {
+  withr::local_options(pliman.sam3_predecode = NULL)
+  expect_true(pliman:::.sam3_pf_predecode_auto(FALSE))
+  local_mocked_bindings(.gpu_info_cached = function() list(available = TRUE, device_id = 0L, vram_mb = 4096))
+  expect_false(pliman:::.sam3_pf_predecode_auto(TRUE, 0L))
+  local_mocked_bindings(.gpu_info_cached = function() list(available = TRUE, device_id = 0L, vram_mb = 8188))
+  expect_true(pliman:::.sam3_pf_predecode_auto(TRUE, 0L))
+  withr::local_options(pliman.sam3_predecode = FALSE)
+  expect_false(pliman:::.sam3_pf_predecode_auto(TRUE, 0L))
+  withr::local_options(pliman.sam3_predecode = TRUE)
+  expect_true(pliman:::.sam3_pf_predecode_auto(TRUE, 0L))
+})
+
+test_that("a long wait for the background process is reported every 15 s", {
+  on.exit(pliman:::.sam3_pf_reset(), add = TRUE)
+  expect_equal(pliman:::.sam3_pf_heartbeat(3, 0), 0)            # quiet at first
+  expect_message(b <- pliman:::.sam3_pf_heartbeat(9, 0), "loads the encoder")
+  expect_equal(b, 9)
+  expect_silent(expect_equal(pliman:::.sam3_pf_heartbeat(20, 9), 9))
+  expect_message(expect_equal(pliman:::.sam3_pf_heartbeat(25, 9), 25), "25 s")
+  # the note on loading the encoder is not repeated in the wait for the next part
+  expect_message(m <- pliman:::.sam3_pf_heartbeat(9, 0), "still encoding")
+  expect_false(any(grepl("loads the encoder", testthat::capture_messages(pliman:::.sam3_pf_heartbeat(9, 0)))))
+})

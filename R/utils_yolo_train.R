@@ -210,14 +210,18 @@
 #'   \item \strong{Exemplars.} Draw a box around 1 to 5 typical objects (2 opposite corners
 #'     per box) and press \code{<Esc>}. With \code{double_click = TRUE}, two clicks on the same
 #'     spot mark an object with a point instead (boxes and points can be mixed). \code{<Esc>}
-#'     with no exemplar uses the class name as the text prompt.
+#'     with no exemplar asks first: \code{<Enter>} uses the class name as the text prompt,
+#'     \code{z} enlarges an area (2 clicks) to draw the exemplars in it, \code{r} draws again.
 #'   \item \strong{Proposals.} SAM 3 segments every instance of the concept on the image.
 #'   \item \strong{Review.} \code{<Enter>} accepts; \code{r} removes false positives (they
 #'     become negative exemplars); \code{e} adds missed objects with one click each (the SAM 3
 #'     click decoder outlines each one from the image features already computed; SAM 2.1 only
 #'     when the click decoder file is missing); \code{a} adds boxes drawn by hand; after
 #'     \code{r}, \code{e} or \code{a} the image is re-segmented, so similar instances elsewhere
-#'     are fixed too. \code{t 0.40} changes the score threshold (kept for the next images),
+#'     are fixed too. \code{z} enlarges an area (2 clicks; \code{z off} shows the whole image;
+#'     also in the PerSAM review and with \code{model = "manual"}, where drawing starts in the
+#'     area right away; to zoom before the first box, press Esc first).
+#'     \code{t 0.40} changes the score threshold (kept for the next images),
 #'     \code{s} starts the image over, \code{skip} discards it and \code{q} finishes with the
 #'     images already done. With \code{task = "segment"} the masks are shown as filled
 #'     polygons without an outline, so the object's own edge stays visible; the label badges
@@ -442,7 +446,14 @@
 #'   proposed before any correction), `removed` and `added` (instances removed and
 #'   boxes drawn in the review), `threshold_changes` and `final` (objects written to the
 #'   label file). The review counters are filled for the interactive PerSAM mode; the
-#'   other modes record `seconds`, `infer_sec` (non-interactive modes) and `final`.
+#'   other modes record `seconds`, `infer_sec` (non-interactive modes) and `final`; with a
+#'   YOLO model `proposed` is also filled (the boxes written), and the review is done later
+#'   with [yolo_dataset_review()].
+#'   With a YOLO model (whatever `annotation_log`), every label line is also appended, with
+#'   the confidence of its detection, to `proposals.csv` in `dir` (columns `session`,
+#'   `image`, `split`, `id`, `class_id`, `cx`, `cy`, `w`, `h`, `conf`, `threshold`); after a
+#'   review, [yolo_dataset_proposals()] scores each reviewed image (true positives, false
+#'   positives, missed objects) and [count_ppi()] estimates the total of all images.
 #'   `start` and `end` give the wall-clock time of the image (seconds since 1970-01-01).
 #'   Interactive SAM 3 also splits its time: `draw_sec` (drawing the exemplar boxes),
 #'   `wait_sec` (part of `infer_sec` spent waiting for, and reading, the features of
@@ -494,13 +505,32 @@
 #'   * A negative nearly identical to a positive prototype (cosine >= 0.95) is dropped.
 #'
 #'   Set to `FALSE` for positive prototypes only (still taken from the mask interior).
+#' @param revise_tiles Labels each image part by part (`model = "persam"`, `"sam3"` or `"efficientsam3"`), for images with
+#'   many small objects. These models see about 1000 x 1000 pixels, so on a large photo objects of a few tens of pixels
+#'   are missed; each part is analysed at that full size. `FALSE` (default) uses the whole image; `TRUE` chooses the
+#'   number of parts; `2` is a 2 x 2 grid and `c(3, 2)` is 3 columns by 2 rows (at most 4 per side).
+#'   * With `TRUE` the first image is cut in 2 parts along its longest side (2 x 2 for usual photos); the next ones
+#'     use 1 to 3 parts per side, according to the size of the objects accepted so far.
+#'   * In interactive sessions each part is shown enlarged and reviewed like an image, with the same commands. The
+#'     exemplars marked on the first part are used on the others (for SAM 3 `memory_size` is then 3 by default, and
+#'     the default `box_threshold` is 0.3 on these parts, where scores are lower), and SAM 3
+#'     encodes the next parts in the background during the review. A dashed yellow line shows the limits of the part;
+#'     an object belongs to the part that holds its centre.
+#'   * The dataset stores the whole images: the objects of all parts are put together in one label file per image, and
+#'     an object found in two parts is kept once. Exemplar coordinates in `prompt` are pixels of the whole first image.
+#'     `max_objects` and the size filters apply to the whole image.
+#'   * If you stop (`q`) before the last part, the labels made so far are saved with a warning; complete that image
+#'     with [yolo_dataset_review()].
+#'
+#'   The time grows with the number of parts and depends on the hardware. Objects larger than about half a part are
+#'   cut, so leave it off for large objects.
 #' @param ... Additional arguments passed directly to [analyze_objects()] when
 #'   `model = NULL` and `annotations = "auto"` (e.g. `index = "B"`, `watershed = TRUE`, `tolerance = 1`).
 #'   For `model = "sam3"` or `"efficientsam3"`:
 #'   * `double_click`: logical; two clicks on the same spot mark an exemplar with a point
 #'     (default `getOption("pliman.sam3_double_click", FALSE)`).
 #'   * `memory_size`: number of exemplar crops carried to the next images (default
-#'     `getOption("pliman.sam3_memory")`, else 0 in interactive sessions and 3 otherwise).
+#'     `getOption("pliman.sam3_memory")`, else 0 in interactive sessions without `revise_tiles` and 3 otherwise).
 #'
 #' @return An invisible list containing:
 #'   * `dir`: Root directory of the dataset.
@@ -550,7 +580,18 @@
 #'   double_click = TRUE
 #' )
 #'
-#' # 4. Classical Auto-Annotation with analyze_objects:
+#' # 4. Many small objects per photo: label each photo in enlarged parts. The exemplars
+#' # drawn on the first part are reused, and whole photos are saved in the dataset.
+#' yolo_dataset_export(
+#'   "capsulas_raw/",
+#'   model = "sam3",
+#'   class_names = "capsule",
+#'   dir = "dataset_capsulas_parts",
+#'   move = FALSE,
+#'   revise_tiles = TRUE
+#' )
+#'
+#' # 5. Classical Auto-Annotation with analyze_objects:
 #' yolo_dataset_export(
 #'   "cafe_grains/",
 #'   task = "segment",
@@ -621,8 +662,10 @@ yolo_dataset_export <- function(img,
                                 max_prototypes = 8L,
                                 keep_memory = FALSE,
                                 negative_prototypes = TRUE,
+                                revise_tiles = FALSE,
                                 ...) {
   dots <- list(...)
+  tile_opt <- .tile_option(revise_tiles)
   if ("as_job" %in% names(dots)) as_job <- isTRUE(dots$as_job)
   max_prototypes <- max(1L, as.integer(max_prototypes[1]))
   keep_memory <- isTRUE(keep_memory)
@@ -877,8 +920,13 @@ yolo_dataset_export <- function(img,
   is_grounded_sam <- !is_manual && m_lower %in% c("grounded-sam", "grounded_sam")
   sam3_variant <- if (!is_manual && !is.null(model) && is.character(model)) .sam3_variant(model) else NULL
   is_sam3 <- !is.null(sam3_variant)
+  if (!is.null(tile_opt) && !is_persam && !is_sam3) {
+    cli::cli_alert_warning("{.arg revise_tiles} works with {.code model = \"persam\"} and {.code model = \"sam3\"}; ignored (for YOLO models use {.code sahi = TRUE}).")
+    tile_opt <- NULL
+  }
   # SAM 3 / EfficientSAM3 score threshold: box_threshold when given, else calibrated default.
-  sam3_conf <- if (missing(box_threshold)) .sam3_default_conf(if (is_sam3) sam3_variant else "sam3") else box_threshold
+  default_conf <- missing(box_threshold)
+  sam3_conf <- if (default_conf) .sam3_default_conf(if (is_sam3) sam3_variant else "sam3") else box_threshold
   is_yolo <- !is_manual && !is_persam && !is_grounded_sam && !is_sam3 && nzchar(m_lower) && (
     grepl("yolo", m_lower) || grepl("\\.(onnx|pt)$", model[1]) || file.exists(model[1])
   )
@@ -990,7 +1038,7 @@ yolo_dataset_export <- function(img,
              if (is.character(prompt)) paste0("Text Prompt: '", paste(prompt, collapse = ", "), "'")
              else if (!is.null(prompt) || isTRUE(interactive)) {
                mem_n <- suppressWarnings(as.integer(if (!is.null(dots$memory_size)) dots$memory_size else
-                 getOption("pliman.sam3_memory", if (isTRUE(interactive)) 0L else 3L)))
+                 getOption("pliman.sam3_memory", if (isTRUE(interactive) && is.null(tile_opt)) 0L else 3L)))
                if (isTRUE(mem_n > 0L)) "Exemplar prompts + memory" else "Exemplar prompts"
              } else
                paste0("Text Prompt: '", paste(class_names, collapse = ", "), "'"), ")")
@@ -1016,6 +1064,7 @@ yolo_dataset_export <- function(img,
       "Task: {.val {toupper(task)}}",
       "Classes: {.val {class_names}}",
       "Images to process: {num_imgs} ({split_counts_str})",
+      if (!is.null(tile_opt)) "Each image in parts: {if (is.numeric(tile_opt)) paste(tile_opt, collapse = ' x ') else 'automatic'} ({.arg revise_tiles})",
       "Target dataset directory: {.path {dir}}"
     ))
   }
@@ -1031,8 +1080,10 @@ yolo_dataset_export <- function(img,
   names(sam3_memory_list) <- class_names
   # double-click mode of the SAM 3 exemplar drawing (see .sam3_double_click())
   sam3_dbl <- .sam3_double_click(dots$double_click)
+  # With revise_tiles it is on: the parts share the photo's objects and background, and
+  # without it the exemplars would be drawn again on every part.
   sam3_memory_size <- max(0L, as.integer(if (!is.null(dots$memory_size)) dots$memory_size else
-    getOption("pliman.sam3_memory", if (isTRUE(interactive)) 0L else 3L)))
+    getOption("pliman.sam3_memory", if (isTRUE(interactive) && is.null(tile_opt)) 0L else 3L)))
   cached_pts_list <- vector("list", length(class_names))
   names(cached_pts_list) <- class_names
   if (!is.null(prompt)) {
@@ -1078,7 +1129,7 @@ yolo_dataset_export <- function(img,
   # images; see utils_sam3_prefetch.R). Images are encoded with the exemplar memory of
   # the moment they are queued.
   pf_on <- FALSE
-  if (is_sam3 && identical(sam3_variant, "sam3") && isTRUE(interactive) && num_imgs > 1L &&
+  if (is_sam3 && identical(sam3_variant, "sam3") && isTRUE(interactive) && (num_imgs > 1L || !is.null(tile_opt)) &&
       all(vapply(img_list, is.character, logical(1))) && .sam3_pf_depth() > 0L) {
     pf_dev <- .sam3_device(switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = (engine == "gpu")),
                            "sam3", quiet = TRUE)
@@ -1093,17 +1144,66 @@ yolo_dataset_export <- function(img,
     pf_on <- isTRUE(.sam3_pf_start(pf_files, pf_dev, device_id = device_id, verbose = verbose))
     if (pf_on) on.exit(.sam3_pf_stop(), add = TRUE)
   }
+  # Units of work: one per image or, with revise_tiles, one per part of an image. An image is
+  # cut only when its turn (or its prefetch) comes, so that the number of parts can follow
+  # the size of the objects accepted so far.
+  units <- list()
+  planned <- 0L              # images already cut in units
+  obj_sizes <- numeric(0)    # longest side (pixels) of the accepted objects
+  split_cached <- function(cp) {
+    if (is.null(cp)) return(list(points = NULL, boxes = NULL))
+    if (is_persam) return(list(points = .sam3_parse_points(cp), boxes = NULL))
+    sp <- .sam3_split_prompt(cp)
+    list(points = if (!is.null(sp$points)) .sam3_parse_points(sp$points),
+         boxes = if (!is.null(sp$boxes)) .sam3_exemplars(sp$boxes)$boxes)
+  }
+  # exemplars of `prompt` (pixels of the first image) that fall in a part
+  unit_prompt <- function(unit, cl) {
+    sp <- split_cached(cached_pts_list[[cl]])
+    .tile_prompt(sp$points, sp$boxes, unit$tile)
+  }
+  plan_next_image <- function() {
+    if (planned >= num_imgs) return(FALSE)
+    k <- planned + 1L
+    tl <- list(list(core = NULL, crop = NULL))
+    if (!is.null(tile_opt)) {
+      d <- dim(if (is.character(img_list[[k]])) image_import(img_list[[k]]) else img_list[[k]])
+      tl <- .tile_plan(d[1], d[2], tile_opt, obj_sizes)
+      # exemplars given in code: the part that holds most of them goes first
+      if (k == 1L && length(tl) > 1L && !all(vapply(cached_pts_list, is.null, logical(1)))) {
+        n_ex <- vapply(tl, function(x) sum(vapply(seq_along(cached_pts_list), function(cl) {
+          e <- unit_prompt(list(tile = x), cl)
+          NROW(e$points) + NROW(e$boxes)
+        }, numeric(1))), numeric(1))
+        tl <- tl[order(-n_ex)]
+      }
+    }
+    for (j in seq_along(tl)) {
+      units[[length(units) + 1L]] <<- list(
+        i = k, part = j, n_parts = length(tl),
+        tile = if (is.null(tl[[j]]$crop)) NULL else tl[[j]])
+    }
+    planned <<- k
+    TRUE
+  }
+  # With revise_tiles, the exemplars of the first part: the next parts are encoded with them
+  # while that part is still under review (its accepted objects join the memory afterwards).
+  drawn_memory <- vector("list", length(class_names))
   # queues the images after `done_i` (up to the prefetch depth) for every class
   # Queues photos done_i + 1 ... done_i + ahead (already queued ones are kept) and drops
-  # the jobs of photos before done_i + 1.
+  # the jobs of photos before done_i + 1. With revise_tiles the numbers are units (parts).
   pf_dispatch <- function(done_i, ahead = .sam3_pf$depth) {
     if (!pf_on || !.sam3_pf_active()) return(invisible(NULL))
     .sam3_pf_forget_before(done_i + 1L)
-    last <- min(num_imgs, done_i + min(ahead, .sam3_pf$depth))
+    last <- done_i + min(ahead, .sam3_pf$depth)
+    while (length(units) < last && plan_next_image()) NULL
+    last <- min(length(units), last)
     if (last > done_i) {
       for (k in seq.int(done_i + 1L, last)) {
         for (cl in seq_along(class_names)) {
-          .sam3_pf_request(k, cl, img_list[[k]], sam3_memory_list[[cl]])
+          .sam3_pf_request(k, cl, img_list[[units[[k]]$i]],
+                           if (is.null(sam3_memory_list[[cl]])) drawn_memory[[cl]] else sam3_memory_list[[cl]],
+                           crop = units[[k]]$tile$crop)
         }
       }
     }
@@ -1114,23 +1214,46 @@ yolo_dataset_export <- function(img,
     m <- .sam3_pf_memory(k, cl)
     if (is.null(m)) sam3_memory_list[[cl]] else m
   }
-  pf_dispatch(0L)
-  for (i in seq_len(num_imgs)) {
-    curr_item <- img_list[[i]]
-    curr_img <- if (is.character(curr_item)) image_import(curr_item) else curr_item
-    t_img0 <- Sys.time()
-    # draw_sec: drawing SAM 3 exemplar boxes; review_start: first proposal shown;
-    # wait0: background-encoder wait so far (the wait of this image is the difference)
-    img_eff <- list(infer_sec = 0, prototypes_before = NA_integer_, exemplar_clicks = 0L,
-                    resamples = 0L, proposed = NA_integer_, removed = 0L, added = 0L,
-                    threshold_changes = 0L, draw_sec = 0, review_start = NA_real_,
-                    wait0 = .sam3_pf_wait_total())
+  # parts that depend on exemplars still to be drawn would be encoded twice
+  wait_exemplars <- !is.null(tile_opt) && sam3_memory_size > 0L && !is.character(prompt)
+  pf_dispatch(0L, ahead = if (wait_exemplars) 1L else .sam3_pf$depth)
+  u <- 0L
+  repeat {
+    u <- u + 1L
+    if (u > length(units) && !plan_next_image()) break
+    unit <- units[[u]]
+    i <- unit$i
+    in_parts <- unit$n_parts > 1L
+    if (unit$part == 1L) {
+      curr_item <- img_list[[i]]
+      curr_img <- if (is.character(curr_item)) image_import(curr_item) else curr_item
+      full_img <- curr_img
+      parts_acc <- list(boxes = NULL, polys = list())
+      t_img0 <- Sys.time()
+      # draw_sec: drawing SAM 3 exemplar boxes; review_start: first proposal shown;
+      # wait0: background-encoder wait so far (the wait of this image is the difference)
+      img_eff <- list(infer_sec = 0, prototypes_before = NA_integer_, exemplar_clicks = 0L,
+                      resamples = 0L, proposed = NA_integer_, removed = 0L, added = 0L,
+                      threshold_changes = 0L, draw_sec = 0, review_start = NA_real_,
+                      wait0 = .sam3_pf_wait_total())
+    } # first (or only) part of the image
     base_name <- img_names[i]
     split_name <- split_assign[i]
     dest_img_dir <- file.path(dir, "images", split_name)
     dest_lbl_dir <- file.path(dir, "labels", split_name)
     dest_img_path <- file.path(dest_img_dir, paste0(base_name, ".jpg"))
     dest_lbl_path <- file.path(dest_lbl_dir, paste0(base_name, ".txt"))
+    # from here to the end of the models, a part of the image (revise_tiles) is handled as
+    # if it were an image
+    tile_core <- NULL
+    part_prior <- NULL
+    if (in_parts) {
+      curr_img <- as_image(.sam3_crop(image_data(full_img), unit$tile$crop), colormode = "Color")
+      tile_core <- .tile_core_local(unit$tile)
+      part_prior <- .tile_prior(parts_acc, unit$tile)
+      base_name <- sprintf("%s, part %d of %d", img_names[i], unit$part, unit$n_parts)
+    }
+    next_item <- if (in_parts && unit$part < unit$n_parts) "next part" else "next image"
     dims <- dim(curr_img)
     img_w <- dims[1]
     img_h <- dims[2]
@@ -1166,6 +1289,8 @@ yolo_dataset_export <- function(img,
         curr_cl_name <- class_names[cl_idx]
         curr_cl_id <- class_id[cl_idx]
         cached_pts <- cached_pts_list[[cl_idx]]
+        no_prompt <- is.null(cached_pts)
+        if (in_parts && i == 1L && !no_prompt) cached_pts <- unit_prompt(unit, cl_idx)$points
         if (isTRUE(interactive)) {
           accepted <- FALSE
           curr_sim_thresh <- sim_threshold
@@ -1174,7 +1299,8 @@ yolo_dataset_export <- function(img,
           force_prompt <- FALSE
           # Proposals removed with `r` on this image (for this class), across resamples.
           img_removed_boxes <- NULL
-          if (cl_idx == 1L) {
+          ex_view <- NULL   # zoom (`z`) for the exemplar clicks: c(x1, x2, y1, y2)
+          if (cl_idx == 1L && unit$part == 1L) {
             img_eff$prototypes_before <- if (is.null(accumulated_prototypes_list[[cl_idx]])) 0L else
               length(accumulated_prototypes_list[[cl_idx]]$semantic)
           }
@@ -1190,11 +1316,12 @@ yolo_dataset_export <- function(img,
                 if (is.null(accumulated_prototypes_list[[cl_idx]])) {
                   cli::cli_alert_info("Image {i}/{num_imgs} ({base_name}) - Class {cl_idx}/{length(class_names)} ({.val {curr_cl_name}}): Click on 2 to 5 exemplar instances in the plot window.")
                   cli::cli_alert_info("Press <Esc> or right-click when finished (or to skip this class if absent in this image).")
+                  if (is.null(ex_view)) cli::cli_alert_info("To zoom in first, press <Esc> now and type {.code z}.")
                 } else {
                   cli::cli_alert_info("Image {i}/{num_imgs} ({base_name}) - Class {cl_idx}/{length(class_names)} ({.val {curr_cl_name}}): Click exemplar instances, or press <Esc> to autolabel using learned prototypes.")
                 }
               }
-              plot(curr_img)
+              plot(curr_img, xlim = ex_view[1:2], ylim = ex_view[3:4])
               # Overlay any previously annotated classes on this image
               if (length(img_boxes_list) > 0L) {
                 prev_bx_df <- do.call(rbind, img_boxes_list)
@@ -1218,12 +1345,21 @@ yolo_dataset_export <- function(img,
                   cli::cli_bullets(c(
                     "*" = paste0(cli::col_green("[s] / skip"), ": Skip class {.val {curr_cl_name}} for this image (default)"),
                     "*" = paste0(cli::col_green("[r] / retry"), ": Retry clicking exemplar objects for this class"),
+                    "*" = paste0(cli::col_green("[z] / zoom"), ": Enlarge an area (2 opposite corners), then click the exemplars in it ({.code z off}: whole image)"),
                     "*" = paste0(cli::col_green("[q] / quit"), ": Abort dataset export")
                   ))
                   ans_esc <- tryCatch(
-                    tolower(trimws(readline("Select action [s = skip / r = retry / q = quit, default: s]: "))),
+                    tolower(trimws(readline("Select action [s = skip / r = retry / z = zoom / q = quit, default: s]: "))),
                     interrupt = function(e) "s"
                   )
+                  if (grepl("^(z|zoom)(\\s|$)", ans_esc)) {
+                    ex_view <- if (ans_esc %in% c("z", "zoom")) .zoom_pick(img_w, img_h, ex_view) else NULL
+                    next
+                  }
+                  if (!ans_esc %in% c("", "s", "skip", "r", "retry", "q", "quit", "abort")) {
+                    cli::cli_alert_warning("Unknown option {.val {ans_esc}}: click the exemplars again.")
+                    next
+                  }
                   if (ans_esc %in% c("q", "quit", "abort")) {
                     cli::cli_alert_info("Dataset export cancelled by user.")
                     stop_early <- TRUE
@@ -1240,12 +1376,18 @@ yolo_dataset_export <- function(img,
                     cli::cli_bullets(c(
                       "*" = paste0(cli::col_green("[a] / autolabel"), ": Autolabel from visual memory (default)"),
                       "*" = paste0(cli::col_green("[s] / skip"), ": Skip class {.val {curr_cl_name}} for this image"),
-                      "*" = paste0(cli::col_green("[r] / retry"), ": Retry clicking exemplar objects")
+                      "*" = paste0(cli::col_green("[r] / retry"), ": Retry clicking exemplar objects"),
+                      "*" = paste0(cli::col_green("[z] / zoom"), ": Enlarge an area (2 opposite corners), then click the exemplars in it ({.code z off}: whole image)")
                     ))
                     ans_esc <- tryCatch(
-                      tolower(trimws(readline("Select action [a = autolabel / s = skip / r = retry, default: a]: "))),
+                      tolower(trimws(readline("Select action [a = autolabel / s = skip / r = retry / z = zoom, default: a]: "))),
                       interrupt = function(e) "a"
                     )
+                    if (grepl("^(z|zoom)(\\s|$)", ans_esc)) {
+                      ex_view <- if (ans_esc %in% c("z", "zoom")) .zoom_pick(img_w, img_h, ex_view) else NULL
+                      force_prompt <- TRUE
+                      next
+                    }
                     if (ans_esc %in% c("s", "skip")) {
                       accepted <- TRUE
                       break
@@ -1310,6 +1452,7 @@ yolo_dataset_export <- function(img,
             if (isTRUE(verbose)) {
               cli::cli_progress_done()
             }
+            p_res <- .tile_filter_core(p_res, tile_core)
             r_boxes <- data.frame()
             r_polys <- list()
             if (!is.null(p_res) && !is.null(p_res$boxes) && nrow(p_res$boxes) > 0L) {
@@ -1354,7 +1497,7 @@ yolo_dataset_export <- function(img,
               img_eff$proposed <- sum(img_eff$proposed, nrow(r_boxes), na.rm = TRUE)
               first_proposal <- FALSE
             }
-            prev_bxs <- if (length(img_boxes_list) > 0L) do.call(rbind, img_boxes_list) else NULL
+            prev_bxs <- rbind(part_prior, if (length(img_boxes_list) > 0L) do.call(rbind, img_boxes_list))
             prev_pls <- if (length(img_polys_list) > 0L) unlist(img_polys_list, recursive = FALSE) else NULL
             next_cl_name <- if (cl_idx < length(class_names)) class_names[cl_idx + 1L] else NULL
             # Interactive Review Step
@@ -1390,7 +1533,9 @@ yolo_dataset_export <- function(img,
               next_class_name = next_cl_name,
               prior_boxes = prev_bxs,
               prior_polygons = prev_pls,
-              max_prototypes = max_prototypes
+              max_prototypes = max_prototypes,
+              core = tile_core,
+              next_item = next_item
             )
             if (!is.null(rev$stats)) {
               img_eff$removed <- img_eff$removed + as.integer(rev$stats$removed)
@@ -1411,6 +1556,7 @@ yolo_dataset_export <- function(img,
               cached_pts_list[cl_idx] <- list(NULL)
               curr_pts <- NULL
               force_prompt <- TRUE
+              ex_view <- rev$view   # zoom of the review: the new exemplars are clicked in it
               next
             } else if (identical(rev$action, "stop")) {
               if (nrow(rev$boxes) > 0L) {
@@ -1459,6 +1605,8 @@ yolo_dataset_export <- function(img,
           c_num_arr <- image_data(curr_img)
           p_res <- NULL
           if (i == 1L && is.null(accumulated_prototypes_list[[cl_idx]])) {
+            # an exemplar of this class comes in another part
+            if (in_parts && is.null(cached_pts) && !no_prompt) next
             if (is.null(cached_pts)) {
               cli::cli_abort("In non-interactive mode with {.val persam}, please provide {.arg prompt} for class {.val {curr_cl_name}}.")
             }
@@ -1497,7 +1645,7 @@ yolo_dataset_export <- function(img,
           } else {
             p_res <- .run_persam(
               mat = c_num_arr,
-              exemplar_points = NULL,
+              exemplar_points = if (in_parts && i == 1L) cached_pts else NULL,
               precomputed_prototypes = accumulated_prototypes_list[[cl_idx]],
               max_prototypes = max_prototypes,
               sim_threshold = sim_threshold,
@@ -1512,7 +1660,12 @@ yolo_dataset_export <- function(img,
               verbose = FALSE,
               mask = (task == "segment")
             )
+            if (in_parts && i == 1L && !is.null(cached_pts) && !is.null(p_res$prototypes)) {
+              p_res$prototypes$negative <- accumulated_prototypes_list[[cl_idx]]$negative
+              accumulated_prototypes_list[[cl_idx]] <- .compact_prototypes(p_res$prototypes, max_protos = max_prototypes)
+            }
           }
+          p_res <- .tile_filter_core(p_res, tile_core)
           if (!is.null(p_res) && !is.null(p_res$boxes) && nrow(p_res$boxes) > 0L) {
             cl_bx <- data.frame(
               xmin = as.numeric(p_res$boxes$xmin),
@@ -1564,7 +1717,7 @@ yolo_dataset_export <- function(img,
       }
       conts_list <- unlist(img_polys_list, recursive = FALSE)
       if (is.null(conts_list)) conts_list <- list()
-      if (isTRUE(stop_early)) break
+      if (isTRUE(stop_early) && !in_parts) break
     # --------------------------------------------------------------------------
     # MODEL 1b: SAM 3 (text concept + per-image exemplars)
     # --------------------------------------------------------------------------
@@ -1591,7 +1744,7 @@ yolo_dataset_export <- function(img,
       for (cl_idx in seq_along(class_names)) {
         curr_cl_name <- class_names[cl_idx]
         curr_cl_id <- class_id[cl_idx]
-        .sam3_pf_hint(i, cl_idx)
+        .sam3_pf_hint(u, cl_idx)
         user_text <- is.character(prompt) && length(prompt) == length(class_names)
         cached_pts <- cached_pts_list[[cl_idx]]
         curr_clicks <- NULL
@@ -1603,7 +1756,7 @@ yolo_dataset_export <- function(img,
         drawn_ex <- NULL
         pre_boxes <- NULL
         if (!is.null(cached_pts) && i == 1L) {
-          sp_cached <- .sam3_split_prompt(cached_pts)
+          sp_cached <- if (in_parts) unit_prompt(unit, cl_idx) else .sam3_split_prompt(cached_pts)
           if (!is.null(sp_cached$boxes)) {
             bx_c <- .sam3_exemplars(sp_cached$boxes)$boxes
             if (nrow(bx_c) > 0L) {
@@ -1623,19 +1776,37 @@ yolo_dataset_export <- function(img,
               if (is.null(sam3_memory_list[[cl_idx]])) " (<Esc> with no box uses the text {.val {curr_cl_name}})."
               else " (<Esc> with no box uses the exemplar memory)."))
           }
-          plot(curr_img)
-          if (length(img_boxes_list) > 0L) {
-            .render_overlay_annotations(boxes = do.call(rbind, img_boxes_list),
-                                        polygons = unlist(img_polys_list, recursive = FALSE),
-                                        cw = img_w, ch = img_h, alpha = 0.25, lwd = 1.5)
+          if (isTRUE(verbose)) cli::cli_alert_info("To zoom in first, press <Esc> now and type {.code z}.")
+          ex_view <- NULL   # zoom (`z`) for drawing the exemplars: c(x1, x2, y1, y2)
+          repeat {
+            plot(curr_img, xlim = ex_view[1:2], ylim = ex_view[3:4])
+            if (length(img_boxes_list) > 0L) {
+              .render_overlay_annotations(boxes = do.call(rbind, img_boxes_list),
+                                          polygons = unlist(img_polys_list, recursive = FALSE),
+                                          cw = img_w, ch = img_h, alpha = 0.25, lwd = 1.5)
+            }
+            graphics::title(main = sprintf("Image [%d/%d] (%s) - Class [%d/%d] ('%s'): Draw exemplar boxes (<Esc> when done)",
+                                           i, num_imgs, base_name, cl_idx, length(class_names), curr_cl_name),
+                            col.main = "#0066cc", font.main = 2, cex.main = 1.05)
+            # SAM 3 / EfficientSAM3 take exemplars as boxes directly
+            t_draw <- Sys.time()
+            drawn_ex <- .sam3_draw_boxes(img_w, img_h, verbose = verbose, points = sam3_dbl)
+            img_eff$draw_sec <- img_eff$draw_sec + as.numeric(difftime(Sys.time(), t_draw, units = "secs"))
+            if (nrow(drawn_ex) > 0L || NROW(attr(drawn_ex, "points")) > 0L) break
+            # no exemplar drawn: zoom in and draw again, or go on with the text / memory
+            ans_ex <- tryCatch(
+              tolower(trimws(readline(paste0(
+                "No exemplar drawn. [Enter] = use the ",
+                if (is.null(sam3_memory_list[[cl_idx]])) "text" else "exemplar memory",
+                " / z = zoom to draw in an area / z off = whole image / r = draw again: ")))),
+              interrupt = function(e) "")
+            if (grepl("^(z|zoom)(\\s|$)", ans_ex)) {
+              ex_view <- if (ans_ex %in% c("z", "zoom")) .zoom_pick(img_w, img_h, ex_view) else NULL
+              next
+            }
+            if (ans_ex %in% c("r", "retry")) next
+            break
           }
-          graphics::title(main = sprintf("Image [%d/%d] (%s) - Class [%d/%d] ('%s'): Draw exemplar boxes (<Esc> when done)",
-                                         i, num_imgs, base_name, cl_idx, length(class_names), curr_cl_name),
-                          col.main = "#0066cc", font.main = 2, cex.main = 1.05)
-          # SAM 3 / EfficientSAM3 take exemplars as boxes directly
-          t_draw <- Sys.time()
-          drawn_ex <- .sam3_draw_boxes(img_w, img_h, verbose = verbose, points = sam3_dbl)
-          img_eff$draw_sec <- img_eff$draw_sec + as.numeric(difftime(Sys.time(), t_draw, units = "secs"))
           # double-clicked points: turned into exemplar boxes by the SAM 3 click decoder
           # below, like the points of `prompt`
           drawn_pts <- attr(drawn_ex, "points")
@@ -1695,12 +1866,12 @@ yolo_dataset_export <- function(img,
           if (is.null(sam3_text) && NROW(bx) == 0L && is.null(sam3_memory_list[[cl_idx]])) {
             return(NULL)
           }
-          .run_sam3(
+          .tile_filter_core(.run_sam3(
             mat = c_num_arr,
             prompt = sam3_text,
             boxes = bx,
             box_labels = lab,
-            memory = sam3_mem_for(i, cl_idx),
+            memory = sam3_mem_for(u, cl_idx),
             conf_threshold = conf,
             iou_threshold = iou_threshold,
             max_objects = max_objects,
@@ -1711,7 +1882,7 @@ yolo_dataset_export <- function(img,
             device_id = device_id,
             verbose = FALSE,
             variant = sam3_variant
-          )
+          ), tile_core)
         }
         to_boxes <- function(res) {
           if (is.null(res) || is.null(res$boxes) || nrow(res$boxes) == 0L) {
@@ -1729,7 +1900,11 @@ yolo_dataset_export <- function(img,
         }
         accepted <- FALSE
         first_proposal <- TRUE
-        curr_conf_sam3 <- sam3_conf
+        # Scores are lower in a part whose exemplars come from another part (medians of 0.4
+        # against 0.6 on flax photos), so the default threshold is lower there.
+        curr_conf_sam3 <- if (in_parts && default_conf && is.null(click_boxes) && is.null(sam3_text)) {
+          min(sam3_conf, 0.3)
+        } else sam3_conf
         while (!accepted) {
           t_inf <- Sys.time()
           s3 <- tryCatch(sam3_pass(curr_conf_sam3), error = function(e) {
@@ -1750,9 +1925,14 @@ yolo_dataset_export <- function(img,
           }
           # the decoder of this photo is done: queue the photos further ahead now, so
           # their encoding runs during the review and not on top of that decoder
-          pf_dispatch(i - 1L)
+          if (pf_on && in_parts && sam3_memory_size > 0L && !is.null(click_boxes) &&
+              is.null(sam3_memory_list[[cl_idx]]) && is.null(drawn_memory[[cl_idx]])) {
+            ex_b <- click_boxes[seq_len(min(nrow(click_boxes), sam3_memory_size)), c("xmin", "ymin", "xmax", "ymax"), drop = FALSE]
+            drawn_memory[[cl_idx]] <- .sam3_memory_add(NULL, c_num_arr, ex_b, max_n = sam3_memory_size, context = 2.5)
+          }
+          pf_dispatch(u - 1L)
           if (is.na(img_eff$review_start)) img_eff$review_start <- as.numeric(Sys.time())
-          prev_bxs <- if (length(img_boxes_list) > 0L) do.call(rbind, img_boxes_list) else NULL
+          prev_bxs <- rbind(part_prior, if (length(img_boxes_list) > 0L) do.call(rbind, img_boxes_list))
           prev_pls <- if (length(img_polys_list) > 0L) unlist(img_polys_list, recursive = FALSE) else NULL
           rev <- .interactive_fewshot_review_step(
             curr_im = curr_img,
@@ -1784,7 +1964,12 @@ yolo_dataset_export <- function(img,
             next_class_name = if (cl_idx < length(class_names)) class_names[cl_idx + 1L] else NULL,
             prior_boxes = prev_bxs,
             prior_polygons = prev_pls,
-            rerun_fn = sam3_pass
+            rerun_fn = sam3_pass,
+            core = tile_core,
+            next_item = next_item,
+            # clicks on the same encoder input as the proposals (with the exemplar strip), so
+            # the part is not encoded a second time
+            click_mat = if (in_parts && length(sam3_mem_for(u, cl_idx)) > 0L) .sam3_canvas(c_num_arr, sam3_mem_for(u, cl_idx))$mat else NULL
           )
           if (!is.null(rev$stats)) {
             img_eff$removed <- img_eff$removed + as.integer(rev$stats$removed)
@@ -1829,7 +2014,8 @@ yolo_dataset_export <- function(img,
             src <- src[seq_len(min(n_new, nrow(src))), , drop = FALSE]
             keep_old <- if (is.null(old_mem)) list() else old_mem[seq_len(min(length(old_mem), sam3_memory_size - nrow(src)))]
             sam3_memory_list[[cl_idx]] <- .sam3_memory_add(if (length(keep_old)) keep_old else NULL,
-                                                           c_num_arr, src, max_n = sam3_memory_size)
+                                                           c_num_arr, src, max_n = sam3_memory_size,
+                                                           context = if (is.null(tile_opt)) 0 else 2.5)
           }
         }
         if (isTRUE(filter_edge) && nrow(r_boxes) > 0L) {
@@ -1856,8 +2042,8 @@ yolo_dataset_export <- function(img,
       conts_list <- unlist(img_polys_list, recursive = FALSE)
       if (is.null(conts_list)) conts_list <- list()
       # only the next photo here (with the memory updated by this review); the ones
-      # after it are queued once its decoder has run (see pf_dispatch(i - 1L) above)
-      pf_dispatch(i, ahead = 1L)
+      # after it are queued once its decoder has run (see pf_dispatch(u - 1L) above)
+      pf_dispatch(u, ahead = 1L)
     # --------------------------------------------------------------------------
     # MODEL 2: Grounded-SAM (Open-Vocabulary Text Prompt)
     # --------------------------------------------------------------------------
@@ -2211,6 +2397,37 @@ yolo_dataset_export <- function(img,
       }
     }
     # --------------------------------------------------------------------------
+    # PARTS OF AN IMAGE (revise_tiles): back to the pixels of the whole image
+    # --------------------------------------------------------------------------
+    if (in_parts) {
+      full_w <- dim(full_img)[1]
+      full_h <- dim(full_img)[2]
+      parts_acc <- .tile_merge(parts_acc, bx_df, conts_list, unit$tile, full_w, full_h)
+      if (!is.null(bx_df) && nrow(bx_df) > 0L) {
+        obj_sizes <- c(obj_sizes, pmax(bx_df$xmax - bx_df$xmin, bx_df$ymax - bx_df$ymin))
+      }
+      if (unit$part < unit$n_parts && !isTRUE(stop_early)) next
+      if (isTRUE(stop_early) && (unit$part < unit$n_parts || NROW(bx_df) == 0L)) {
+        if (NROW(parts_acc$boxes) == 0L) break     # nothing accepted on this image
+        cli::cli_alert_warning("Stopped on part {unit$part} of {unit$n_parts} of {.file {img_names[i]}}: its labels are saved, but objects in the other parts have no label. Complete it with {.fn yolo_dataset_review} before training.")
+      }
+      base_name <- img_names[i]
+      curr_img <- full_img
+      img_w <- full_w
+      img_h <- full_h
+      bx_df <- if (is.null(parts_acc$boxes)) data.frame() else parts_acc$boxes
+      rownames(bx_df) <- NULL
+      conts_list <- if (identical(task, "segment")) parts_acc$polys else list()
+      # max_objects is per class and image, not per part
+      if (!is.null(max_objects) && nrow(bx_df) > 0L) {
+        best <- stats::ave(-bx_df$conf, bx_df$class_id, FUN = function(v) rank(v, ties.method = "first")) <= max_objects
+        bx_df <- bx_df[best, , drop = FALSE]
+        if (length(conts_list)) conts_list <- conts_list[best]
+      }
+    } else if (!is.null(tile_opt) && !is.null(bx_df) && nrow(bx_df) > 0L) {
+      obj_sizes <- c(obj_sizes, pmax(bx_df$xmax - bx_df$xmin, bx_df$ymax - bx_df$ymin))
+    }
+    # --------------------------------------------------------------------------
     # OPTIONAL SIZE FILTERING
     # --------------------------------------------------------------------------
     if ((!is.null(lower_size) || !is.null(upper_size)) && !is.null(bx_df) && nrow(bx_df) > 0L) {
@@ -2246,6 +2463,11 @@ yolo_dataset_export <- function(img,
     # FORMAT EXPORT INTO YOLO LABELS (.txt)
     # --------------------------------------------------------------------------
     txt_lines <- character()
+    # confidence of the box behind each label line (proposals.csv, YOLO models)
+    txt_conf <- numeric()
+    .prop_conf <- function(k) {
+      if (!is.null(bx_df) && "conf" %in% names(bx_df) && NROW(bx_df) >= k) as.numeric(bx_df$conf[k]) else NA_real_
+    }
     if (identical(task, "detect")) {
       # Detection format: class_id cx cy w h
       if (!is.null(bx_df) && nrow(bx_df) > 0L) {
@@ -2272,6 +2494,7 @@ yolo_dataset_export <- function(img,
           }
           line_entry <- paste(c(cid, round(c(cx[k], cy[k], bw[k], bh[k]), 5L)), collapse = " ")
           txt_lines <- c(txt_lines, line_entry)
+          txt_conf <- c(txt_conf, .prop_conf(k))
         }
       } else if (length(conts_list) > 0L) {
         for (k in seq_along(conts_list)) {
@@ -2288,6 +2511,7 @@ yolo_dataset_export <- function(img,
           cid <- if (length(class_id) == length(conts_list)) class_id[k] else class_id[1]
           line_entry <- paste(c(cid, round(c(cx, cy, bw, bh), 5L)), collapse = " ")
           txt_lines <- c(txt_lines, line_entry)
+          txt_conf <- c(txt_conf, .prop_conf(k))
         }
       }
     } else {
@@ -2314,6 +2538,7 @@ yolo_dataset_export <- function(img,
             }
             line_entry <- paste(c(cid, sprintf("%.6f", c_mat)), collapse = " ")
             txt_lines <- c(txt_lines, line_entry)
+          txt_conf <- c(txt_conf, .prop_conf(k))
             next
           }
           c_mat <- as.matrix(c_mat)
@@ -2346,6 +2571,7 @@ yolo_dataset_export <- function(img,
           interleaved <- as.vector(rbind(x_norm, y_norm))
           line_entry <- paste(c(cid, round(interleaved, 5L)), collapse = " ")
           txt_lines <- c(txt_lines, line_entry)
+          txt_conf <- c(txt_conf, .prop_conf(k))
         }
       } else if (!is.null(bx_df) && nrow(bx_df) > 0L) {
         # Fallback: try SAM 2.1 or convert 4 box corners to polygon
@@ -2376,14 +2602,24 @@ yolo_dataset_export <- function(img,
           poly_pts <- c(x1, y1, x2, y1, x2, y2, x1, y2)
           line_entry <- paste(c(cid, round(poly_pts, 5L)), collapse = " ")
           txt_lines <- c(txt_lines, line_entry)
+          txt_conf <- c(txt_conf, .prop_conf(k))
         }
       }
+    }
+    # Model proposals (YOLO models): every label line with the confidence of its box, so that
+    # a later review (yolo_dataset_review()) can be scored per image (true positives, false
+    # positives, missed objects) and the counts estimated with count_ppi().
+    if (is_yolo) {
+      tryCatch(
+        .yolo_proposals_append(dir, ann_session, base_name, split_name, txt_lines, txt_conf, box_threshold),
+        error = function(e) cli::cli_alert_warning("Could not write {.file proposals.csv}: {conditionMessage(e)}")
+      )
     }
     if (annotation_log) {
       img_sec <- as.numeric(difftime(Sys.time(), t_img0, units = "secs"))
       is_human <- is_manual || ((is_persam || is_sam3) && isTRUE(interactive))
       sam3_wait <- round(max(0, min(img_eff$infer_sec, .sam3_pf_wait_total() - img_eff$wait0)), 2)
-      sam3_enc <- if (is_sam3) .sam3_pf_encode_info(i) else list(sec = NA_real_, start = NA_real_, end = NA_real_)
+      sam3_enc <- if (is_sam3) .sam3_pf_encode_info(seq.int(u - unit$part + 1L, u)) else list(sec = NA_real_, start = NA_real_, end = NA_real_)
       log_row <- data.frame(
         session = ann_session,
         order = i,
@@ -2395,7 +2631,7 @@ yolo_dataset_export <- function(img,
         prototypes_before = img_eff$prototypes_before,
         exemplar_clicks = if (is_persam || is_sam3) img_eff$exemplar_clicks else NA_integer_,
         resamples = if (is_persam || is_sam3) img_eff$resamples else NA_integer_,
-        proposed = if ((is_persam || is_sam3) && !isTRUE(interactive)) length(txt_lines) else if (is_persam || is_sam3) img_eff$proposed else NA_integer_,
+        proposed = if (((is_persam || is_sam3) && !isTRUE(interactive)) || is_yolo) length(txt_lines) else if (is_persam || is_sam3) img_eff$proposed else NA_integer_,
         removed = if (is_persam || is_sam3) img_eff$removed else NA_integer_,
         added = if (is_persam || is_sam3) img_eff$added else NA_integer_,
         threshold_changes = if (is_persam || is_sam3) img_eff$threshold_changes else NA_integer_,
@@ -2600,7 +2836,7 @@ yolo_dataset_export <- function(img,
     }
     logged_rev_imgs <- c(logged_rev_imgs, cur_rev)
     if (is.character(curr_item)) {
-      rm(curr_img)
+      rm(curr_img, full_img)
     }
     if (isTRUE(stop_early)) break
   }
@@ -3357,6 +3593,67 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #' When changes are confirmed, the original `.txt` file is safely backed up as `<stem>.txt.bak` (if `backup = TRUE`),
 #' coordinates are written in normalized YOLO format, and the review image in `review/review_<stem>.jpg` is updated.
 #'
+#' @section Reviewing with SAM 3:
+#' With `model = "sam3"` the labels already in each photo are the exemplars, so no click or text prompt is needed.
+#' The photo opens with its labels plus the similar objects that had no label (thicker line, in warm colors); check them, remove
+#' the wrong ones (`r`) and save. In photos without labels the exemplars come from the photos saved before in the same
+#' session, or from a text `prompt` in English (e.g. `"capsule"`; one per class). Extra commands:
+#' \itemize{
+#'   \item `e [class]`: one click on each object still missing, until `<Esc>`;
+#'   \item `x`: searches again with the labels as they are now and adds what is missing;
+#'   \item `t <value>`: confidence threshold of the added objects;
+#'   \item `f`: click inside the badly placed boxes to refit them, until `<Esc>`; `f 3,5` refits boxes 3 and 5, and
+#'     `f all` every box (boxes that are already tight may get slightly worse, so check the result);
+#'   \item `u`: undoes the last change (available with any model);
+#'   \item `z`: click 2 corners to enlarge an area; all commands work in it, and `z off` shows the whole photo again
+#'     (available with any model).
+#'   \item `pick` (SAM 3): starts the photo over when its labels are wrong (so they would be bad exemplars): draw
+#'     a box around 1 or 2 typical objects (2 opposite corners each) and press `<Esc>`; the labels of the photo are
+#'     replaced by the boxes drawn and SAM 3 adds the objects like them. In parts (`revise_tiles` or `tiles`) only
+#'     the part on screen is replaced and searched; the other parts keep their labels. The photo is encoded again,
+#'     since the parts without an exemplar see the drawn ones on a strip. `u` brings back the labels as they were
+#'     before `pick`. In a review without a model, `model sam3 pick` turns SAM 3 on and opens the photo straight
+#'     into `pick` (in the same part), without a first search.
+#'   \item `crop`: crops the photo on screen. Click 2 opposite corners of the area to keep; the area grows to the
+#'     proportion (width / height) of the photo and, after a confirmation, the image file is overwritten with it
+#'     (the original is kept once in `<dir>/crop_backup/<name>.orig`, a file not read as an image). The labels
+#'     follow: objects cut by the edge keep the part inside, and those with less than half of their area inside are
+#'     left out. The labels are saved (with the usual `.bak`) and the photo is opened again. `u` does not undo a crop:
+#'     copy the `.orig` file back (and the `.txt.bak`) to restore it.
+#'   \item `tiles`: reviews the photo on screen in parts, with or without `revise_tiles` and with or without a
+#'     model: `tiles` gives 2 x 2 parts, `tiles 3` 3 x 3 and `tiles 3x2` 3 columns by 2 rows (at most 4 x 4);
+#'     `tiles off` shows it whole. The photo is saved (not yet recorded as reviewed) and opened again in the new
+#'     parts; the grid is kept for that photo until the session ends, and the other photos are not changed. With
+#'     SAM 3 the parts are encoded again, and objects removed before are proposed again.
+#'   \item `model sam3` (or `model efficientsam3`): in a review started without a model, turns SAM 3 on for the rest
+#'     of the session when it becomes useful (e.g. a photo with many objects still unlabeled). The photo on screen
+#'     is saved (not yet recorded as reviewed) and opened again with its labels as exemplars, so the objects SAM 3
+#'     finds are added and `e`, `x`, `t` and `f` work from then on; `mode` becomes `"append"` unless it was given.
+#'     `model off` goes back to reviewing without a model (the boxes on screen are kept, and the background
+#'     process stops); `model sam3` can turn it on again.
+#' }
+#' Proposals removed with `r` or `d` are not proposed again in that photo. `mode = "edit"` opens the photo with its
+#' labels only, and SAM 3 runs when one of these commands asks for it.
+#'
+#' SAM 3 sees every image at 1008 x 1008 pixels. When the objects are small the photo is analysed in parts
+#' (`sam3_tiles`), each at that size. The vision encoder is the slow step and runs once per part: about 17 s on a
+#' GTX 1650 (CUDA), so a photo in 4 parts takes about 70 s; times depend on the hardware, and are much longer on the CPU. As in
+#' [yolo_dataset_export()], only the first photo is waited for: the next ones (`options(pliman.sam3_prefetch = 2)`)
+#' are encoded by a background R process during the review (needs the package `callr`). `"efficientsam3"`
+#' is much faster and less accurate, and does not need the background process.
+#'
+#' The same background process also runs the search (the SAM 3 decoder) of each part right after encoding it,
+#' with the labels that part would use as exemplars, so that with `revise_tiles` the boxes of the next part
+#' appear as soon as `<Enter>` is pressed instead of after the decoder (about 1.5 to 3.5 s per part on a
+#' GTX 1650). While a part is reviewed, the next one is searched again whenever its exemplars change (labels
+#' drawn or removed with `a`, `e`, `r` or `d` near it). A search made ahead is used only when its exemplars,
+#' threshold and model are exactly those of the search that would run on `<Enter>`; otherwise it runs again in
+#' the session, so the boxes are the same as without it. `options(pliman.sam3_predecode)` controls it: `"auto"`
+#' (default) turns it on with the CPU and with GPUs with at least 6 GB of memory, where the decoder of the
+#' background process fits next to its encoder; `TRUE` also uses it on smaller GPUs (which may be slower
+#' there: the two processes then share the GPU memory), and `FALSE` turns it off. The gain depends on the
+#' hardware. At the end of the session the number of searches made ahead is reported.
+#'
 #' @param dir Character or `yolo_dataset` object. Path to the YOLO dataset root directory (default: `"yolo_dataset"`).
 #' @param image Character vector, integer vector, or `NULL`. The image(s) to edit. Can be:
 #'   \itemize{
@@ -3366,11 +3663,12 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #'     \item `NULL` (default): lists available images and prompts the user in interactive sessions.
 #'   }
 #' @param which Optional integer vector or character vector. Alias for `image` (e.g., `yolo_dataset_review("wood_log_seg", which = 12)`).
-#' @param split Optional character string (`"train"`, `"val"`, `"test"`, or `"all"`). When numeric indices are passed via `which` or `image`, selects which split folder to index (defaults to `"train"`, matching [yolo_dataset_preview()]).
+#' @param split Optional character string (`"train"`, `"val"`, `"test"`, or `"all"`). When numeric indices are passed via `which` or `image`, selects which split folder to index (defaults to `"train"`, matching [yolo_dataset_preview()]). Without `image`, a split given explicitly (e.g. `split = "val"`) reviews only the images of that split; when `split` is not given, all splits are reviewed.
 #' @param model Character or `NULL`. Model to use for re-labeling or object extraction:
 #'   \itemize{
 #'     \item `"persam"` or `"sam-exemplar"`: One-shot interactive exemplar-guided segmentation/detection using SAM 2.1.
 #'     \item `"grounded-sam"`: Open-vocabulary text prompt detection using Grounding DINO + SAM.
+#'     \item `"sam3"` or `"efficientsam3"`: SAM 3 with the existing labels as exemplars (see the section *Reviewing with SAM 3*).
 #'     \item An ONNX or PT model file path (e.g., `"yolo11n.onnx"`, `"best.pt"`, or standard YOLO model name).
 #'     \item `NULL` (default): edits existing annotations without running a new model (or runs classical [analyze_objects()] if segmentation arguments are passed).
 #'   }
@@ -3379,7 +3677,8 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #' @param mode Character. How model predictions interact with existing labels:
 #'   \itemize{
 #'     \item `"replace"` (default when `model` is provided): Replaces existing annotations with new predictions.
-#'     \item `"append"`: Keeps existing annotations and appends new model predictions.
+#'     \item `"append"` (default with `model = "sam3"`): Keeps existing annotations and appends new model predictions.
+#'       With SAM 3, only objects that overlap no existing label are added.
 #'     \item `"edit"` (default when `model` is `NULL`): Starts from existing annotations and allows interactive or programmatic additions/deletions.
 #'   }
 #' @param class_names Character vector. Class names for the dataset. If `NULL` (default),
@@ -3394,7 +3693,8 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #' @param keep Integer vector. Specific object indices to retain, removing all others.
 #' @param delete_image Logical. If `TRUE`, permanently deletes the specified image(s), matching `.txt` label file(s),
 #'   and review preview(s) from the dataset. Can also be triggered interactively by typing `rm`. Defaults to `FALSE`. Supported alias: `rm`.
-#' @param box_threshold Numeric. Confidence threshold for bounding box detection (default: `0.25`).
+#' @param box_threshold Numeric. Confidence threshold for bounding box detection (default: `0.25`; `0.5` with
+#'   `model = "sam3"`, where `t <value>` changes it during the review).
 #' @param text_threshold Numeric. Text threshold for Grounded-SAM (default: `0.25`).
 #' @param sim_threshold Numeric. Cosine similarity threshold for PerSAM exemplar matching (default: `0.70`).
 #' @param min_dist Numeric. Minimum pixel distance between object centers for PerSAM (default: `20`).
@@ -3411,7 +3711,10 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #'   from the start (label backups are kept). Explicit selections via `image`/`which` are always
 #'   shown, reviewed or not.
 #' @param review Logical. Whether to update the visual review image in `review/review_<stem>.jpg` if present (default: `TRUE`).
-#' @param rainbow Logical. If `TRUE` (default), uses distinct rainbow palette colors for each object.
+#' @param rainbow Logical. If `TRUE` (default), uses distinct rainbow palette colors for each object. With
+#'   `model = "sam3"` the colors tell the labels apart: the ones already in the file are thin and cyan, and the ones added
+#'   in this session (found by SAM 3, clicked or drawn) have a slightly thicker line, in distinct warm colors from
+#'   purple to yellow (`TRUE`) or all in magenta (`FALSE`).
 #' @param show_bbox Logical. Whether to display bounding box rectangles (default: `TRUE`).
 #' @param show_polygon Logical. Whether to display segmentation polygons (default: `TRUE`).
 #' @param show_points Logical. Whether to display solid colored dots at object centers (default: `FALSE`).
@@ -3422,6 +3725,17 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #' @param engine Character. Execution engine: `"gpu"` (default) or `"cpu"`.
 #' @param device_id Integer. GPU device ID (default: `-1` for auto).
 #' @param verbose Logical. Whether to display formatted progress and messages via `cli` (default: `TRUE`).
+#' @param sam3_tiles With `model = "sam3"`: in how many parts each photo is analysed. `"auto"` (default) chooses from
+#'   the size of the labelled objects (1 to 3 parts per side); `1` uses the whole photo; `2` is a 2 x 2 grid;
+#'   `c(3, 2)` is 3 columns by 2 rows. More parts find smaller objects and take proportionally longer.
+#' @param revise_tiles Logical, or the number of parts (`2` for a 2 x 2 grid, `c(3, 2)` for 3 columns by 2 rows, the same
+#'   as `TRUE` with that value in `sam3_tiles`). If `TRUE`, each photo is reviewed part by part (the parts of `sam3_tiles`): the first
+#'   part is shown, enlarged, as soon as it is ready, and the others are encoded while it is reviewed. `[Enter]` goes to
+#'   the next part and, after the last one, saves the photo; `p` goes back one part; `save` saves the photo without
+#'   seeing the remaining parts. Commands act on the part on screen. Useful for photos with many small objects; photos
+#'   with a single part are reviewed as usual. Without `model = "sam3"` the parts only enlarge the photo, and the
+#'   automatic grid has at least 2 x 2 parts. The editor command `tiles` changes the parts of one photo (or turns
+#'   them on in a review without `revise_tiles`). Interactive sessions only. Default: `FALSE`, the whole photo at once.
 #' @param ... Additional arguments passed to [analyze_objects()] or model inference.
 #'
 #' @return An invisible list containing:
@@ -3451,6 +3765,12 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
 #' #    images not reviewed yet; resume = FALSE starts over from the first image
 #' yolo_dataset_review("meu_dataset")
 #' yolo_dataset_review("meu_dataset", resume = FALSE)
+#'
+#' # 6. Complete and correct the labels with SAM 3 (existing labels are the exemplars)
+#' yolo_dataset_review("meu_dataset", model = "sam3")
+#'
+#' # 7. The same, one enlarged part of each photo at a time (many small objects)
+#' yolo_dataset_review("meu_dataset", model = "sam3", revise_tiles = TRUE)
 #' }
 yolo_dataset_review <- function(dir = "yolo_dataset",
                               image = NULL,
@@ -3487,6 +3807,8 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
                               engine = c("gpu", "cpu"),
                               device_id = -1,
                               verbose = TRUE,
+                              sam3_tiles = "auto",
+                              revise_tiles = FALSE,
                               ...) {
   dots <- list(...)
   if (!is.null(which) && is.null(image)) image <- which
@@ -3495,6 +3817,9 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
   if (!is.null(dots$img) && is.null(image)) image <- dots$img
   if (!is.null(dots$rm) && missing(delete_image)) delete_image <- dots$rm
   if (!is.null(dots$delete_image) && missing(delete_image)) delete_image <- dots$delete_image
+  tile_opt <- .tile_option(revise_tiles)
+  if (is.numeric(tile_opt)) sam3_tiles <- tile_opt     # revise_tiles = 2: also the grid
+  revise_tiles <- !is.null(tile_opt)
   split_explicit <- !missing(split)
   split <- match.arg(split)
   engine <- match.arg(engine)
@@ -3521,11 +3846,22 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
   }
 
   # Mode defaults
+  mode_missing <- missing(mode)              # SAM 3 can also be turned on later (`model sam3`)
+  threshold_missing <- missing(box_threshold)
+  tile_force <- list()   # editor command `tiles`: grid of a photo (by index), for this session
+  pending_cmd <- NULL    # a command run when the photo opens (`model sam3 pick` -> `pick`)
+  mode_after_pick <- NULL
+  reopen_part <- NULL    # `model sam3` in a part: the photo opens again in that part
+  sam3_variant <- .sam3_variant(model)
+  is_sam3 <- !is.null(sam3_variant)
+  sam_name <- if (is_sam3) .sam3_display_name(sam3_variant) else ""
   if (missing(mode)) {
-    mode <- if (!is.null(model)) "replace" else "edit"
+    # SAM 3 keeps the labels (they are its exemplars) and adds what is missing
+    mode <- if (is_sam3) "append" else if (!is.null(model)) "replace" else "edit"
   } else {
     mode <- match.arg(mode)
   }
+  if (is_sam3 && missing(box_threshold)) box_threshold <- .sam3_default_conf(sam3_variant)
 
   # Infer classes from data.yaml if NULL
   if (is.null(class_names)) {
@@ -3560,6 +3896,22 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
 
   all_stems <- tools::file_path_sans_ext(basename(img_files))
   all_rel <- gsub(paste0("^", gsub("([/\\\\])", "[/\\\\]", dir_path), "[/\\\\]?"), "", img_files)
+
+  # `split = "val"` (or "train", "test") without `image`: only the images of that split
+  if (split_explicit && !identical(split, "all") &&
+      (is.null(image) || (is.character(image) && length(image) == 1L && identical(tolower(image), "all")))) {
+    sp_alias <- switch(split, train = c("train", "training"), val = c("val", "valid", "validation"),
+                       test = c("test", "testing"))
+    in_split <- vapply(strsplit(tolower(all_rel), "[/\\\\]"), function(parts) {
+      any(head(parts, -1L) %in% sp_alias)
+    }, logical(1))
+    if (!any(in_split)) {
+      cli::cli_abort("No images of split {.val {split}} in dataset {.path {dir_path}}.")
+    }
+    img_files <- img_files[in_split]
+    all_stems <- all_stems[in_split]
+    all_rel <- all_rel[in_split]
+  }
 
   norm_num <- function(x) {
     x <- sub("^(.*?[a-zA-Z_-])0+([0-9]+)$", "\\1\\2", x)
@@ -3764,6 +4116,51 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
   session_saved <- 0L
   active_class_idx <- 1L
 
+  # SAM 3 (utils_sam3_review.R). In interactive sessions a background R process runs the
+  # vision encoder for the current photo and for the next ones while this one is reviewed
+  # (options(pliman.sam3_prefetch), default 2 photos; see utils_sam3_prefetch.R).
+  rv <- NULL
+  sam_depth <- 0L
+  sam_pf_here <- FALSE
+  old_cache <- Sys.getenv("PLIMAN_SAM3_CACHE", NA)
+  on.exit({
+    if (!is.null(rv)) {
+      if (is.na(old_cache)) Sys.unsetenv("PLIMAN_SAM3_CACHE") else Sys.setenv(PLIMAN_SAM3_CACHE = old_cache)
+      if (sam_pf_here) .sam3_pf_stop()
+      .sam3_rv_report(rv, verbose)
+    }
+  }, add = TRUE)
+  # at the start (model = "sam3") or when the editor command `model sam3` turns it on
+  sam3_init <- function() {
+    rv <<- .sam3_rv_new(sam3_variant, class_names, class_id, task, prompt = prompt, tiles = sam3_tiles,
+                        engine = engine, device_id = device_id, iou_threshold = iou_threshold,
+                        threshold = box_threshold, min_area = min_area)
+    .sam3_rv_grid(1, 1, NULL, sam3_tiles)   # reports an invalid value before anything runs
+    if (identical(sam3_variant, "sam3") && isTRUE(interactive) && .sam3_pf_depth() > 0L) {
+      pf_dev <- .sam3_device(identical(engine, "gpu"), "sam3", quiet = TRUE)
+      pf_prec <- .sam3_precision("sam3", pf_dev)
+      pf_files <- .resolve_sam3_files(pliman_model_dir(), strict = TRUE, variant = "sam3", precision = pf_prec)
+      if (is.null(pf_files)) {
+        try(.sam3_download(verbose = verbose, variant = "sam3", precision = pf_prec), silent = TRUE)
+        pf_files <- .resolve_sam3_files(pliman_model_dir(), strict = TRUE, variant = "sam3", precision = pf_prec)
+      }
+      if (!is.null(pf_files)) {
+        pf_files <- .sam3_refresh(pf_files, verbose = verbose)
+        if (isTRUE(.sam3_pf_start(pf_files, pf_dev, device_id = device_id, verbose = verbose))) {
+          sam_depth <<- .sam3_pf$depth
+          sam_pf_here <<- TRUE
+        }
+      }
+    }
+    invisible(TRUE)
+  }
+  if (is_sam3 && !isTRUE(delete_image)) sam3_init()
+  sam_label_of <- function(p) {
+    same <- file.path(dirname(p), paste0(tools::file_path_sans_ext(basename(p)), ".txt"))
+    if (file.exists(same)) same else
+      file.path(sub("((/|\\\\))images((/|\\\\)|$)", "\\1labels\\3", dirname(p)), basename(same))
+  }
+
   repeat {
     if (step_i < 1L || step_i > total_subset) {
       if (isTRUE(verbose)) {
@@ -3932,9 +4329,77 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
     polygons <- existing_polys
 
     # ----------------------------------------------------------------------------
+    # SAM 3: the labels of the photo are the exemplars (utils_sam3_review.R)
+    # ----------------------------------------------------------------------------
+    parts <- NULL        # revise_tiles: the parts of this photo, reviewed one at a time
+    forced <- tile_force[[as.character(curr_idx)]]   # `tiles`: the grid asked for this photo
+    by_parts <- isTRUE(revise_tiles) || !is.null(forced)
+    if (is_sam3) {
+      sam_mat <- image_data(curr_img)
+      sam_rejected <- NULL          # proposals removed by the user: not proposed again
+      sam_detect <- function(bx, only = NULL) {
+        n_parts <- length(.sam3_rv_get_plan(rv, curr_idx, sam_mat, existing_boxes)$tiles)
+        if (isTRUE(verbose)) {
+          if (is.null(only)) cli::cli_alert_info("{sam_name}: searching {.file {base_stem}} ({n_parts} part{?s})...")
+          else cli::cli_alert_info("{sam_name}: searching part {only} of {n_parts} of {.file {base_stem}}...")
+        }
+        # waiting for the encoder (the first photo, or a review faster than the encoder)
+        wait_msg <- if (isTRUE(verbose)) {
+          if (is.null(only)) function(i, n) cli::cli_alert_info("{sam_name}: encoding part {i} of {n}...")
+          else function(i, n) cli::cli_alert_info("{sam_name}: waiting for the encoder...")
+        } else function(i, n) NULL
+        tryCatch(.sam3_rv_detect(rv, curr_idx, sam_mat, bx, progress = wait_msg, only = only), error = function(e) {
+          cli::cli_alert_warning("{sam_name} error: {conditionMessage(e)}")
+          NA
+        })
+      }
+      # `tiles`: this photo in the grid asked for; the parts encoded for the old grid are dropped
+      if (!is.null(forced)) {
+        p_old <- rv$plans[[as.character(curr_idx)]]
+        if (is.null(p_old) || !identical(as.integer(p_old$grid), as.integer(forced))) {
+          rv$plans[[as.character(curr_idx)]] <- .sam3_rv_plan_forced(rv, curr_idx, sam_mat, existing_boxes, forced)
+          .sam3_pf_forget_photo(curr_idx)
+        }
+      }
+      if (isTRUE(interactive)) {
+        if (sam_depth > 0L) {
+          q_idx <- subset_indices[seq.int(step_i, min(total_subset, step_i + sam_depth))]
+          .sam3_rv_queue(rv, q_idx, img_files[q_idx], vapply(img_files[q_idx], sam_label_of, character(1)),
+                         by_part = by_parts, predecode = mode != "edit")
+        }
+        if (by_parts) parts <- .sam3_rv_get_plan(rv, curr_idx, sam_mat, existing_boxes)$tiles
+        if (length(parts) < 2L) parts <- NULL
+        # the photo and its labels are on screen while SAM 3 works
+        if (mode != "edit" && is.null(parts)) {
+          .yolo_render_edit_canvas(curr_img, boxes, polygons, base_stem, split_name, task, rainbow,
+                                   show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex,
+                                   img_idx = split_idx, mark_new = is_sam3)
+        }
+      }
+      if (mode != "edit" && is.null(parts)) {
+        sam_ran <- sam_detect(existing_boxes)
+        if (isTRUE(sam_ran)) {
+          st <- list(boxes = if (mode == "replace") existing_boxes[0, ] else existing_boxes,
+                     polygons = if (mode == "replace") list() else existing_polys)
+          n_before <- nrow(st$boxes)
+          st <- .sam3_rv_add(rv, st)
+          boxes <- st$boxes
+          polygons <- st$polygons
+          if (isTRUE(verbose)) {
+            n_new <- nrow(boxes) - n_before
+            if (mode == "replace") cli::cli_alert_info("{n_new} object{?s} found (the previous {nrow(existing_boxes)} label{?s} replaced).")
+            else cli::cli_alert_info("{n_new} object{?s} without a label added to the {n_before} existing one{?s}.")
+          }
+        } else if (identical(sam_ran, FALSE) && isTRUE(verbose)) {
+          cli::cli_alert_info("No labels yet to use as exemplars: mark one or more objects ({.code e} or {.code a}), then {.code x} finds the others.")
+        }
+      }
+    }
+
+    # ----------------------------------------------------------------------------
     # MODEL RE-ANNOTATION STEP (if model is supplied)
     # ----------------------------------------------------------------------------
-    if (!is.null(model)) {
+    if (!is.null(model) && !is_sam3) {
       m_lower <- tolower(model[1])
       is_persam <- m_lower %in% c("persam", "per-sam", "sam-exemplar")
       is_grounded_sam <- m_lower %in% c("grounded-sam", "grounded_sam")
@@ -4349,9 +4814,31 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
     # ----------------------------------------------------------------------------
     nav_action <- "next"
     skip_save <- FALSE
+    parts_left <- FALSE
 
     if (isTRUE(interactive)) {
-      .yolo_render_edit_canvas(
+      if (by_parts && !is_sam3) {
+        # without SAM 3 the parts only enlarge the photo: the automatic grid (made for the
+        # input size of SAM 3) is at least 2 x 2, so that every photo is shown in parts
+        p_med <- if (nrow(boxes)) stats::median(pmax(boxes$xmax - boxes$xmin, boxes$ymax - boxes$ymin)) else 0
+        g_parts <- if (!is.null(forced)) forced else {
+          g_auto <- .sam3_rv_grid(img_w, img_h, boxes, sam3_tiles)
+          if (identical(sam3_tiles, "auto")) pmax(2L, g_auto) else g_auto
+        }
+        parts <- .sam3_rv_tiles(img_w, img_h, g_parts, ceiling(2 * p_med))
+        if (length(parts) < 2L) parts <- NULL
+      }
+      n_parts <- length(parts)
+      part_i <- if (n_parts) 1L else 0L
+      part_shown <- 0L
+      part_done <- rep(FALSE, n_parts)
+      # opened again by `model sam3` (or `model sam3 pick`): back to the part that was on screen
+      if (!is.null(reopen_part) && identical(reopen_part$idx, curr_idx) && identical(reopen_part$n, n_parts)) {
+        part_i <- reopen_part$part
+        if (!is.null(reopen_part$done)) part_done <- reopen_part$done
+      }
+      reopen_part <- NULL
+      if (is.null(parts)) .yolo_render_edit_canvas(
         img = curr_img,
         boxes = boxes,
         polygons = polygons,
@@ -4366,10 +4853,71 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
         show_indices = show_indices,
         point_pch = point_pch,
         point_cex = point_cex,
-        img_idx = split_idx
+        img_idx = split_idx,
+        mark_new = is_sam3
       )
+      zoom <- NULL        # area on screen, c(x1, x2, y1, y2); NULL: the whole photo
+      base_zoom <- NULL   # the area shown without zoom: the part under review (revise_tiles)
+      part_core <- NULL   # the part without its margins
+      redraw <- function() {
+        .yolo_render_edit_canvas(curr_img, boxes, polygons, base_stem, split_name, task, rainbow,
+                                 show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex,
+                                 img_idx = split_idx, mark_new = is_sam3, view = zoom)
+        if (n_parts) {
+          # what is outside the dashed line belongs to the neighbouring parts
+          graphics::rect(part_core[1] + 0.5, part_core[3] + 0.5, part_core[2] + 0.5, part_core[4] + 0.5,
+                         border = "#FFFF00", lty = 2, lwd = 1)
+          graphics::mtext(sprintf("Part %d of %d", part_i, n_parts), side = 3, line = 0.3, col = "#CC6600", font = 2)
+        }
+      }
+      part_only <- function() if (n_parts) part_i else NULL
+      # states before each change, for [u]
+      undo_stack <- list()
+      snapshot <- function() list(boxes = boxes, polygons = polygons,
+                                  rejected = if (is_sam3) sam_rejected else NULL)
+      last_state <- snapshot()
 
       repeat {
+        # revise_tiles: show the next part and add what SAM 3 finds in it. The other parts are
+        # encoded in the background meanwhile, like the next photos.
+        if (n_parts && part_shown != part_i) {
+          part_shown <- part_i
+          part_core <- parts[[part_i]]$core
+          zoom <- base_zoom <- parts[[part_i]]$crop
+          redraw()
+          if (is_sam3 && mode != "edit" && !part_done[part_i]) {
+            sam_ran <- sam_detect(boxes, only = part_i)
+            if (isTRUE(sam_ran)) {
+              st <- list(boxes = boxes, polygons = polygons)
+              if (mode == "replace" && nrow(boxes) > 0L) {
+                key <- function(b) paste(round(b$xmin, 2), round(b$ymin, 2), round(b$xmax, 2), round(b$ymax, 2))
+                old <- which(.sam3_rv_in_core(boxes, part_core) & key(boxes) %in% key(existing_boxes))
+                if (length(old) > 0L) {
+                  st$boxes <- boxes[-old, , drop = FALSE]
+                  if (length(polygons) >= max(old)) st$polygons <- polygons[-old]
+                }
+              }
+              n_before <- nrow(st$boxes)
+              st <- .sam3_rv_add(rv, st, sam_rejected, core = part_core)
+              boxes <- st$boxes
+              polygons <- st$polygons
+              if (nrow(boxes) > 0L) boxes$index <- seq_len(nrow(boxes))
+              if (isTRUE(verbose)) cli::cli_alert_info("{nrow(boxes) - n_before} object{?s} added in part {part_i} of {n_parts}.")
+              redraw()
+            } else if (identical(sam_ran, FALSE) && isTRUE(verbose)) {
+              cli::cli_alert_info("No labels yet to use as exemplars: mark one or more objects ({.code e} or {.code a}), then {.code x} finds the others.")
+            }
+          }
+          part_done[part_i] <- TRUE
+          # [u] works within the part
+          undo_stack <- list()
+          last_state <- snapshot()
+        }
+        now_state <- snapshot()
+        if (!identical(now_state$boxes, last_state$boxes)) {
+          undo_stack <- utils::tail(c(undo_stack, list(last_state)), 30L)
+        }
+        last_state <- now_state
         n_cur <- nrow(boxes)
         cat("\n")
         # which = position in its split, as shown by yolo_dataset_preview()
@@ -4385,6 +4933,9 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
         active_cl_id <- if (active_class_idx <= length(class_id)) class_id[active_class_idx] else class_id[1]
 
         cli::cli_rule(left = header_title)
+        if (n_parts) {
+          cli::cli_alert_info("{.strong Part {part_i} of {n_parts}}: {.code Enter} goes to {if (part_i < n_parts) 'the next part' else 'the next photo (all parts seen)'}, {.code p} to the previous one; {.code save} saves the photo without seeing the other parts.")
+        }
         if (is_sequential_mode) {
           next_pos <- min(total_subset, step_i + 1L)
           prev_pos <- max(1L, step_i - 1L)
@@ -4396,6 +4947,21 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
             "*" = paste0(cli::col_green("a [class]"), ": Add bounding boxes (click 2 diagonal corners per box; <Esc> when done)"),
             "*" = paste0(cli::col_green("r"), ": Click on 1 or more objects (boxes/dots/masks) to delete them (<Esc> when finished)"),
             "*" = paste0(cli::col_green("d <numbers>"), ": Delete specific objects by index (e.g. {.code d 3} or {.code d 2,5})"),
+            if (is_sam3) c(
+              "*" = paste0(cli::col_cyan("e [class]"), ": SAM 3: click once on each object without a label (<Esc> when done)"),
+              "*" = paste0(cli::col_cyan("x"), ": SAM 3: search again for objects like the ones labelled now and add the missing ones"),
+              "*" = paste0(cli::col_cyan("pick"), ": SAM 3: start the photo (or the part on screen) over: draw boxes around 1 or 2 typical objects (<Esc> when done) and it finds the similar ones (the labels there are removed; {.code u} brings them back)"),
+              "*" = paste0(cli::col_cyan("t <0-1>"), ": SAM 3: confidence threshold of the added objects (now {.val {rv$threshold}})"),
+              "*" = paste0(cli::col_cyan("f [numbers]"), ": SAM 3: click on badly placed boxes to refit them (or {.code f 3,5}; {.code f all})")
+            ),
+            if (!isTRUE(delete_image)) c(
+              "*" = if (!is_sam3) paste0(cli::col_cyan("model sam3"), ": Turn on SAM 3 now (or {.code model efficientsam3}): the labels become exemplars, the photo is saved and opened again with the objects it finds, and {.code e}, {.code x}, {.code t}, {.code f} work from then on. {.code model sam3 pick}: labels that are wrong are not used; you draw 1 or 2 objects and it finds the similar ones")
+                    else paste0(cli::col_cyan("model off"), ": Go on without a model (the boxes on screen are kept; {.code model sam3} turns it on again)")
+            ),
+            "*" = paste0(cli::col_green("u"), ": Undo the last change"),
+            "*" = paste0(cli::col_green("z"), ": Zoom: click 2 opposite corners of the area to enlarge ({.code z off} shows the whole photo)"),
+            "*" = paste0(cli::col_green("crop"), ": Crop the photo: click 2 corners of the area to keep (it grows to the photo's proportion); the labels follow and the original is kept in {.file crop_backup}"),
+            "*" = paste0(cli::col_green("tiles [n | cxr | off]"), ": Review this photo in parts ({.code tiles} 2 x 2, {.code tiles 3}, {.code tiles 3x2}) or whole ({.code tiles off}); it is saved and opened again"),
             "*" = paste0(cli::col_green("class <name/id>"), ": Change active class for new boxes (active: {.val {active_cl_name}} [id: {active_cl_id}])"),
             "*" = paste0(cli::col_green("clear"), ": Remove all objects (set image as background/negative)"),
             "*" = paste0(cli::col_green("goto <number/name>"), ": Jump directly to another image"),
@@ -4410,6 +4976,21 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
             "*" = paste0(cli::col_green("a [class]"), ": Add bounding boxes (click 2 diagonal corners per box; <Esc> when done)"),
             "*" = paste0(cli::col_green("r"), ": Click on 1 or more objects to delete them (<Esc> when finished)"),
             "*" = paste0(cli::col_green("d <numbers>"), ": Delete specific objects by index number (e.g. {.code d 3})"),
+            if (is_sam3) c(
+              "*" = paste0(cli::col_cyan("e [class]"), ": SAM 3: click once on each object without a label (<Esc> when done)"),
+              "*" = paste0(cli::col_cyan("x"), ": SAM 3: search again for objects like the ones labelled now and add the missing ones"),
+              "*" = paste0(cli::col_cyan("pick"), ": SAM 3: start the photo (or the part on screen) over: draw boxes around 1 or 2 typical objects (<Esc> when done) and it finds the similar ones (the labels there are removed; {.code u} brings them back)"),
+              "*" = paste0(cli::col_cyan("t <0-1>"), ": SAM 3: confidence threshold of the added objects (now {.val {rv$threshold}})"),
+              "*" = paste0(cli::col_cyan("f [numbers]"), ": SAM 3: click on badly placed boxes to refit them (or {.code f 3,5}; {.code f all})")
+            ),
+            if (!isTRUE(delete_image)) c(
+              "*" = if (!is_sam3) paste0(cli::col_cyan("model sam3"), ": Turn on SAM 3 now (or {.code model efficientsam3}): the labels become exemplars, the photo is saved and opened again with the objects it finds, and {.code e}, {.code x}, {.code t}, {.code f} work from then on. {.code model sam3 pick}: labels that are wrong are not used; you draw 1 or 2 objects and it finds the similar ones")
+                    else paste0(cli::col_cyan("model off"), ": Go on without a model (the boxes on screen are kept; {.code model sam3} turns it on again)")
+            ),
+            "*" = paste0(cli::col_green("u"), ": Undo the last change"),
+            "*" = paste0(cli::col_green("z"), ": Zoom: click 2 opposite corners of the area to enlarge ({.code z off} shows the whole photo)"),
+            "*" = paste0(cli::col_green("crop"), ": Crop the photo: click 2 corners of the area to keep (it grows to the photo's proportion); the labels follow and the original is kept in {.file crop_backup}"),
+            "*" = paste0(cli::col_green("tiles [n | cxr | off]"), ": Review this photo in parts ({.code tiles} 2 x 2, {.code tiles 3}, {.code tiles 3x2}) or whole ({.code tiles off}); it is saved and opened again"),
             "*" = paste0(cli::col_green("class <name/id>"), ": Change active class for new boxes (active: {.val {active_cl_name}} [id: {active_cl_id}])"),
             "*" = paste0(cli::col_green("clear"), ": Remove all objects"),
             "*" = paste0(cli::col_green("q / abort"), ": Cancel editing and leave label file untouched")
@@ -4426,10 +5007,22 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
           "Select action [Enter = Save]: "
         }
 
-        ans <- tryCatch(
+        if (n_parts && part_i < n_parts) {
+          prompt_txt <- sprintf("Select action [Enter = Next part (%d/%d)]: ", part_i + 1L, n_parts)
+          # the background worker searches the next part with the labels as they are now, so
+          # its boxes are there on <Enter> (queued again only when its exemplars changed)
+          if (is_sam3 && mode != "edit" && !part_done[part_i + 1L]) {
+            try(.sam3_rv_predecode(rv, curr_idx, boxes = boxes, js = part_i + 1L), silent = TRUE)
+          }
+        }
+
+        ans <- if (!is.null(pending_cmd)) {
+          pending_cmd
+        } else tryCatch(
           tolower(trimws(readline(prompt_txt))),
           interrupt = function(e) "q"
         )
+        pending_cmd <- NULL
 
         if (ans %in% c("rm", "del_img", "delete_img", "remove_img", "remove_image", "delete_image")) {
           cli::cli_alert_warning("You are about to PERMANENTLY DELETE {.file {basename(target_img_path)}} and its annotations from the dataset!")
@@ -4465,6 +5058,185 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
           nav_action <- if (is_sequential_mode) "next" else "exit"
           break
         }
+
+        # `crop`: the photo is cut to an area with its proportion and its labels follow. The
+        # original photo is kept once in <dataset>/crop_backup (as .orig, not read as an image);
+        # the labels are saved (with their .bak) and the photo is opened again.
+        if (ans %in% c("crop", "cut")) {
+          zoom <- NULL
+          redraw()
+          cli::cli_alert_info("Click 2 opposite corners of the area to keep: it grows to the proportion of the photo ({img_w} x {img_h} px). <Esc> cancels.")
+          c_pts <- tryCatch(graphics::locator(n = 2, type = "p", pch = 3, col = "#FFFF00", cex = 1.4, lwd = 2),
+                            error = function(e) NULL)
+          restore_view <- function() { zoom <<- base_zoom; redraw() }
+          if (is.null(c_pts) || length(c_pts$x) != 2L) {
+            cli::cli_alert_info("Crop cancelled.")
+            restore_view()
+            next
+          }
+          c_rect <- .crop_rect_ratio(c_pts$x, c_pts$y, img_w, img_h)
+          c_w <- c_rect[2] - c_rect[1] + 1L
+          c_h <- c_rect[4] - c_rect[3] + 1L
+          if (c_w >= img_w && c_h >= img_h) {
+            cli::cli_alert_info("The area is the whole photo: nothing to crop.")
+            restore_view()
+            next
+          }
+          if (c_w < 32L || c_h < 32L) {
+            cli::cli_alert_warning("The area is too small.")
+            restore_view()
+            next
+          }
+          graphics::rect(c_rect[1] - 1, c_rect[3] - 1, c_rect[2], c_rect[4], border = "#FFFF00", lwd = 3)
+          c_lab <- .crop_labels(boxes, polygons, c_rect, img_w, img_h)
+          c_ok <- tolower(trimws(readline(sprintf(
+            "Crop to %d x %d px? %d of %d objects kept (%d cut at the edge, %d left out). [y/N]: ",
+            c_w, c_h, c_lab$kept, nrow(boxes), c_lab$cut, c_lab$dropped))))
+          if (!c_ok %in% c("y", "yes", "s", "sim")) {
+            cli::cli_alert_info("Crop cancelled.")
+            restore_view()
+            next
+          }
+          # image_import() gives pliman's own "image" class: plain array for EBImage::writeImage()
+          c_arr <- array(as.numeric(curr_img), dim(curr_img))
+          c_img <- if (length(dim(c_arr)) == 3L) {
+            EBImage::Image(c_arr[c_rect[1]:c_rect[2], c_rect[3]:c_rect[4], , drop = FALSE],
+                           colormode = if (dim(c_arr)[3] >= 3L) "Color" else "Grayscale")
+          } else {
+            EBImage::Image(c_arr[c_rect[1]:c_rect[2], c_rect[3]:c_rect[4], drop = FALSE], colormode = "Grayscale")
+          }
+          rm(c_arr)
+          c_bak <- file.path(dir_path, "crop_backup", paste0(basename(target_img_path), ".orig"))
+          c_done <- tryCatch({
+            dir.create(dirname(c_bak), recursive = TRUE, showWarnings = FALSE)
+            # the first original is the one kept (a second crop does not replace it)
+            if (!file.exists(c_bak) && !file.copy(target_img_path, c_bak)) stop("could not copy the original photo")
+            suspendInterrupts(EBImage::writeImage(c_img, target_img_path, quality = 95))
+            TRUE
+          }, error = function(e) {
+            cli::cli_alert_warning("The photo was not cropped: {conditionMessage(e)}")
+            FALSE
+          })
+          if (!isTRUE(c_done)) {
+            restore_view()
+            next
+          }
+          curr_img <- tryCatch(image_import(target_img_path), error = function(e) c_img)
+          img_w <- c_lab$w
+          img_h <- c_lab$h
+          boxes <- c_lab$boxes
+          polygons <- c_lab$polygons
+          # the parts of this photo, and anything encoded or searched for it, changed
+          tile_force[[as.character(curr_idx)]] <- NULL
+          if (is_sam3) {
+            .sam3_pf_forget_photo(curr_idx)
+            rv$plans[[as.character(curr_idx)]] <- NULL
+            if (identical(rv$k, curr_idx)) rv$k <- NULL
+          }
+          if (isTRUE(verbose)) cli::cli_alert_success("{.file {base_stem}} cropped to {c_w} x {c_h} px; the original is in {.file {c_bak}}. The labels are saved and the photo is opened again.")
+          nav_action <- "reopen"
+          break
+        }
+
+        # `tiles` / `tiles 3` / `tiles 3x2` / `tiles off`: this photo in parts (or whole), with
+        # or without revise_tiles. The photo is saved (not recorded as reviewed) and opened again.
+        if (grepl("^tiles?(\\s|$)", ans)) {
+          g_new <- .tile_cmd_grid(sub("^tiles?", "", ans))
+          if (is.null(g_new)) {
+            cli::cli_alert_warning("Use {.code tiles} (2 x 2), {.code tiles 3} (3 x 3), {.code tiles 3x2} (3 columns, 2 rows) or {.code tiles off} (the whole photo).")
+            next
+          }
+          g_now <- if (n_parts) c(length(unique(vapply(parts, function(p) p$core[1], 0))),
+                                  length(unique(vapply(parts, function(p) p$core[3], 0)))) else c(1L, 1L)
+          if (identical(as.integer(g_new), g_now)) {
+            cli::cli_alert_info("{.file {base_stem}} is already shown {if (prod(g_new) == 1L) 'whole' else paste0('in ', g_new[1], ' x ', g_new[2], ' parts')}.")
+            next
+          }
+          tile_force[[as.character(curr_idx)]] <- as.integer(g_new)
+          if (isTRUE(verbose)) cli::cli_alert_success("{.file {base_stem}} is saved and opened again {if (prod(g_new) == 1L) 'whole' else paste0('in ', g_new[1], ' x ', g_new[2], ' parts (columns x rows)')}; the other photos keep {if (isTRUE(revise_tiles)) 'the automatic parts' else 'the whole view'}.")
+          nav_action <- "reopen"
+          break
+        }
+
+        # `model sam3` (or `model efficientsam3`): SAM 3 from now on. The photo is saved (not
+        # recorded as reviewed) and opened again, so its labels become the exemplars.
+        if (grepl("^model(\\s|$)", ans)) {
+          m_arg <- trimws(sub("^model", "", ans))
+          # `model sam3 pick`: the labels of this photo are not used as exemplars; you draw them
+          m_pick <- grepl("\\spick$", m_arg)
+          m_arg <- trimws(sub("\\spick$", "", m_arg))
+          # `model off`: back to reviewing without a model (the boxes on screen are kept)
+          if (m_arg %in% c("off", "none", "no", "0")) {
+            if (!is_sam3) {
+              cli::cli_alert_info("No model is on.")
+              next
+            }
+            if (sam_pf_here) {
+              .sam3_pf_stop()
+              sam_pf_here <- FALSE
+              sam_depth <- 0L
+            }
+            is_sam3 <- FALSE
+            if (mode_missing) mode <- "edit"
+            if (threshold_missing) box_threshold <- 0.25
+            if (isTRUE(verbose)) cli::cli_alert_success("{sam_name} off: the review goes on without a model ({.code model sam3} turns it on again). The boxes on screen are kept.")
+            next
+          }
+          v_new <- .sam3_variant(m_arg)
+          if (is.null(v_new)) {
+            cli::cli_alert_warning("Use {.code model sam3}, {.code model efficientsam3} or {.code model off}.")
+            next
+          }
+          if (is_sam3) {
+            cli::cli_alert_info("{sam_name} is already on{if (m_pick) ': use {.code pick}' else ''}.")
+            next
+          }
+          old_flags <- list(sam3_variant = sam3_variant, mode = mode, box_threshold = box_threshold)
+          sam3_variant <- v_new
+          sam_name <- .sam3_display_name(v_new)
+          if (mode_missing) mode <- "append"
+          if (threshold_missing) box_threshold <- .sam3_default_conf(v_new)
+          ok <- tryCatch(sam3_init(), error = function(e) {
+            cli::cli_alert_warning("{sam_name} could not start: {conditionMessage(e)}")
+            FALSE
+          })
+          if (!isTRUE(ok)) {
+            sam3_variant <- old_flags$sam3_variant
+            mode <- old_flags$mode
+            box_threshold <- old_flags$box_threshold
+            rv <- NULL
+            next
+          }
+          is_sam3 <- TRUE
+          if (m_pick) {
+            # opened again without a search (its labels would be the exemplars), straight into pick
+            mode_after_pick <- mode
+            mode <- "edit"
+            pending_cmd <- "pick"
+            if (isTRUE(verbose)) cli::cli_alert_success("{sam_name} on for the rest of the session: {.file {base_stem}} is saved and opened again to {.code pick} its objects{if (n_parts) paste0(' (part ', part_i, ' of ', n_parts, ')') else ''}.")
+          } else if (isTRUE(verbose)) {
+            cli::cli_alert_success("{sam_name} on for the rest of the session: {.file {base_stem}} is saved and opened again with the objects it finds (this first photo waits for the encoder to load and run on each part; the next ones are encoded while you review).")
+          }
+          # in parts: the same part again. With pick, the parts already seen stay seen; without
+          # it, every part is searched when shown
+          if (n_parts) reopen_part <- list(idx = curr_idx, n = n_parts, part = part_i,
+                                           done = if (m_pick) part_done else NULL)
+          nav_action <- "reopen"
+          break
+        }
+
+        # parts: Enter / n and p walk through them before leaving the photo
+        if (n_parts && part_i < n_parts && ans %in% c("", "c", "continue", "ok", "y", "yes", "n", "next")) {
+          part_i <- part_i + 1L
+          next
+        }
+        if (n_parts && part_i > 1L && ans %in% c("p", "prev", "previous")) {
+          part_i <- part_i - 1L
+          next
+        }
+        # leaving before the last part: what was done is saved, but the photo is not
+        # recorded as reviewed (resume = TRUE shows it again)
+        parts_left <- n_parts > 0L && !all(part_done) && !identical(ans, "save")
 
         if (ans == "" || ans %in% c("c", "continue", "save", "ok", "y", "yes")) {
           nav_action <- if (is_sequential_mode) "next" else "exit"
@@ -4535,6 +5307,183 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
           next
         }
 
+        if (grepl("^(z|zoom)(\\s|$)", ans)) {
+          if (!ans %in% c("z", "zoom")) {
+            zoom <- base_zoom
+          } else {
+            # a new area is chosen on the whole photo (or on the whole part)
+            if (!identical(zoom, base_zoom)) {
+              zoom <- base_zoom
+              redraw()
+            }
+            cli::cli_alert_info("Click 2 opposite corners of the area to enlarge (<Esc> keeps the whole photo).")
+            z_pts <- tryCatch(graphics::locator(n = 2, type = "p", pch = 3, col = "#FFFF00", cex = 1.4, lwd = 2),
+                              error = function(e) NULL)
+            if (!is.null(z_pts) && length(z_pts$x) == 2L) {
+              zx <- pmin(img_w, pmax(1, round(range(z_pts$x))))
+              zy <- pmin(img_h, pmax(1, round(range(z_pts$y))))
+              if (diff(zx) >= 20 && diff(zy) >= 20) {
+                zoom <- c(zx, zy)
+                cli::cli_alert_info("All commands work in the enlarged area. {.code z} chooses another one, {.code z off} shows the whole photo.")
+              } else {
+                cli::cli_alert_warning("The area is too small.")
+              }
+            }
+          }
+          redraw()
+          next
+        }
+
+        if (ans %in% c("u", "undo")) {
+          n_u <- length(undo_stack)
+          if (n_u == 0L) {
+            cli::cli_alert_info("Nothing to undo.")
+          } else {
+            last_state <- undo_stack[[n_u]]
+            undo_stack <- undo_stack[-n_u]
+            boxes <- last_state$boxes
+            polygons <- last_state$polygons
+            if (is_sam3) sam_rejected <- last_state$rejected
+            cli::cli_alert_success("Last change undone ({nrow(boxes)} object{?s}).")
+            redraw()
+          }
+          next
+        }
+
+        # SAM 3: 'pick' starts the photo over from boxes drawn now: the labels it had (wrong ones,
+        # e.g.) are removed and are no longer exemplars; SAM 3 adds the objects like the drawn ones.
+        if (ans %in% c("pick", "pk")) {
+          if (!is_sam3) {
+            cli::cli_alert_info("{.code pick} needs SAM 3: {.code model sam3 pick} turns it on and starts with it.")
+            next
+          }
+          restore_mode <- function() if (!is.null(mode_after_pick)) { mode <<- mode_after_pick; mode_after_pick <<- NULL }
+          cli::cli_alert_info("Draw a box around 1 or 2 typical {.val {active_cl_name}} (2 opposite corners each). <Esc> when done: SAM 3 then finds the similar ones. The labels of {if (n_parts) 'this part' else 'the photo'} are replaced ({.code u} brings them back).")
+          pk <- NULL
+          repeat {
+            pk_pts <- tryCatch(graphics::locator(n = 2, type = "p", pch = 3, col = "#00FF66", cex = 1.6, lwd = 2.5),
+                               error = function(e) NULL)
+            if (is.null(pk_pts) || length(pk_pts$x) < 2L) break
+            xy <- c(min(pk_pts$x), min(pk_pts$y), max(pk_pts$x), max(pk_pts$y))
+            if (xy[3] - xy[1] < 2 || xy[4] - xy[2] < 2) {
+              cli::cli_alert_warning("Clicked points were too close. Box skipped.")
+              next
+            }
+            pk <- rbind(pk, xy)
+            graphics::rect(xy[1], xy[2], xy[3], xy[4], border = "#00FF66", lwd = 2.5)
+            cli::cli_alert_success("{nrow(pk)} exemplar{?s}. Draw another, or <Esc> to search.")
+          }
+          if (is.null(pk)) {
+            cli::cli_alert_info("No box drawn: the labels are kept.")
+            restore_mode()
+            redraw()
+            next
+          }
+          pk_id <- if (active_class_idx <= length(class_id)) class_id[active_class_idx] else class_id[1]
+          pk_new <- data.frame(index = seq_len(nrow(pk)), xmin = pk[, 1], ymin = pk[, 2], xmax = pk[, 3], ymax = pk[, 4],
+                               cx = (pk[, 1] + pk[, 3]) / 2, cy = (pk[, 2] + pk[, 4]) / 2, class_id = pk_id,
+                               class_name = active_cl_name, conf = 2, stringsAsFactors = FALSE)
+          # in parts only the labels of the part on screen are replaced: the other parts keep theirs
+          pk_keep <- if (n_parts) which(!.sam3_rv_in_core(boxes, part_core)) else integer(0)
+          pk_old_polys <- if (length(polygons)) polygons[pk_keep] else NULL
+          pk_kept <- boxes[pk_keep, , drop = FALSE]
+          common <- intersect(names(pk_kept), names(pk_new))
+          boxes <- rbind(pk_kept[, common, drop = FALSE], pk_new[, common, drop = FALSE])
+          boxes$index <- seq_len(nrow(boxes))
+          rownames(boxes) <- NULL
+          polygons <- if (identical(task, "segment") || length(pk_old_polys)) {
+            c(if (length(pk_old_polys)) pk_old_polys else vector("list", nrow(pk_kept)), vector("list", nrow(pk_new)))
+          } else list()
+          sam_rejected <- NULL
+          # the parts that have no exemplar inside see these ones on a strip, so the photo is
+          # planned and encoded again (same parts as before)
+          pk_old <- rv$plans[[as.character(curr_idx)]]
+          pk_grid <- if (!is.null(pk_old)) pk_old$grid else .sam3_rv_grid(img_w, img_h, boxes, rv$tiles, rv$grid)
+          rv$plans[[as.character(curr_idx)]] <- .sam3_rv_plan_forced(rv, curr_idx, sam_mat, boxes, pk_grid)
+          .sam3_pf_forget_photo(curr_idx)
+          .sam3_rv_requeue(rv, curr_idx, target_img_path, first = part_only())
+          if (n_parts) parts <- rv$plans[[as.character(curr_idx)]]$tiles
+          restore_mode()
+          sam_ran <- sam_detect(boxes, part_only())
+          if (!isTRUE(sam_ran)) {
+            redraw()
+            next
+          }
+          st <- .sam3_rv_add(rv, list(boxes = boxes, polygons = polygons), sam_rejected, core = part_core)
+          boxes <- st$boxes
+          polygons <- st$polygons
+          cli::cli_alert_success("{nrow(boxes) - nrow(pk_kept) - nrow(pk)} object{?s} found like the {nrow(pk)} drawn{if (n_parts) paste0(' in part ', part_i, ' (the other parts keep their labels; ', nrow(boxes), ' in the photo)') else paste0(' (', nrow(boxes), ' in total)')}. {.code t} changes the threshold, {.code u} brings back the labels before {.code pick}.")
+          redraw()
+          next
+        }
+
+        # SAM 3: 'x' searches again, 't <value>' changes the threshold of the added objects
+        if (is_sam3 && (ans %in% c("x", "find") || grepl("^(t|threshold)(\\s|$)", ans))) {
+          if (!ans %in% c("x", "find")) {
+            new_t <- suppressWarnings(as.numeric(sub(",", ".", sub("^(t|threshold)\\s*", "", ans), fixed = TRUE)))
+            if (length(new_t) != 1L || is.na(new_t) || new_t <= 0 || new_t >= 1) {
+              cli::cli_alert_warning("Give a threshold between 0 and 1, e.g. {.code t 0.4} (now {rv$threshold}).")
+              next
+            }
+            # detections are kept down to max(0.1, threshold / 3): below that, search again
+            stale <- FALSE
+            rv$threshold <- new_t
+            drop_t <- which(boxes$conf < min(new_t, 1) & .sam3_rv_in_core(boxes, part_core))
+            if (length(drop_t) > 0L) {
+              boxes <- boxes[-drop_t, , drop = FALSE]
+              if (length(polygons) >= max(drop_t)) polygons <- polygons[-drop_t]
+              if (nrow(boxes) > 0L) boxes$index <- seq_len(nrow(boxes))
+            }
+          } else {
+            stale <- TRUE
+            drop_t <- integer(0)
+          }
+          if (stale || !.sam3_rv_searched(rv, curr_idx, part_only())) {
+            sam_ran <- sam_detect(boxes, part_only())
+            if (!isTRUE(sam_ran)) {
+              if (identical(sam_ran, FALSE)) cli::cli_alert_warning("Mark at least one object first ({.code e} or {.code a}).")
+              next
+            }
+          }
+          n_before <- nrow(boxes)
+          st <- .sam3_rv_add(rv, list(boxes = boxes, polygons = polygons), sam_rejected, core = part_core)
+          boxes <- st$boxes
+          polygons <- st$polygons
+          cli::cli_alert_success("{nrow(boxes) - n_before} object{?s} added{if (length(drop_t)) paste0(', ', length(drop_t), ' removed') else ''} (threshold {rv$threshold}). {nrow(boxes)} in total.")
+          redraw()
+          next
+        }
+
+        # SAM 3: 'f' refits boxes to the objects
+        if (is_sam3 && grepl("^(f|fit)(\\s|$)", ans)) {
+          f_arg <- trimws(sub("^(f|fit)\\s*", "", ans))
+          f_idx <- if (f_arg == "all") {
+            which(.sam3_rv_in_core(boxes, part_core))
+          } else if (nzchar(f_arg)) {
+            intersect(suppressWarnings(as.integer(unlist(strsplit(f_arg, "[,;[:space:]]+")))), seq_len(nrow(boxes)))
+          } else {
+            cli::cli_alert_info("Click inside each box to refit. Press <Esc> or right-click when finished.")
+            f_pts <- tryCatch(graphics::locator(n = 200, type = "p", pch = 4, col = "#FFFF00", cex = 1.4, lwd = 2),
+                              error = function(e) NULL)
+            unique(unlist(lapply(seq_along(f_pts$x), function(q) {
+              inb <- which(f_pts$x[q] >= boxes$xmin & f_pts$x[q] <= boxes$xmax & f_pts$y[q] >= boxes$ymin & f_pts$y[q] <= boxes$ymax)
+              inb[which.min((boxes$cx[inb] - f_pts$x[q])^2 + (boxes$cy[inb] - f_pts$y[q])^2)]
+            })))
+          }
+          if (length(f_idx) == 0L) {
+            cli::cli_alert_warning("No box selected.")
+            next
+          }
+          if (!.sam3_rv_searched(rv, curr_idx, part_only()) && !isTRUE(sam_detect(boxes, part_only()))) next
+          st <- .sam3_rv_fit(rv, list(boxes = boxes, polygons = polygons), f_idx)
+          boxes <- st$boxes
+          polygons <- st$polygons
+          n_fit <- length(attr(st, "fitted"))
+          cli::cli_alert_success("{n_fit} of {length(f_idx)} box{?es} refitted{if (n_fit < length(f_idx)) ' (SAM 3 did not find the others; they were left as they are)' else ''}. {.code u} undoes it.")
+          redraw()
+          next
+        }
+
         if (ans %in% c("clear", "empty", "all")) {
           boxes <- data.frame(
             index = integer(0), xmin = numeric(0), ymin = numeric(0), xmax = numeric(0), ymax = numeric(0),
@@ -4543,9 +5492,7 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
           )
           polygons <- list()
           cli::cli_alert_success("Cleared all objects. Image is now set as negative/background.")
-          .yolo_render_edit_canvas(curr_img, boxes, polygons, base_stem, split_name, task, rainbow,
-                                   show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex,
-                                   img_idx = split_idx)
+          redraw()
           next
         }
 
@@ -4599,13 +5546,12 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
           nums <- nums[!is.na(nums)]
           del_idx <- intersect(nums, seq_len(nrow(boxes)))
           if (length(del_idx) > 0L) {
+            if (is_sam3) sam_rejected <- rbind(sam_rejected, boxes[del_idx[boxes$conf[del_idx] < 1], , drop = FALSE])
             boxes <- boxes[-del_idx, , drop = FALSE]
             if (length(polygons) >= max(del_idx)) polygons <- polygons[-del_idx]
             if (nrow(boxes) > 0L) boxes$index <- seq_len(nrow(boxes))
             cli::cli_alert_success("Deleted object(s): {.val {del_idx}}. {nrow(boxes)} remaining.")
-            .yolo_render_edit_canvas(curr_img, boxes, polygons, base_stem, split_name, task, rainbow,
-                                     show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex,
-                                   img_idx = split_idx)
+            redraw()
           } else {
             cli::cli_alert_warning("No matching object indices found.")
           }
@@ -4649,13 +5595,12 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
             }
             del_indices <- unique(del_indices)
             if (length(del_indices) > 0L) {
+              if (is_sam3) sam_rejected <- rbind(sam_rejected, boxes[del_indices[boxes$conf[del_indices] < 1], , drop = FALSE])
               boxes <- boxes[-del_indices, , drop = FALSE]
               if (length(polygons) >= max(del_indices)) polygons <- polygons[-del_indices]
               if (nrow(boxes) > 0L) boxes$index <- seq_len(nrow(boxes))
               cli::cli_alert_success("Removed {length(del_indices)} object(s). {nrow(boxes)} remaining.")
-              .yolo_render_edit_canvas(curr_img, boxes, polygons, base_stem, split_name, task, rainbow,
-                                       show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex,
-                                   img_idx = split_idx)
+              redraw()
             } else {
               cli::cli_alert_warning("No object was close to the clicked point(s).")
             }
@@ -4664,10 +5609,12 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
         }
 
         # Handle 'a' (click to add bounding boxes continuously)
-        if (ans %in% c("a", "add", "new") || grepl("^(a|add)\\s+", ans)) {
+        # and, with SAM 3, 'e' (one click per object)
+        if (ans %in% c("a", "add", "new") || grepl("^(a|add)\\s+", ans) ||
+            (is_sam3 && grepl("^e(\\s|$)", ans))) {
           add_cl_idx <- active_class_idx
-          if (grepl("^(a|add)\\s+", ans)) {
-            cl_arg <- trimws(sub("^(a|add)\\s+", "", ans))
+          if (grepl("^(a|add|e)\\s+", ans)) {
+            cl_arg <- trimws(sub("^(a|add|e)\\s+", "", ans))
             if (grepl("^\\d+$", cl_arg)) {
               c_num <- as.integer(cl_arg)
               if (c_num %in% class_id) add_cl_idx <- which(class_id == c_num)[1]
@@ -4679,6 +5626,46 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
           }
           target_cl_name <- if (add_cl_idx <= length(class_names)) class_names[add_cl_idx] else class_names[1]
           target_cl_id <- if (add_cl_idx <= length(class_id)) class_id[add_cl_idx] else class_id[1]
+
+          if (grepl("^e(\\s|$)", ans)) {
+            cli::cli_alert_info("Click once on each {.val {target_cl_name}} without a label. Press <Esc> or right-click when finished.")
+            n_added <- 0L
+            repeat {
+              pt <- tryCatch(graphics::locator(n = 1, type = "p", pch = 3, col = "#00FF66", cex = 1.2, lwd = 2),
+                             error = function(e) NULL)
+              if (is.null(pt) || length(pt$x) < 1L) break
+              on_box <- which(pt$x >= boxes$xmin & pt$x <= boxes$xmax & pt$y >= boxes$ymin & pt$y <= boxes$ymax)
+              hit <- tryCatch(.sam3_rv_click(rv, curr_idx, sam_mat, boxes, pt$x, pt$y), error = function(e) {
+                cli::cli_alert_warning("SAM 3 click error: {conditionMessage(e)}")
+                NULL
+              })
+              if (!is.null(hit) && length(on_box) > 0L) {
+                ov <- .sam3_rv_overlap(hit$xy, boxes[on_box, .sam3_rv_xy])
+                if (any(ov$iou > 0.6)) {
+                  cli::cli_alert_info("That object is already labelled (#{on_box[which.max(ov$iou)]}).")
+                  next
+                }
+              }
+              if (is.null(hit)) {
+                cli::cli_alert_warning("No object found under the click; use {.code a} to draw its box.")
+                next
+              }
+              st <- .sam3_rv_append(rv, list(boxes = boxes, polygons = polygons),
+                                    .sam3_rv_row(rv, hit$xy, target_cl_id, 2), list(hit$poly))
+              boxes <- st$boxes
+              polygons <- st$polygons
+              n_added <- n_added + 1L
+              graphics::rect(hit$xy[1], hit$xy[2], hit$xy[3], hit$xy[4], border = "#00FF66", lwd = 2.5)
+              cli::cli_alert_success("Object #{nrow(boxes)} added ({target_cl_name}). Click the next one, or <Esc> to finish.")
+            }
+            if (n_added > 0L) {
+              cli::cli_alert_success("Added {n_added} object{?s} ({nrow(boxes)} total).")
+              redraw()
+            } else {
+              cli::cli_alert_info("No objects added.")
+            }
+            next
+          }
 
           cli::cli_alert_info("Adding bounding boxes for {.val {target_cl_name}} (2 diagonal clicks per box).")
           cli::cli_alert_info("Click corners continuously. Press <Esc> or right-click when finished.")
@@ -4709,12 +5696,14 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
               cx = (x1 + x2) / 2, cy = (y1 + y2) / 2,
               class_id = target_cl_id,
               class_name = target_cl_name,
-              conf = 1.0,
+              conf = if (is_sam3) 2 else 1,     # 2: made by hand in this session (see the colors)
               stringsAsFactors = FALSE
             )
             boxes <- rbind(boxes, new_row)
             boxes$index <- seq_len(nrow(boxes))
-            polygons[[length(polygons) + 1L]] <- NULL
+            # one polygon entry per box (NULL: saved as the 4 corners of the box); with a
+            # shorter list the whole file was saved as bounding boxes
+            if (identical(task, "segment")) length(polygons) <- nrow(boxes)
 
             # Draw the box immediately on the screen in real-time
             graphics::rect(x1, y1, x2, y2, border = "#00FF66", lwd = 2.5, lty = 1)
@@ -4726,9 +5715,7 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
 
           if (n_added > 0L) {
             cli::cli_alert_success("Finished adding boxes! Added {n_added} new box{?es} ({nrow(boxes)} total).")
-            .yolo_render_edit_canvas(curr_img, boxes, polygons, base_stem, split_name, task, rainbow,
-                                     show_bbox, show_polygon, show_points, show_labels, show_indices, point_pch, point_cex,
-                                   img_idx = split_idx)
+            redraw()
           } else {
             cli::cli_alert_info("No boxes added.")
           }
@@ -4742,11 +5729,6 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
     # ----------------------------------------------------------------------------
     backup_file <- NULL
     if (!skip_save) {
-      if (isTRUE(backup) && file.exists(dest_lbl_path)) {
-        backup_file <- paste0(dest_lbl_path, ".bak")
-        file.copy(dest_lbl_path, backup_file, overwrite = TRUE)
-      }
-
       txt_lines <- character(0)
       n_final <- nrow(boxes)
 
@@ -4784,8 +5766,15 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
         }
       }
 
-      # Write updated label file
-      writeLines(txt_lines, dest_lbl_path)
+      # Back up and write the label file. Not interruptible: a second <Esc> (or Stop) while
+      # saving left the backup made and the new labels unsaved.
+      suspendInterrupts({
+        if (isTRUE(backup) && file.exists(dest_lbl_path)) {
+          backup_file <- paste0(dest_lbl_path, ".bak")
+          file.copy(dest_lbl_path, backup_file, overwrite = TRUE)
+        }
+        writeLines(txt_lines, dest_lbl_path)
+      })
 
       # Update review preview if review directory exists
       rev_dir <- file.path(dir_path, "review")
@@ -4824,7 +5813,16 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
       }
 
       session_saved <- session_saved + 1L
-      .yolo_review_log_add(dir_path, all_rel[curr_idx])
+      reopen <- identical(nav_action, "reopen")   # `model sam3`: the photo comes back at once
+      if (!parts_left && !reopen) {
+        .yolo_review_log_add(dir_path, all_rel[curr_idx])
+      } else {
+        if (is.null(.yolo_review_log_read(dir_path))) .yolo_review_log_reset(dir_path)
+        if (parts_left && isTRUE(verbose)) cli::cli_alert_info("{sum(part_done)} of {n_parts} parts seen: the photo will be shown again when the review is resumed.")
+      }
+      # exemplars for the photos that have no labels yet
+      if (is_sam3 && !reopen) .sam3_rv_remember(rv, sam_mat, boxes)
+      if (!is.null(boxes$conf)) boxes$conf <- pmin(boxes$conf, 1)
       reviewed_results[[length(reviewed_results) + 1L]] <- list(
         image_path = target_img_path,
         label_path = dest_lbl_path,
@@ -4873,6 +5871,8 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
       } else {
         cli::cli_alert_warning("Target {target_num} is not in the current image selection.")
       }
+    } else if (nav_action == "reopen") {
+      # same photo again (`model sam3`)
     } else if (nav_action == "exit") {
       break
     } else {
@@ -4914,7 +5914,9 @@ yolo_image_edit <- yolo_dataset_review
                                      show_indices = TRUE,
                                      point_pch = 19,
                                      point_cex = 1.6,
-                                     img_idx = NA_integer_) {
+                                     img_idx = NA_integer_,
+                                     mark_new = FALSE,
+                                     view = NULL) {
   dims <- dim(img)
   img_w <- dims[1]
   img_h <- dims[2]
@@ -4928,6 +5930,12 @@ yolo_image_edit <- yolo_dataset_review
     sprintf("%sImage: %s [%s] | %d objects | Task: %s", idx_prefix, img_name, split_name, n_objs, toupper(task))
   }
   sub_str <- "[r] remove  |  [a] add box  |  [d <numbers>] delete  |  [Enter/c] save  |  [q] cancel"
+  # objects added in this session: found by SAM 3 (conf < 1), clicked or drawn (conf = 2)
+  is_new <- if (isTRUE(mark_new) && n_objs > 0L) boxes$conf != 1 else rep(FALSE, n_objs)
+  if (isTRUE(mark_new)) {
+    sub_str <- "[r] remove  |  [e] click missed objects  |  [x] search  |  [f] refit boxes  |  [a] add box  |  [z] zoom  |  [u] undo  |  [Enter/c] save"
+    if (any(is_new)) title_str <- paste0(title_str, sprintf(" | %d added (thicker line)", sum(is_new)))
+  }
 
   plot(
     img,
@@ -4939,46 +5947,66 @@ yolo_image_edit <- yolo_dataset_review
     col.sub = "#555555",
     font.sub = 3,
     cex.sub = 0.85,
-    mar = c(2.2, 1.5, 4.0, 1.5)
+    mar = c(2.2, 1.5, 4.0, 1.5),
+    xlim = view[1:2],
+    ylim = view[3:4]
   )
 
   if (n_objs == 0L) {
     return(invisible(NULL))
   }
+  # with a zoom (`view` = x1, x2, y1, y2) only the objects in it are drawn
+  shown <- if (is.null(view)) seq_len(n_objs) else {
+    which(boxes$xmax >= view[1] & boxes$xmin <= view[2] & boxes$ymax >= view[3] & boxes$ymin <= view[4])
+  }
+  # thin lines on objects that are small on the screen, which a 2-pixel line would cover
+  scr <- graphics::par("pin")[1] * 96 / abs(diff(graphics::par("usr")[1:2]))   # screen pixels per image pixel
+  box_px <- stats::median(pmin(boxes$xmax - boxes$xmin, boxes$ymax - boxes$ymin)) * scr
+  box_lwd <- if (is.finite(box_px)) max(0.8, min(2, box_px / 25)) else 2
 
-  cols_border <- if (isTRUE(rainbow)) {
+  cols_border <- if (isTRUE(mark_new)) {
+    # labels of the file: one thin cyan line; added ones: warm hues (purple to yellow), in
+    # golden-ratio steps so that neighbours in the list differ
+    cb <- rep("#00FFCC", n_objs)
+    hue <- (0.80 + 0.36 * ((seq_len(n_objs) * 0.618034) %% 1)) %% 1
+    if (any(is_new)) cb[is_new] <- if (isTRUE(rainbow)) grDevices::hsv(hue, 0.85, 1)[is_new] else "#FF33CC"
+    cb
+  } else if (isTRUE(rainbow)) {
     grDevices::rainbow(n_objs, s = 0.85, v = 0.95)
   } else {
     rep("#00FFCC", n_objs)
   }
+  obj_lwd <- box_lwd + 0.8 * is_new
   cols_poly <- grDevices::adjustcolor(cols_border, alpha.f = 0.35)
 
   # Draw polygons if available
   if (isTRUE(show_polygon) && length(polygons) > 0L) {
-    for (i in seq_along(polygons)) {
+    for (i in intersect(shown, seq_along(polygons))) {
       poly <- polygons[[i]]
       if (!is.null(poly) && length(poly) >= 6L) {
         px <- if (max(poly) <= 1.05) poly[c(TRUE, FALSE)] * img_w else poly[c(TRUE, FALSE)]
         py <- if (max(poly) <= 1.05) poly[c(FALSE, TRUE)] * img_h else poly[c(FALSE, TRUE)]
         cb <- cols_border[((i - 1L) %% length(cols_border)) + 1L]
         cp <- cols_poly[((i - 1L) %% length(cols_poly)) + 1L]
-        graphics::polygon(px, py, col = cp, border = cb, lwd = 2)
+        graphics::polygon(px, py, col = cp, border = cb, lwd = obj_lwd[i])
       }
     }
   }
 
   # Draw bounding boxes
   if (isTRUE(show_bbox) && nrow(boxes) > 0L) {
-    for (i in seq_len(nrow(boxes))) {
+    for (i in shown) {
       bx <- boxes[i, ]
       cb <- cols_border[((i - 1L) %% length(cols_border)) + 1L]
-      graphics::rect(bx$xmin, bx$ymin, bx$xmax, bx$ymax, border = cb, lwd = 2)
+      # the extra width goes outside the box, so that it does not cover the object
+      o <- if (is_new[i]) 0.4 / scr else 0
+      graphics::rect(bx$xmin - o, bx$ymin - o, bx$xmax + o, bx$ymax + o, border = cb, lwd = obj_lwd[i])
     }
   }
 
   # Draw center points (solid colored circle with dark border)
   if (isTRUE(show_points) && nrow(boxes) > 0L) {
-    for (i in seq_len(nrow(boxes))) {
+    for (i in shown) {
       bx <- boxes[i, ]
       cx <- (bx$xmin + bx$xmax) / 2
       cy <- (bx$ymin + bx$ymax) / 2
@@ -4990,7 +6018,7 @@ yolo_image_edit <- yolo_dataset_review
 
   # Draw badges with index numbers (#1, #2...) and labels
   if (nrow(boxes) > 0L && (isTRUE(show_labels) || isTRUE(show_indices))) {
-    for (i in seq_len(nrow(boxes))) {
+    for (i in shown) {
       bx <- boxes[i, ]
       cb <- cols_border[((i - 1L) %% length(cols_border)) + 1L]
       tag_parts <- character(0)
@@ -10514,6 +11542,12 @@ yolo_plot <- function(x, ...) {
 #' @param badge Logical. Whether to draw a filled badge behind label text (default `FALSE`).
 #' @param interactive Logical. Whether to allow interactive clicking/refinement (default `interactive()`).
 #' @param verbose Logical. Whether to display informative progress messages (default `TRUE`).
+#' @param labels Optional existing labels for the sampled images: a folder (or a vector of
+#'   files) of YOLO `.txt` label files named after the images (`img_01.jpg` ->
+#'   `img_01.txt`; boxes or polygons, normalized). When given, the few-shot labeling step is
+#'   skipped (`model_fewshot`, `prompt` and `interactive` are ignored) and the workflow starts
+#'   from these labels: useful when a few images were already labeled in another tool or with
+#'   [yolo_dataset_review()]. A sampled image without a label file aborts the call.
 #' @param ... Additional arguments passed to [yolo_train()] (e.g., `scale = 0.35`, `degrees = 15`).
 #'
 #' @return An object of class `c("yolo_workflow", "yolo_train")` containing:
@@ -10580,9 +11614,11 @@ yolo_train_workflow <- function(data,
                                 badge = FALSE,
                                 interactive = is.null(prompt) && base::interactive(),
                                 verbose = TRUE,
+                                labels = NULL,
                                 ...) {
   task <- match.arg(task)
   prompt_mode <- match.arg(prompt_mode)
+  if (!is.null(labels)) interactive <- FALSE
   # 1. Resolve source unlabelled images
   if (is.character(data) && length(data) == 1L && dir.exists(data)) {
     data_dir <- normalizePath(data, winslash = "/", mustWork = TRUE)
@@ -10686,7 +11722,7 @@ yolo_train_workflow <- function(data,
   }
   exp_args <- list(
     img = selected_imgs,
-    model = model_fewshot,
+    model = if (is.null(labels)) model_fewshot else NULL,
     dir = temp_dir,
     task = task,
     class_names = class_names,
@@ -10703,6 +11739,12 @@ yolo_train_workflow <- function(data,
     interactive = interactive,
     verbose = verbose
   )
+  # Existing labels (YOLO .txt by image name): no few-shot labeling, the boxes or polygons
+  # of each sampled image are passed to yolo_dataset_export() as contours
+  if (!is.null(labels)) {
+    exp_args$annotations <- .workflow_labels_as_annotations(selected_imgs, labels)
+    if (isTRUE(verbose)) cli::cli_alert_info("Using existing labels: few-shot labeling skipped.")
+  }
   do.call(yolo_dataset_export, exp_args)
   # Step 2: Offline Augmentation
   if (isTRUE(augment)) {
@@ -11082,4 +12124,30 @@ yolo_checkpoint_recover <- function(path = NULL,
   utils::write.table(row, file, sep = ",", row.names = FALSE, col.names = !file.exists(file),
                      append = file.exists(file), qmethod = "double")
   invisible(TRUE)
+}
+
+# Existing YOLO labels of the images `imgs` -> list of "anal_obj"-like objects with one
+# contour (pixel coordinates) per object, as yolo_dataset_export(annotations =) expects.
+.workflow_labels_as_annotations <- function(imgs, labels) {
+  files <- if (length(labels) == 1L && dir.exists(labels)) {
+    list.files(labels, "\\.txt$", full.names = TRUE, recursive = TRUE)
+  } else labels
+  stems <- tools::file_path_sans_ext(basename(files))
+  lapply(imgs, function(f) {
+    k <- match(tools::file_path_sans_ext(basename(f)), stems)
+    if (is.na(k)) cli::cli_abort("No label file for {.file {basename(f)}} in {.arg labels}.")
+    d <- dim(image_import(f))
+    ln <- trimws(readLines(files[k], warn = FALSE))
+    ln <- ln[nzchar(ln)]
+    conts <- lapply(strsplit(ln, "[[:space:]]+"), function(z) {
+      z <- as.numeric(z)
+      if (length(z) == 5L) {
+        x <- (z[2] + c(-1, 1, 1, -1) * z[4] / 2) * d[1]; y <- (z[3] + c(-1, -1, 1, 1) * z[5] / 2) * d[2]
+      } else {
+        x <- z[seq(2, length(z), 2)] * d[1]; y <- z[seq(3, length(z), 2)] * d[2]
+      }
+      cbind(x = x, y = y)
+    })
+    structure(list(contours = conts), class = "anal_obj")
+  })
 }
