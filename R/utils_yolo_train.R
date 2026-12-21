@@ -8919,18 +8919,23 @@ yolo_export <- function(model,
   if (!file.exists(cand_onnx)) {
     cli::cli_abort("Could not locate exported ONNX file near {.path {model}}.")
   }
-  file.copy(cand_onnx, dest_onnx, overwrite = TRUE)
+  if (!.same_file(cand_onnx, dest_onnx)) file.copy(cand_onnx, dest_onnx, overwrite = TRUE)
   cli::cli_alert_success("Exported ONNX saved to: {.file {dest_onnx}}")
 
   # Also copy .pt model if present
   if (file.exists(model)) {
-    file.copy(model, dest_pt, overwrite = TRUE)
+    if (!.same_file(model, dest_pt)) file.copy(model, dest_pt, overwrite = TRUE)
   }
 
   tryCatch(clear_onnx_sessions_cpp(), error = function(e) NULL)
 
   .sync_results()
   invisible(dest_onnx)
+}
+# TRUE when two paths name the same file (file.copy() refuses to copy a file onto itself).
+.same_file <- function(a, b) {
+  identical(normalizePath(a, winslash = "/", mustWork = FALSE),
+            normalizePath(b, winslash = "/", mustWork = FALSE))
 }
 # Helper function to format seconds into human-readable strings (s, m s, h m s)
 .format_hms <- function(s) {
@@ -9903,7 +9908,7 @@ yolo_train <- function(data = "yolo_dataset",
   if (!file.exists(cand_onnx)) {
     cli::cli_abort("Could not find the exported ONNX model in {.path {run_dir}}.")
   }
-  file.copy(cand_onnx, dest_onnx, overwrite = TRUE)
+  if (!.same_file(cand_onnx, dest_onnx)) file.copy(cand_onnx, dest_onnx, overwrite = TRUE)
   # 8. Locate saved PyTorch .pt weights
   cand_pt <- file.path(results_dir, "weights", "best.pt")
   if (!file.exists(cand_pt)) {
@@ -11502,10 +11507,16 @@ yolo_plot <- function(x, ...) {
 #' @param sample_images Optional vector of specific image paths or filenames to label. If `NULL` (default),
 #'   samples `sample_n` images from `data`.
 #' @param model_fewshot Few-shot / exemplar model to label the sample images. Defaults to `"persam"`.
-#'   Can also be `"grounded-sam"`, `"ben2"`, or an existing model.
+#'   Can also be `"sam3"` (SAM 3 concept segmentation: with `interactive = TRUE`, draw a box
+#'   around two typical objects on every sample image and review the proposals, as in
+#'   [yolo_dataset_export()]; with a text `prompt` it runs without interaction),
+#'   `"grounded-sam"`, `"ben2"`, or an existing model. In a timed comparison on flax
+#'   capsules, reviewing SAM 3 proposals took about 30% less human time per object than
+#'   reviewing PerSAM proposals, with the same agreement with a reviewed reference.
 #' @param class_names Names of the classes to detect. Defaults to `"object"`.
 #' @param task Target task: `"detect"` (bounding boxes) or `"segment"` (polygons). Defaults to `"detect"`.
-#' @param prompt Visual exemplar prompt points or bounding box for PerSAM, or text prompt for Grounded-SAM.
+#' @param prompt Visual exemplar prompt points or bounding box for PerSAM, or text prompt for
+#'   Grounded-SAM or SAM 3.
 #'   If `NULL` (default) and `interactive = TRUE`, opens an interactive locator window on the first sampled image.
 #' @param prompt_mode Prompt reuse mode: `"first"` (default, prompt once on image 1 and propagate to all sample images)
 #'   or `"each"` (prompt on each sample image).

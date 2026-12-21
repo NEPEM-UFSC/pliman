@@ -321,6 +321,57 @@ NULL
   out
 }
 
+# Link of the file itself for the web page of a file: Hugging Face ".../blob/<rev>/<file>" ->
+# ".../resolve/<rev>/<file>", GitHub "github.com/<user>/<repo>/blob/<rev>/<file>" ->
+# "raw.githubusercontent.com/<user>/<repo>/<rev>/<file>". Other URLs are returned unchanged.
+.raw_file_url <- function(url) {
+  if (grepl("^https?://(www\\.)?huggingface\\.co/.+/blob/", url)) {
+    return(sub("/blob/", "/resolve/", url, fixed = TRUE))
+  }
+  if (grepl("^https?://(www\\.)?github\\.com/[^/]+/[^/]+/blob/", url)) {
+    return(sub("^https?://(www\\.)?github\\.com/([^/]+)/([^/]+)/blob/", "https://raw.githubusercontent.com/\\2/\\3/", url))
+  }
+  url
+}
+
+# TRUE when a downloaded file is a web page (an HTML document) instead of binary data.
+.is_html_file <- function(path) {
+  if (!file.exists(path)) return(FALSE)
+  head <- tryCatch(readBin(path, "raw", 512L), error = function(e) raw(0))
+  if (!length(head)) return(FALSE)
+  # keep printable ASCII only, so binary weights never reach the string functions
+  head <- head[as.integer(head) >= 9L & as.integer(head) <= 126L]
+  if (!length(head)) return(FALSE)
+  txt <- rawToChar(head)
+  Encoding(txt) <- "bytes"
+  grepl("^\\s*(<!doctype html|<html|<head|<!--)", txt, ignore.case = TRUE, useBytes = TRUE)
+}
+
+# Returns an ONNX file for a model path: unchanged for .onnx, and for PyTorch
+# (.pt) weights the .onnx next to it, exported once with yolo_export() (Python).
+.pt_as_onnx <- function(model_file) {
+  if (!grepl("\\.pt$", model_file, ignore.case = TRUE)) return(model_file)
+  onnx_file <- sub("\\.pt$", ".onnx", model_file, ignore.case = TRUE)
+  if (file.exists(onnx_file) &&
+      file.info(onnx_file)$mtime >= file.info(model_file)$mtime) {
+    return(normalizePath(onnx_file, winslash = "/"))
+  }
+  cli::cli_alert_info("{.file {basename(model_file)}} holds PyTorch weights; exporting it once to {.file {basename(onnx_file)}} with {.fn yolo_export} (needs Python)...")
+  out <- tryCatch(
+    yolo_export(model_file, output_dir = dirname(model_file),
+                output_name = basename(onnx_file), dynamic = TRUE),
+    error = function(e) {
+      cli::cli_abort(c(
+        "x" = "Could not convert {.file {model_file}} to ONNX.",
+        "i" = "pliman runs models through ONNX Runtime, which cannot read PyTorch {.file .pt} weights.",
+        ">" = "Export it with {.code yolo_export(\"{model_file}\")} (needs Python and the {.pkg ultralytics} module), or pass an {.file .onnx} file.",
+        "i" = "Error: {conditionMessage(e)}"
+      ), call = NULL)
+    }
+  )
+  normalizePath(out, winslash = "/")
+}
+
 .resolve_model_name <- function(model) {
   # The alias table lives at package level (`.model_aliases`, R/utils_dl_cache.R) so it is
   # built once at load time instead of on every call (this helper runs several times per
@@ -1695,6 +1746,8 @@ pliman_download_model <- function(model = "u2netp",
     }
     # CASE 1: Direct URL download
     if (grepl("^https?://", m)) {
+      # the page of a file ("blob") is HTML: download the file itself
+      m <- .raw_file_url(m)
       clean_url <- sub("[?#].*$", "", m)
       fname <- basename(clean_url)
       if (!nzchar(fname) || fname %in% c("/", ".")) {
@@ -1702,7 +1755,9 @@ pliman_download_model <- function(model = "u2netp",
       }
       dest_file <- file.path(dir, fname)
       if (!isTRUE(force) && file.exists(dest_file) && file.info(dest_file)$size > 1000) {
-        return(normalizePath(dest_file, winslash = "/"))
+        # an earlier download of a web page instead of the model is fetched again
+        if (!.is_html_file(dest_file)) return(normalizePath(dest_file, winslash = "/"))
+        unlink(dest_file)
       }
       cli::cli_alert_info("Downloading model directly from URL {.url {m}} to {.path {dest_file}}...")
       ok <- .download_url_robust(m, dest_file, min_size = 1000)
@@ -1710,8 +1765,17 @@ pliman_download_model <- function(model = "u2netp",
         if (file.exists(dest_file)) unlink(dest_file)
         stop("Failed to download model from URL: ", m)
       }
+      if (.is_html_file(dest_file)) {
+        unlink(dest_file)
+        cli::cli_abort(c(
+          "The URL returned a web page, not a model file: {.url {m}}.",
+          "i" = "Use the link of the file itself (on Hugging Face, {.code /resolve/} instead of {.code /blob/}; on GitHub, the {.emph Raw} link)."
+        ))
+      }
       dest_norm <- normalizePath(dest_file, winslash = "/")
       cli::cli_alert_success("Model {.file {fname}} successfully downloaded to {.path {dest_norm}}")
+      # the downloaded file is the model: it is not looked up by its URL in the catalog
+      return(dest_norm)
     }
 
     # CASE 2: Local file already exists (exact, alias, plural/singular, or fuzzy)
@@ -5972,6 +6036,8 @@ image_remove_bg_dl <- function(img,
       model_file <- pliman_download_model(model = model, dir = dir)
     }
   }
+  # ONNX Runtime cannot read PyTorch weights: use a sibling .onnx or export one
+  model_file <- .pt_as_onnx(model_file)
 
   # Detect model type from name
   model_lower <- tolower(model)

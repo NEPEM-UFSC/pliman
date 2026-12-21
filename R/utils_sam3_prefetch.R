@@ -219,6 +219,50 @@
   TRUE
 }
 
+# image_segment_dl() / image_detect_dl() with model = "sam3" and no prompt: the user marks
+# the exemplars on the image before anything runs, and the vision encoder (~18 s per image on
+# a GTX 1650) used to start only after <Esc>. The encoder input does not depend on the
+# exemplars, so this starts the background session and queues the image as soon as it is
+# shown; .run_sam3() (and the clicks, .sam3_points_to_boxes()) then load the features through
+# .sam3_pf_ensure() instead of encoding. Returns TRUE when the session was started here (the
+# caller stops it when it is done); FALSE when a session is already running (e.g. inside
+# yolo_dataset_export()), the background encoder is off (options(pliman.sam3_prefetch = 0)),
+# the variant is not the full SAM 3 or its graphs are not downloaded yet.
+.sam3_pf_early <- function(mat, variant = "sam3", engine = "gpu", sam_device = "auto",
+                           device_id = -1, dir = pliman_model_dir(), verbose = TRUE) {
+  if (!identical(variant, "sam3") || .sam3_pf_depth() < 1L || .sam3_pf_active()) return(FALSE)
+  ok <- tryCatch({
+    want <- switch(sam_device, "cpu" = FALSE, "gpu" = TRUE, "auto" = identical(engine, "gpu"))
+    dev <- .sam3_device(want, "sam3", quiet = TRUE)
+    files <- .resolve_sam3_files(dir, strict = TRUE, variant = "sam3", precision = .sam3_precision("sam3", dev))
+    # first use: the graphs are downloaded after the exemplars are marked, as before
+    if (is.null(files)) return(FALSE)
+    files <- .sam3_refresh(files, dir = dir, verbose = FALSE)
+    if (!isTRUE(.sam3_pf_start(files, dev, device_id = device_id, verbose = FALSE))) return(FALSE)
+    size <- as.integer(getOption("pliman.sam3_size", 1008L))
+    # the same encoder input as .run_sam3() builds after the exemplars (no exemplar memory
+    # here: the exemplars are drawn only when there is none)
+    tensor <- .preprocess_nchw(mat, target_size = size, mean = c(0.5, 0.5, 0.5),
+                               std = c(0.5, 0.5, 0.5), letterbox = FALSE)
+    id <- .sam3_pf_submit(tensor = as.numeric(tensor), image = 1L, urgent = TRUE)
+    if (is.null(id)) {
+      .sam3_pf_stop()
+      return(FALSE)
+    }
+    .sam3_pf$spec[["1 1"]] <- list(id = id, image = 1L, has_mem = FALSE, memory = NULL, crop = NULL)
+    .sam3_pf_hint(1L, 1L)
+    TRUE
+  }, error = function(e) {
+    .sam3_pf_stop()
+    FALSE
+  })
+  if (isTRUE(ok) && isTRUE(verbose)) {
+    cli::cli_alert_info(paste0("SAM 3: the image is encoded in the background while you mark the exemplars ",
+                               "({.code options(pliman.sam3_prefetch = FALSE)} turns it off)."))
+  }
+  isTRUE(ok)
+}
+
 # Decoder ahead (yolo_dataset_review): options(pliman.sam3_predecode) TRUE / FALSE, or "auto"
 # (default): on with the CPU, and with a GPU of at least 6 GB (on smaller cards the decoder of
 # the worker and the one of the interactive session (clicks, `x`) do not fit next to the

@@ -51,7 +51,21 @@
 #' **Design.** Both methods require that the reviewed units be a simple random sample of
 #' the units, drawn before looking at the detections: use [count_ppi_sample()] to draw them
 #' and pass the result to `tiles` in [image_review_dl()]. Reviewing the units that look
-#' worst (or best) biases the estimate.
+#' worst (or best) biases the estimate. The one exception is a choice made from the model
+#' counts alone: when a few units are much larger than the rest (a crowded photo holding a
+#' large share of the objects and of the errors), a small random sample usually misses them
+#' and no method can know what they hide. `count_ppi_sample(take_largest = k, counts = M)`
+#' then always includes the `k` units with the largest model counts (a certainty stratum)
+#' and draws the rest at random. Pass the same units to `certainty` with either method:
+#' they are then added as known totals and the rest is treated as a simple random sample of
+#' the remaining units. For `method = "bayes"` this matters because selection on
+#' \eqn{M_i} is ignorable only if precision and miss rate do not depend on \eqn{M_i}; with
+#' few-shot models the largest counts often are bursts of false positives (precision near
+#' 0.1) or crowded units with many misses, which, if pooled, would bias the
+#' hyperparameters of the units not reviewed and inflate or misplace the interval. On 25
+#' flax photos in which one photo held 16% of the capsules, reviewing the two largest units
+#' plus a random sample raised the coverage of the hierarchical model from 55-75% to
+#' 85-100% for weak (few-shot) models.
 #'
 #' @param x The result of [image_review_dl()] (units are its tiles; reviewed tiles give
 #'   \eqn{T_i}, \eqn{F_i}; tiles not reviewed give \eqn{M_i} only), the result of
@@ -73,6 +87,14 @@
 #'   miss rate between units (\eqn{\sqrt\phi}, default `1.5`). Larger values are less
 #'   informative and give wider intervals.
 #' @param seed Optional seed for the predictive draws (the result is then reproducible).
+#' @param certainty Optional indices of units that were always reviewed (the certainty
+#'   stratum of `count_ppi_sample(take_largest = k)`; the attribute `"certainty"` of its
+#'   result). Both methods then add these units as known totals and treat the other
+#'   reviewed units as a simple random sample of the remaining units: `method =
+#'   "difference"` applies the difference estimator to them, and `method = "bayes"` learns
+#'   the hyperparameters from them only (at least 2 randomly drawn units are needed).
+#'   `NULL` (default) pools every reviewed unit, as in earlier versions. Defined after the
+#'   other arguments for backward compatibility.
 #' @return An object of class `count_ppi`, a list with `estimate` (a one-row
 #'   `data.frame`: `N`, `n`, `model_total`, `reviewed_model`, `reviewed_true`, `total`,
 #'   `lower`, `upper`, `level`, `method`), `parameters` (posterior median and interval of
@@ -118,7 +140,8 @@ count_ppi <- function(x,
                       draws = 4000,
                       prior_rho = 0.2,
                       prior_cv = 1.5,
-                      seed = NULL) {
+                      seed = NULL,
+                      certainty = NULL) {
   method <- match.arg(method)
   u <- .ppi_units(x, tp, fp, fn, class)
   N <- nrow(u)
@@ -135,11 +158,23 @@ count_ppi <- function(x,
   a <- (1 - level) / 2
   est <- data.frame(N = N, n = n, model_total = sum(u$M), reviewed_model = sum(u$M[rv]),
                     reviewed_true = sum(u$tp[rv] + u$fn[rv]))
+  cu <- if (is.null(certainty)) integer(0) else sort(unique(as.integer(certainty)))
+  if (length(cu) && (anyNA(cu) || any(cu < 1L | cu > N) || !all(rv[cu]))) {
+    cli::cli_abort("{.arg certainty} must index reviewed units (1 to {N}).")
+  }
+  # certainty units are known; the others form a simple random sample of the rest
+  s_rv <- rv; s_rv[cu] <- FALSE
+  Ns <- N - length(cu); ns <- sum(s_rv)
+  if (length(cu) && ns < 2L) {
+    cli::cli_abort("At least 2 randomly drawn reviewed units are needed besides {.arg certainty}.")
+  }
   if (method == "difference") {
-    d <- (u$tp + u$fn - u$M)[rv]
-    total <- sum(u$M) + N * mean(d)
-    se <- N * sqrt((1 - n / N) * stats::var(d) / n)
-    q <- stats::qt(1 - a, df = n - 1)
+    if (ns < 2L) cli::cli_abort("At least 2 randomly drawn reviewed units are needed besides {.arg certainty}.")
+    d <- (u$tp + u$fn - u$M)[s_rv]
+    known <- if (length(cu)) sum((u$tp + u$fn)[cu]) else 0
+    total <- known + sum(u$M[setdiff(seq_len(N), cu)]) + Ns * mean(d)
+    se <- Ns * sqrt((1 - ns / Ns) * stats::var(d) / ns)
+    q <- stats::qt(1 - a, df = ns - 1)
     est <- cbind(est, total = total, lower = total - q * se, upper = total + q * se,
                  level = level, method = method)
     if (stats::var(d) == 0) {
@@ -156,8 +191,12 @@ count_ppi <- function(x,
     on.exit(if (is.null(old)) rm(".Random.seed", envir = globalenv()) else assign(".Random.seed", old, envir = globalenv()), add = TRUE)
     set.seed(seed)
   }
-  post_p <- .ppi_post_precision(u$M[rv], u$tp[rv], prior_rho)
-  post_m <- .ppi_post_miss(u$fn[rv], u$exposure[rv], prior_cv)
+  # the hyperparameters describe the units not reviewed: with a certainty stratum they are
+  # learned from the randomly drawn units only (a simple random sample of the rest), since
+  # units chosen for their large counts need not resemble the others (they may hold a burst
+  # of false positives or a crowd of misses); the certainty units enter only as known totals
+  post_p <- .ppi_post_precision(u$M[s_rv], u$tp[s_rv], prior_rho)
+  post_m <- .ppi_post_miss(u$fn[s_rv], u$exposure[s_rv], prior_cv)
   hp <- post_p$cells[sample.int(nrow(post_p$cells), draws, replace = TRUE, prob = post_p$w), , drop = FALSE]
   hm <- post_m$cells[sample.int(nrow(post_m$cells), draws, replace = TRUE, prob = post_m$w), , drop = FALSE]
   rest <- which(!rv)
@@ -194,23 +233,52 @@ count_ppi <- function(x,
 #' A simple random sample without replacement of `n` of the `N` units (photos, tiles,
 #' plots), the design that [count_ppi()] assumes. Draw it **before** looking at the
 #' detections and review exactly these units (for tiles of [image_review_dl()], pass it to
-#' `tiles`).
+#' `tiles`). With `take_largest = k`, the `k` units with the largest model counts are
+#' always reviewed and the other `n - k` are drawn at random from the rest: use it when a
+#' few units (crowded photos, dense tiles) may hold a large share of the objects, since a
+#' small random sample usually leaves them out. The choice uses only the model counts, which
+#' are known for every unit before the review; pass the attribute `"certainty"` of the
+#' result to [count_ppi()], so that those units are taken as known and not pooled with the
+#' random ones.
 #' @param N Number of units.
-#' @param n Number of units to review.
+#' @param n Number of units to review (including the `take_largest` ones).
 #' @param seed Optional seed (report it, so the sample can be reproduced).
-#' @return Sorted integer vector of the units to review.
+#' @param take_largest Number of units with the largest model counts to review always (a
+#'   certainty stratum). Default `0` (simple random sample, as in earlier versions). Defined
+#'   after the other arguments for backward compatibility.
+#' @param counts Model counts \eqn{M_i} of the `N` units (required when
+#'   `take_largest > 0`); ties are broken by unit order.
+#' @return Sorted integer vector of the units to review. With `take_largest > 0`, the
+#'   attribute `"certainty"` holds the units included because of their counts: pass it to
+#'   `certainty` in [count_ppi()] (either method).
 #' @seealso [count_ppi()]
 #' @export
 #' @examples
 #' count_ppi_sample(35, 5, seed = 2026)
-count_ppi_sample <- function(N, n, seed = NULL) {
+#' # always review the 2 photos with the most detections, plus 4 at random
+#' M <- c(20, 25, 106, 22, 31, 19, 24, 60, 23, 21, 18, 26)
+#' count_ppi_sample(12, 6, seed = 1, take_largest = 2, counts = M)
+count_ppi_sample <- function(N, n, seed = NULL, take_largest = 0, counts = NULL) {
   if (!is.numeric(N) || !is.numeric(n) || n < 1 || n > N) cli::cli_abort("Need 1 <= {.arg n} <= {.arg N}.")
+  k <- as.integer(take_largest)
+  if (length(k) != 1L || is.na(k) || k < 0L || k > n) {
+    cli::cli_abort("{.arg take_largest} must be between 0 and {.arg n} ({n}).")
+  }
+  if (k > 0L && (!is.numeric(counts) || length(counts) != N || anyNA(counts))) {
+    cli::cli_abort("{.arg take_largest} needs {.arg counts}: the model count of each of the {N} units.")
+  }
   if (!is.null(seed)) {
     old <- if (exists(".Random.seed", envir = globalenv())) get(".Random.seed", envir = globalenv()) else NULL
     on.exit(if (is.null(old)) rm(".Random.seed", envir = globalenv()) else assign(".Random.seed", old, envir = globalenv()), add = TRUE)
     set.seed(seed)
   }
-  sort(sample.int(as.integer(N), as.integer(n)))
+  if (k == 0L) return(sort(sample.int(as.integer(N), as.integer(n))))
+  top <- order(-counts, seq_len(N))[seq_len(k)]
+  rest <- setdiff(seq_len(N), top)
+  drawn <- if (n > k) rest[sample.int(length(rest), as.integer(n) - k)] else integer(0)
+  out <- sort(c(top, drawn))
+  attr(out, "certainty") <- sort(top)
+  out
 }
 
 # Units table (M, tp, fn; NA for units not reviewed) from an image_review_dl result or vectors

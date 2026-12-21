@@ -3491,8 +3491,20 @@ double pliman_clock_ms_cpp();
 RcppExport SEXP _pliman_pliman_clock_ms_cpp() {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
     rcpp_result_gen = Rcpp::wrap(pliman_clock_ms_cpp());
+    return rcpp_result_gen;
+END_RCPP
+}
+// pliman_clock_eval_cpp
+SEXP pliman_clock_eval_cpp(SEXP expr, SEXP env, int times, bool keep_value);
+RcppExport SEXP _pliman_pliman_clock_eval_cpp(SEXP exprSEXP, SEXP envSEXP, SEXP timesSEXP, SEXP keep_valueSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::traits::input_parameter< SEXP >::type expr(exprSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type env(envSEXP);
+    Rcpp::traits::input_parameter< int >::type times(timesSEXP);
+    Rcpp::traits::input_parameter< bool >::type keep_value(keep_valueSEXP);
+    rcpp_result_gen = Rcpp::wrap(pliman_clock_eval_cpp(expr, env, times, keep_value));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -3501,7 +3513,6 @@ Rcpp::List pliman_clock_info_cpp();
 RcppExport SEXP _pliman_pliman_clock_info_cpp() {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
     rcpp_result_gen = Rcpp::wrap(pliman_clock_info_cpp());
     return rcpp_result_gen;
 END_RCPP
@@ -3511,7 +3522,6 @@ Rcpp::NumericVector pliman_process_memory_cpp();
 RcppExport SEXP _pliman_pliman_process_memory_cpp() {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
     rcpp_result_gen = Rcpp::wrap(pliman_process_memory_cpp());
     return rcpp_result_gen;
 END_RCPP
@@ -3966,8 +3976,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // image_mosaic_cpp
-RawVector image_mosaic_cpp(List imgs, int W_mos, int H_mos, int max_ch, IntegerVector cx1, IntegerVector cy1, IntegerVector cx2, IntegerVector cy2, IntegerVector can_x1, IntegerVector can_y1, IntegerVector can_x2, IntegerVector can_y2, IntegerVector sub_x1, IntegerVector sub_y1, IntegerVector sub_x2, IntegerVector sub_y2, int blend_mode);
-RcppExport SEXP _pliman_image_mosaic_cpp(SEXP imgsSEXP, SEXP W_mosSEXP, SEXP H_mosSEXP, SEXP max_chSEXP, SEXP cx1SEXP, SEXP cy1SEXP, SEXP cx2SEXP, SEXP cy2SEXP, SEXP can_x1SEXP, SEXP can_y1SEXP, SEXP can_x2SEXP, SEXP can_y2SEXP, SEXP sub_x1SEXP, SEXP sub_y1SEXP, SEXP sub_x2SEXP, SEXP sub_y2SEXP, SEXP blend_modeSEXP) {
+RawVector image_mosaic_cpp(List imgs, int W_mos, int H_mos, int max_ch, IntegerVector cx1, IntegerVector cy1, IntegerVector cx2, IntegerVector cy2, IntegerVector can_x1, IntegerVector can_y1, IntegerVector can_x2, IntegerVector can_y2, IntegerVector sub_x1, IntegerVector sub_y1, IntegerVector sub_x2, IntegerVector sub_y2, int blend_mode, double feather_prop);
+RcppExport SEXP _pliman_image_mosaic_cpp(SEXP imgsSEXP, SEXP W_mosSEXP, SEXP H_mosSEXP, SEXP max_chSEXP, SEXP cx1SEXP, SEXP cy1SEXP, SEXP cx2SEXP, SEXP cy2SEXP, SEXP can_x1SEXP, SEXP can_y1SEXP, SEXP can_x2SEXP, SEXP can_y2SEXP, SEXP sub_x1SEXP, SEXP sub_y1SEXP, SEXP sub_x2SEXP, SEXP sub_y2SEXP, SEXP blend_modeSEXP, SEXP feather_propSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -3988,7 +3998,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< IntegerVector >::type sub_x2(sub_x2SEXP);
     Rcpp::traits::input_parameter< IntegerVector >::type sub_y2(sub_y2SEXP);
     Rcpp::traits::input_parameter< int >::type blend_mode(blend_modeSEXP);
-    rcpp_result_gen = Rcpp::wrap(image_mosaic_cpp(imgs, W_mos, H_mos, max_ch, cx1, cy1, cx2, cy2, can_x1, can_y1, can_x2, can_y2, sub_x1, sub_y1, sub_x2, sub_y2, blend_mode));
+    Rcpp::traits::input_parameter< double >::type feather_prop(feather_propSEXP);
+    rcpp_result_gen = Rcpp::wrap(image_mosaic_cpp(imgs, W_mos, H_mos, max_ch, cx1, cy1, cx2, cy2, can_x1, can_y1, can_x2, can_y2, sub_x1, sub_y1, sub_x2, sub_y2, blend_mode, feather_prop));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -4528,6 +4539,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_sdl_window_set_title_cpp", (DL_FUNC) &_pliman_sdl_window_set_title_cpp, 2},
     {"_pliman_sdl_window_close_cpp", (DL_FUNC) &_pliman_sdl_window_close_cpp, 1},
     {"_pliman_pliman_clock_ms_cpp", (DL_FUNC) &_pliman_pliman_clock_ms_cpp, 0},
+    {"_pliman_pliman_clock_eval_cpp", (DL_FUNC) &_pliman_pliman_clock_eval_cpp, 4},
     {"_pliman_pliman_clock_info_cpp", (DL_FUNC) &_pliman_pliman_clock_info_cpp, 0},
     {"_pliman_pliman_process_memory_cpp", (DL_FUNC) &_pliman_pliman_process_memory_cpp, 0},
     {"_pliman_update_tracker_cpp", (DL_FUNC) &_pliman_update_tracker_cpp, 22},
@@ -4559,7 +4571,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_yolo_cutmix_labels_cpp", (DL_FUNC) &_pliman_yolo_cutmix_labels_cpp, 11},
     {"_pliman_yolo_build_aug_svg_json_cpp", (DL_FUNC) &_pliman_yolo_build_aug_svg_json_cpp, 3},
     {"_pliman_mixup_images_raw_cpp", (DL_FUNC) &_pliman_mixup_images_raw_cpp, 3},
-    {"_pliman_image_mosaic_cpp", (DL_FUNC) &_pliman_image_mosaic_cpp, 17},
+    {"_pliman_image_mosaic_cpp", (DL_FUNC) &_pliman_image_mosaic_cpp, 18},
     {"_pliman_yolo_mosaic_labels_cpp", (DL_FUNC) &_pliman_yolo_mosaic_labels_cpp, 20},
     {"_pliman_parse_yolo_labels_cpp", (DL_FUNC) &_pliman_parse_yolo_labels_cpp, 9},
     {"_pliman_parallel_copy_files_cpp", (DL_FUNC) &_pliman_parallel_copy_files_cpp, 4},

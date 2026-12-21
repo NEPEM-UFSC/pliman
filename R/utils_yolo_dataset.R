@@ -1712,6 +1712,11 @@ yolo_dataset_combine <- yolo_dataset_merge
 #'   `"random"`, or `"center"`.
 #' @param mosaic_blend Blending mode for overlapping regions in the mosaic: `"overlay"` (default
 #'   for object detection datasets), `"feather"`, or `"none"`.
+#' @param mosaic_feather_prop Fraction (between 0 and 1) of the overlap zone over which the
+#'   tiles of a mosaic are cross-faded when `mosaic_blend = "feather"` (default `0.5`, the
+#'   central half of the zone; `1` fades across the whole zone). Small values (e.g. `0.1`) only soften the seams, so almost no object is
+#'   drawn semi-transparent. Passed to [image_mosaic()] as `feather_prop`. Defined after the
+#'   other arguments for backward compatibility.
 #' @param mosaic_min_area Minimum visible area fraction (between 0 and 1) required
 #'   to retain an object cut by mosaic quadrant seams (default `0.10`, i.e., 10 percent).
 #' @param scramble_background Logical or numeric. Whether to synthesize negative background
@@ -1849,6 +1854,7 @@ yolo_dataset_augment <- function(data,
                                  cutmix_prob = 0.5,
                                  cutmix_size = c(0.25, 0.60),
                                  cutmix_min_area = 0.10,
+                                 mosaic_feather_prop = 0.5,
                                  ...) {
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
@@ -2562,6 +2568,7 @@ yolo_dataset_augment <- function(data,
             four_fls <- c(f, other_fls)
             cur_im <- image_mosaic(images = four_fls, overlap = mosaic_overlap,
                                    crop_region = mosaic_crop, blend = mosaic_blend,
+                                   feather_prop = mosaic_feather_prop,
                                    plot = FALSE, verbose = FALSE)
             comp_used <- comp_used + 1L
           } else {
@@ -2838,6 +2845,7 @@ yolo_dataset_augment <- function(data,
           crop_region = mosaic_crop,
           blend = mosaic_blend,
           min_area_ratio = mosaic_min_area,
+          feather_prop = mosaic_feather_prop,
           plot = FALSE,
           verbose = FALSE
         )

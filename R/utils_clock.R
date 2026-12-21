@@ -85,15 +85,10 @@ pliman_clock <- function(expr,
   }
   times <- .check_times(times)
   ex <- substitute(expr)
-  elapsed <- numeric(times)
-  value <- NULL
-  for (i in seq_len(times)) {
-    t0 <- pliman_clock_ms_cpp()
-    value <- eval(ex, envir = envir)
-    elapsed[i] <- pliman_clock_ms_cpp() - t0
-  }
-  out <- elapsed * scale
-  attr(out, "value") <- value
+  eval_env <- .as_eval_env(envir, parent = parent.frame())
+  ev <- pliman_clock_eval_cpp(ex, eval_env, times, TRUE)
+  out <- ev$timings * scale
+  attr(out, "value") <- ev$value
   out
 }
 
@@ -250,6 +245,7 @@ benchmark <- function(...,
     stringsAsFactors = FALSE
   )
   if (isTRUE(check)) res$same_result <- NA
+  eval_env <- .as_eval_env(envir, parent = parent.frame())
   first_value <- NULL
 
   for (j in seq_len(n_expr)) {
@@ -257,19 +253,17 @@ benchmark <- function(...,
     if (isTRUE(gc)) invisible(base::gc(verbose = FALSE))
     mem0 <- pliman_process_memory_cpp()
 
-    for (i in seq_len(warmup)) eval(ex, envir = envir)
+    if (warmup > 0L) {
+      pliman_clock_eval_cpp(ex, eval_env, warmup, FALSE)
+    }
 
     if (can_profmem) {
-      res$mem_alloc_mb[j] <- .profmem_bytes(ex, envir) / mb
+      res$mem_alloc_mb[j] <- .profmem_bytes(ex, eval_env) / mb
     }
 
-    t <- numeric(times)
-    value <- NULL
-    for (i in seq_len(times)) {
-      t0 <- pliman_clock_ms_cpp()
-      value <- eval(ex, envir = envir)
-      t[i] <- pliman_clock_ms_cpp() - t0
-    }
+    ev <- pliman_clock_eval_cpp(ex, eval_env, times, isTRUE(check))
+    t <- ev$timings
+    value <- ev$value
     mem1 <- pliman_process_memory_cpp()
 
     t <- t * scale
@@ -279,7 +273,13 @@ benchmark <- function(...,
     res$mean[j] <- mean(t)
     res$max[j] <- max(t)
     res$sd[j] <- if (times > 1L) stats::sd(t) else NA_real_
-    res$itr_sec[j] <- if (res$median[j] > 0) scale / (res$median[j] / 1000) else NA_real_
+    res$itr_sec[j] <- if (res$median[j] > 0) {
+      scale / (res$median[j] / 1000)
+    } else if (res$mean[j] > 0) {
+      scale / (res$mean[j] / 1000)
+    } else {
+      NA_real_
+    }
     res$rss_mb[j] <- mem1[["rss"]] / mb
     res$rss_delta_mb[j] <- (mem1[["rss"]] - mem0[["rss"]]) / mb
     res$peak_mb[j] <- mem1[["peak"]] / mb
@@ -464,6 +464,13 @@ print.pliman_bench <- function(x, digits = 3, ...) {
     cli::cli_abort("{.arg times} must be a positive integer.")
   }
   times
+}
+
+.as_eval_env <- function(envir, parent = parent.frame()) {
+  if (is.environment(envir)) {
+    return(envir)
+  }
+  list2env(as.list(envir), parent = parent)
 }
 
 # Bytes allocated by R while evaluating `ex` once, from utils::Rprofmem().

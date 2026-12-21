@@ -812,6 +812,11 @@ image_combine <- function(...,
 #'   In the overlap zone each tile is drawn with a weight that falls linearly from 1 to 0;
 #'   objects drawn with a weight below `min_alpha` are nearly invisible and are dropped,
 #'   while all the others keep their label, including those beyond the canvas midpoint.
+#' @param feather_prop Fraction (between 0 and 1) of the overlap zone over which the
+#'   tiles are cross-faded when `blend = "feather"` (default `0.5`, the central half
+#'   of the zone; `1` fades across the whole zone). The fade is centred on the seam; on either side of it each tile is drawn alone. Small
+#'   values (e.g. `0.1`) only soften the seam, so almost no object is drawn
+#'   semi-transparent and the labels stay close to those of a hard cut.
 #' @param sample Logical. If more than 4 images are provided, whether to randomly
 #'   sample 4 images (`TRUE`) or use the first 4 (`FALSE`, default).
 #' @param return_list Logical. If `TRUE`, returns a named list with `image` and `labels`.
@@ -854,7 +859,8 @@ image_mosaic <- function(...,
                          return_list = FALSE,
                          plot = TRUE,
                          verbose = TRUE,
-                         min_alpha = 0.15) {
+                         min_alpha = 0.15,
+                         feather_prop = 0.5) {
   crop_region <- match.arg(crop_region)
   blend <- match.arg(blend)
 
@@ -1032,7 +1038,8 @@ image_mosaic <- function(...,
     cx1 = cx1_v, cy1 = cy1_v, cx2 = cx2_v, cy2 = cy2_v,
     can_x1 = can_x1, can_y1 = can_y1, can_x2 = can_x2, can_y2 = can_y2,
     sub_x1 = sub_x1_v, sub_y1 = sub_y1_v, sub_x2 = sub_x2_v, sub_y2 = sub_y2_v,
-    blend_mode = blend_mode
+    blend_mode = blend_mode,
+    feather_prop = as.double(feather_prop)
   )
 
   has_any_lbls <- any(vapply(lbl_lines_list, length, integer(1L)) > 0L)
@@ -1045,7 +1052,8 @@ image_mosaic <- function(...,
     # center is at least `min_alpha`.
     .mosaic_feather_labels(lbl_lines_list, W_k_v, H_k_v, cx1_v, cy1_v, cx2_v, cy2_v,
                            can_x1, can_y1, can_x2, can_y2, W_mos, H_mos,
-                           min_area_ratio = min_area_ratio, min_alpha = min_alpha)
+                           min_area_ratio = min_area_ratio, min_alpha = min_alpha,
+                           feather_prop = feather_prop)
   } else if (has_any_lbls) {
     yolo_mosaic_labels_cpp(
       k_lines_list = lbl_lines_list,
@@ -1101,14 +1109,30 @@ image_mosaic <- function(...,
 # Labels of a feather-blended mosaic (see image_mosaic()): per tile, clip to the tile's
 # canvas rectangle and keep the objects whose blending weight at their center is at
 # least `min_alpha`. The weights replicate the linear ramps of image_mosaic_cpp().
-.mosaic_feather_weight <- function(k, x, y, can_x1, can_x2, can_y1, can_y2, W_mos, H_mos) {
+.mosaic_feather_weight <- function(k, x, y, can_x1, can_x2, can_y1, can_y2, W_mos, H_mos,
+                                   feather_prop = 1) {
+  fp <- max(0, min(1, as.numeric(feather_prop)))
+  # weight of the tile that fades out at position j (0-based) of an overlap of ov px
+  fade_out <- function(j, ov) {
+    band <- min(ov, max(2L, as.integer(round(ov * fp))))
+    s0 <- (ov - band) %/% 2L
+    w <- 1 - (j - s0) / (band - 1)
+    w[j < s0] <- 1
+    w[j >= s0 + band] <- 0
+    pmin(1, pmax(0, w))
+  }
   ramp <- function(pos, t0, tw, total, ramp_at_end) {
     ov <- 2L * tw - total
     j <- pos - (t0 - 1)                       # position inside the tile, in pixels
     if (ov <= 1L) return(rep(1, length(pos)))
-    w <- if (ramp_at_end) 1 - (j - (tw - ov)) / (ov - 1) else j / (ov - 1)
-    w[if (ramp_at_end) j < (tw - ov) else j >= ov] <- 1
-    pmin(1, pmax(0, w))
+    if (ramp_at_end) {
+      w <- rep(1, length(j)); z <- j >= (tw - ov)
+      w[z] <- fade_out(j[z] - (tw - ov), ov)
+    } else {
+      w <- rep(1, length(j)); z <- j < ov
+      w[z] <- 1 - fade_out(j[z], ov)
+    }
+    w
   }
   tw <- can_x2[k] - can_x1[k] + 1L
   th <- can_y2[k] - can_y1[k] + 1L
@@ -1119,7 +1143,8 @@ image_mosaic <- function(...,
 
 .mosaic_feather_labels <- function(lbl_lines_list, W_k, H_k, cx1, cy1, cx2, cy2,
                                    can_x1, can_y1, can_x2, can_y2, W_mos, H_mos,
-                                   min_area_ratio = 0.10, min_alpha = 0.15) {
+                                   min_area_ratio = 0.10, min_alpha = 0.15,
+                                   feather_prop = 1) {
   out <- character(0)
   for (k in 1:4) {
     if (!length(lbl_lines_list[[k]])) next
@@ -1143,7 +1168,8 @@ image_mosaic <- function(...,
       c(mean(range(xs)), mean(range(ys)))
     }, numeric(2L))
     a <- .mosaic_feather_weight(k, ctr[1L, ] * W_mos, ctr[2L, ] * H_mos,
-                                can_x1, can_x2, can_y1, can_y2, W_mos, H_mos)
+                                can_x1, can_x2, can_y1, can_y2, W_mos, H_mos,
+                                feather_prop = feather_prop)
     out <- c(out, lk[a >= min_alpha])
   }
   out

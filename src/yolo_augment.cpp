@@ -1187,7 +1187,8 @@ RawVector image_mosaic_cpp(List imgs,
                            IntegerVector sub_y1,
                            IntegerVector sub_x2,
                            IntegerVector sub_y2,
-                           int blend_mode = 0) {
+                           int blend_mode = 0,
+                           double feather_prop = 1.0) {
   const std::ptrdiff_t plane_mos = static_cast<std::ptrdiff_t>(W_mos) * H_mos;
   RawVector out(plane_mos * max_ch);
   Rbyte* __restrict__ dst_raw = out.begin();
@@ -1268,18 +1269,31 @@ RawVector image_mosaic_cpp(List imgs,
       const int ov_w = 2 * tw - W_mos;
       const int ov_h = 2 * th - H_mos;
       std::vector<double> wx(tw, 1.0), wy(th, 1.0);
+      // Cross-fade weight at position j (0-based) of an overlap zone of `ov` pixels.
+      // The fade spans a band of feather_prop * ov pixels centred in the zone; before
+      // the band the tile that fades out has weight 1, after it weight 0.
+      // feather_prop = 1 fades across the whole overlap zone.
+      const double fprop = std::max(0.0, std::min(1.0, feather_prop));
+      auto fade_out = [fprop](int j, int ov) -> double {
+        int band = std::max(2, static_cast<int>(std::lround(ov * fprop)));
+        band = std::min(band, ov);
+        const int s0 = (ov - band) / 2;
+        if (j < s0) return 1.0;
+        if (j >= s0 + band) return 0.0;
+        return 1.0 - static_cast<double>(j - s0) / (band - 1);
+      };
       if (ov_w > 1) {
         if (k == 0 || k == 2) {
-          for (int j = 0; j < ov_w; ++j) wx[tw - ov_w + j] = 1.0 - static_cast<double>(j) / (ov_w - 1);
+          for (int j = 0; j < ov_w; ++j) wx[tw - ov_w + j] = fade_out(j, ov_w);
         } else {
-          for (int j = 0; j < ov_w; ++j) wx[j] = static_cast<double>(j) / (ov_w - 1);
+          for (int j = 0; j < ov_w; ++j) wx[j] = 1.0 - fade_out(j, ov_w);
         }
       }
       if (ov_h > 1) {
         if (k == 0 || k == 1) {
-          for (int j = 0; j < ov_h; ++j) wy[th - ov_h + j] = 1.0 - static_cast<double>(j) / (ov_h - 1);
+          for (int j = 0; j < ov_h; ++j) wy[th - ov_h + j] = fade_out(j, ov_h);
         } else {
-          for (int j = 0; j < ov_h; ++j) wy[j] = static_cast<double>(j) / (ov_h - 1);
+          for (int j = 0; j < ov_h; ++j) wy[j] = 1.0 - fade_out(j, ov_h);
         }
       }
 

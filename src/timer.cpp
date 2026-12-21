@@ -29,13 +29,59 @@
   #include <sys/resource.h>
 #endif
 
-// [[Rcpp::export]]
+// [[Rcpp::export(rng = false)]]
 double pliman_clock_ms_cpp() {
   using namespace std::chrono;
   return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
-// [[Rcpp::export]]
+// Evaluate `expr` in `env` `times` times entirely in C++ so per-iteration
+// timings avoid R loop, eval(), .Call(), and RNGScope overhead.
+// Uses only plain R C API and trivially-destructible types across Rf_eval(),
+// so an R error / longjmp never skips a C++ destructor or leaks resources.
+// [[Rcpp::export(rng = false)]]
+SEXP pliman_clock_eval_cpp(SEXP expr, SEXP env, int times, bool keep_value) {
+  using namespace std::chrono;
+  if (!Rf_isEnvironment(env)) {
+    Rf_error("`env` must be an environment.");
+  }
+  if (times < 0) {
+    Rf_error("`times` must be a non-negative integer.");
+  }
+
+  SEXP timings = PROTECT(Rf_allocVector(REALSXP, times));
+  double* ptr = REAL(timings);
+  SEXP last_val = R_NilValue;
+  PROTECT_INDEX ipx;
+  PROTECT_WITH_INDEX(last_val, &ipx);
+
+  for (int i = 0; i < times; ++i) {
+    const steady_clock::time_point t0 = steady_clock::now();
+    SEXP val = Rf_eval(expr, env);
+    const steady_clock::time_point t1 = steady_clock::now();
+    const double dt_ms = duration<double, std::milli>(t1 - t0).count();
+    ptr[i] = dt_ms;
+    if (keep_value && i == times - 1) {
+      REPROTECT(last_val = val, ipx);
+    }
+    if (dt_ms > 10.0 || (i & 1023) == 1023) {
+      R_CheckUserInterrupt();
+    }
+  }
+
+  SEXP out = PROTECT(Rf_allocVector(VECSXP, 2));
+  SET_VECTOR_ELT(out, 0, timings);
+  SET_VECTOR_ELT(out, 1, last_val);
+  SEXP nms = PROTECT(Rf_allocVector(STRSXP, 2));
+  SET_STRING_ELT(nms, 0, Rf_mkChar("timings"));
+  SET_STRING_ELT(nms, 1, Rf_mkChar("value"));
+  Rf_setAttrib(out, R_NamesSymbol, nms);
+
+  UNPROTECT(4);
+  return out;
+}
+
+// [[Rcpp::export(rng = false)]]
 Rcpp::List pliman_clock_info_cpp() {
   using namespace std::chrono;
   // Smallest observable step between two consecutive reads (empirical resolution).
@@ -66,7 +112,7 @@ Rcpp::List pliman_clock_info_cpp() {
 // Unlike R's own allocation counters, this includes memory allocated by C/C++
 // code and libraries such as ONNX Runtime. `peak` is the highest RSS reached by
 // the process so far (it never decreases). NA when the platform is not supported.
-// [[Rcpp::export]]
+// [[Rcpp::export(rng = false)]]
 Rcpp::NumericVector pliman_process_memory_cpp() {
   double rss = NA_REAL;
   double peak = NA_REAL;

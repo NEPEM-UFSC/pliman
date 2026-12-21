@@ -4,26 +4,44 @@
 \alias{count_ppi_sample}
 \title{Draw the units to review for count_ppi()}
 \usage{
-count_ppi_sample(N, n, seed = NULL)
+count_ppi_sample(N, n, seed = NULL, take_largest = 0, counts = NULL)
 }
 \arguments{
 \item{N}{Number of units.}
 
-\item{n}{Number of units to review.}
+\item{n}{Number of units to review (including the \code{take_largest} ones).}
 
 \item{seed}{Optional seed (report it, so the sample can be reproduced).}
+
+\item{take_largest}{Number of units with the largest model counts to review always (a
+certainty stratum). Default \code{0} (simple random sample, as in earlier versions). Defined
+after the other arguments for backward compatibility.}
+
+\item{counts}{Model counts \eqn{M_i} of the \code{N} units (required when
+\code{take_largest > 0}); ties are broken by unit order.}
 }
 \value{
-Sorted integer vector of the units to review.
+Sorted integer vector of the units to review. With \code{take_largest > 0}, the
+attribute \code{"certainty"} holds the units included because of their counts: pass it to
+\code{certainty} in \code{\link[=count_ppi]{count_ppi()}} (either method).
 }
 \description{
 A simple random sample without replacement of \code{n} of the \code{N} units (photos, tiles,
 plots), the design that \code{\link[=count_ppi]{count_ppi()}} assumes. Draw it \strong{before} looking at the
 detections and review exactly these units (for tiles of \code{\link[=image_review_dl]{image_review_dl()}}, pass it to
-\code{tiles}).
+\code{tiles}). With \code{take_largest = k}, the \code{k} units with the largest model counts are
+always reviewed and the other \code{n - k} are drawn at random from the rest: use it when a
+few units (crowded photos, dense tiles) may hold a large share of the objects, since a
+small random sample usually leaves them out. The choice uses only the model counts, which
+are known for every unit before the review; pass the attribute \code{"certainty"} of the
+result to \code{\link[=count_ppi]{count_ppi()}}, so that those units are taken as known and not pooled with the
+random ones.
 }
 \examples{
 count_ppi_sample(35, 5, seed = 2026)
+# always review the 2 photos with the most detections, plus 4 at random
+M <- c(20, 25, 106, 22, 31, 19, 24, 60, 23, 21, 18, 26)
+count_ppi_sample(12, 6, seed = 1, take_largest = 2, counts = M)
 }
 \seealso{
 \code{\link[=count_ppi]{count_ppi()}}

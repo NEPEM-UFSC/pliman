@@ -7,6 +7,59 @@ test_that("count_ppi_sample draws a reproducible simple random sample", {
   expect_error(count_ppi_sample(5, 6))
 })
 
+test_that("take_largest always includes the units with the largest model counts", {
+  M <- c(20, 25, 106, 22, 31, 19, 24, 60, 23, 21, 18, 26)
+  # take_largest = 0 keeps the simple random sample of earlier versions
+  expect_identical(count_ppi_sample(12, 5, seed = 3), count_ppi_sample(12, 5, seed = 3, take_largest = 0))
+  for (s in 1:20) {
+    a <- count_ppi_sample(12, 5, seed = s, take_largest = 2, counts = M)
+    expect_length(a, 5)
+    expect_true(all(c(3, 8) %in% a))
+    expect_identical(attr(a, "certainty"), c(3L, 8L))
+    expect_false(is.unsorted(a))
+  }
+  expect_identical(as.vector(count_ppi_sample(12, 2, take_largest = 2, counts = M)), c(3L, 8L))
+  expect_error(count_ppi_sample(12, 5, take_largest = 2), "counts")
+  expect_error(count_ppi_sample(12, 5, take_largest = 6, counts = M), "take_largest")
+})
+
+test_that("difference estimator with a certainty stratum treats those units as known", {
+  M  <- c(20, 25, 106, 22, 31, 19, 24, 60, 23, 21)
+  Y  <- c(20, 24, 120, 22, 30, 19, 25, 66, 23, 21)
+  rv <- c(3, 8, 2, 5, 9)
+  tp <- fn <- rep(NA_real_, 10)
+  tp[rv] <- pmin(M, Y)[rv]; fn[rv] <- (Y - pmin(M, Y))[rv]
+  r <- suppressMessages(count_ppi(M, tp = tp, fn = fn, method = "difference", certainty = c(3, 8)))
+  rest <- setdiff(1:10, c(3, 8)); s <- c(2, 5, 9); d <- Y[s] - M[s]
+  expect_equal(r$estimate$total, sum(Y[c(3, 8)]) + sum(M[rest]) + 8 * mean(d))
+  expect_equal(r$parameters$se, 8 * sqrt((1 - 3 / 8) * var(d) / 3))
+  # without certainty the plain difference estimator is unchanged
+  r0 <- suppressMessages(count_ppi(M, tp = tp, fn = fn, method = "difference"))
+  dd <- Y[rv] - M[rv]
+  expect_equal(r0$estimate$total, sum(M) + 10 * mean(dd))
+  expect_error(suppressMessages(count_ppi(M, tp = tp, fn = fn, method = "difference", certainty = 1)), "certainty")
+})
+
+test_that("hierarchical model with a certainty stratum learns only from the random units", {
+  M  <- c(20, 25, 150, 22, 31, 19, 24, 60, 23, 21)
+  Y  <- c(20, 24, 30, 22, 30, 19, 25, 90, 23, 21)    # unit 3: burst of FPs; unit 8: crowd of misses
+  rv <- c(3, 8, 2, 5, 9)
+  tp <- fn <- rep(NA_real_, 10)
+  tp[rv] <- pmin(M, Y)[rv]; fn[rv] <- (Y - pmin(M, Y))[rv]
+  r <- count_ppi(M, tp = tp, fn = fn, certainty = c(3, 8), seed = 11, draws = 2000)
+  # the same as a fit without the certainty units, shifted by their known totals
+  keep <- setdiff(1:10, c(3, 8))
+  r1 <- count_ppi(M[keep], tp = tp[keep], fn = fn[keep], seed = 11, draws = 2000)
+  expect_equal(r$parameters, r1$parameters)
+  expect_equal(r$draws, r1$draws + sum(Y[c(3, 8)]))
+  expect_equal(r$estimate$total, r1$estimate$total + sum(Y[c(3, 8)]))
+  # pooling them (the default) pulls precision down and the miss rate up
+  r0 <- count_ppi(M, tp = tp, fn = fn, seed = 11, draws = 2000)
+  expect_lt(r0$parameters$median[1], r$parameters$median[1])
+  expect_gt(r0$parameters$median[3], r$parameters$median[3])
+  expect_error(count_ppi(M, tp = tp, fn = fn, certainty = c(3, 8, 2, 5)), "randomly drawn")
+})
+
 pop <- function() {
   M <- c(20, 25, 30, 22, 40, 18, 27, 33, 21, 26)
   tp <- fn <- rep(NA_real_, 10)

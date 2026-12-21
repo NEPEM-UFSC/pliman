@@ -20,7 +20,8 @@ image_mosaic(
   return_list = FALSE,
   plot = TRUE,
   verbose = TRUE,
-  min_alpha = 0.15
+  min_alpha = 0.15,
+  feather_prop = 0.5
 )
 }
 \arguments{
@@ -80,6 +81,12 @@ used only when \code{blend = "feather"}, for the object to be labeled (default \
 In the overlap zone each tile is drawn with a weight that falls linearly from 1 to 0;
 objects drawn with a weight below \code{min_alpha} are nearly invisible and are dropped,
 while all the others keep their label, including those beyond the canvas midpoint.}
+
+\item{feather_prop}{Fraction (between 0 and 1) of the overlap zone over which the
+tiles are cross-faded when \code{blend = "feather"} (default \code{0.5}, the central half
+of the zone; \code{1} fades across the whole zone). The fade is centred on the seam; on either side of it each tile is drawn alone. Small
+values (e.g. \code{0.1}) only soften the seam, so almost no object is drawn
+semi-transparent and the labels stay close to those of a hard cut.}
 }
 \value{
 An \code{Image} object of class \code{c("pliman_mosaic", "Image")} (with \code{attr(out, "labels")}

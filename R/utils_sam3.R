@@ -926,6 +926,12 @@
     if (!base::interactive()) {
       cli::cli_abort("{disp} needs a text {.arg prompt} (e.g. {.val capsule}), exemplar clicks or exemplar {.arg boxes}.")
     }
+    # the vision encoder does not depend on the exemplars: it starts in a background session
+    # now, while they are marked, instead of after <Esc>
+    if (.sam3_pf_early(mat, variant = variant, engine = engine, sam_device = sam_device,
+                       device_id = device_id, dir = dir, verbose = verbose)) {
+      on.exit(.sam3_pf_stop(), add = TRUE)
+    }
     dbl <- .sam3_double_click(double_click)
     cli::cli_alert_info(paste0(if (dbl) {
       "Mark 1 or more exemplar object(s): double-click an object to mark it with a point, or click 2 opposite corners to draw a box around it"

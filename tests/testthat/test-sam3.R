@@ -880,3 +880,14 @@ test_that("a long wait for the background process is reported every 15 s", {
   expect_message(m <- pliman:::.sam3_pf_heartbeat(9, 0), "still encoding")
   expect_false(any(grepl("loads the encoder", testthat::capture_messages(pliman:::.sam3_pf_heartbeat(9, 0)))))
 })
+
+test_that("the early background encoder starts only for the full SAM 3 with the prefetch on", {
+  mat <- array(0.5, c(32, 24, 3))
+  # off by option, for EfficientSAM3, and when a background session already runs
+  withr::local_options(pliman.sam3_prefetch = 0)
+  expect_false(pliman:::.sam3_pf_early(mat, variant = "sam3", verbose = FALSE))
+  withr::local_options(pliman.sam3_prefetch = 2)
+  expect_false(pliman:::.sam3_pf_early(mat, variant = "efficientsam3", verbose = FALSE))
+  local_mocked_bindings(.sam3_pf_active = function() TRUE)
+  expect_false(pliman:::.sam3_pf_early(mat, variant = "sam3", verbose = FALSE))
+})

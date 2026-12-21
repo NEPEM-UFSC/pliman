@@ -16,7 +16,8 @@ count_ppi(
   draws = 4000,
   prior_rho = 0.2,
   prior_cv = 1.5,
-  seed = NULL
+  seed = NULL,
+  certainty = NULL
 )
 }
 \arguments{
@@ -48,6 +49,14 @@ miss rate between units (\eqn{\sqrt\phi}, default \code{1.5}). Larger values are
 informative and give wider intervals.}
 
 \item{seed}{Optional seed for the predictive draws (the result is then reproducible).}
+
+\item{certainty}{Optional indices of units that were always reviewed (the certainty
+stratum of \code{count_ppi_sample(take_largest = k)}; the attribute \code{"certainty"} of its
+result). Both methods then add these units as known totals and treat the other
+reviewed units as a simple random sample of the remaining units: \code{method = "difference"} applies the difference estimator to them, and \code{method = "bayes"} learns
+the hyperparameters from them only (at least 2 randomly drawn units are needed).
+\code{NULL} (default) pools every reviewed unit, as in earlier versions. Defined after the
+other arguments for backward compatibility.}
 }
 \value{
 An object of class \code{count_ppi}, a list with \code{estimate} (a one-row
@@ -105,7 +114,21 @@ interval is far too narrow (on 35 flax photos, 5 reviewed: 70\% coverage for a n
 \strong{Design.} Both methods require that the reviewed units be a simple random sample of
 the units, drawn before looking at the detections: use \code{\link[=count_ppi_sample]{count_ppi_sample()}} to draw them
 and pass the result to \code{tiles} in \code{\link[=image_review_dl]{image_review_dl()}}. Reviewing the units that look
-worst (or best) biases the estimate.
+worst (or best) biases the estimate. The one exception is a choice made from the model
+counts alone: when a few units are much larger than the rest (a crowded photo holding a
+large share of the objects and of the errors), a small random sample usually misses them
+and no method can know what they hide. \code{count_ppi_sample(take_largest = k, counts = M)}
+then always includes the \code{k} units with the largest model counts (a certainty stratum)
+and draws the rest at random. Pass the same units to \code{certainty} with either method:
+they are then added as known totals and the rest is treated as a simple random sample of
+the remaining units. For \code{method = "bayes"} this matters because selection on
+\eqn{M_i} is ignorable only if precision and miss rate do not depend on \eqn{M_i}; with
+few-shot models the largest counts often are bursts of false positives (precision near
+0.1) or crowded units with many misses, which, if pooled, would bias the
+hyperparameters of the units not reviewed and inflate or misplace the interval. On 25
+flax photos in which one photo held 16\% of the capsules, reviewing the two largest units
+plus a random sample raised the coverage of the hierarchical model from 55-75\% to
+85-100\% for weak (few-shot) models.
 }
 \examples{
 # 20 photos; the model's counts on all of them, 5 reviewed at random

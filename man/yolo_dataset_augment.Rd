@@ -73,6 +73,7 @@ yolo_dataset_augment(
   cutmix_prob = 0.5,
   cutmix_size = c(0.25, 0.6),
   cutmix_min_area = 0.1,
+  mosaic_feather_prop = 0.5,
   ...
 )
 }
@@ -250,6 +251,12 @@ Ignored if \code{total_imgs} is specified.}
 \item{cutmix_size}{Numeric vector \code{c(min, max)} of relative patch width and height for CutMix (default: \code{c(0.25, 0.60)}).}
 
 \item{cutmix_min_area}{Minimum visible area fraction in \verb{[0, 1]} required to keep partially occluded or clipped objects in CutMix (default: \code{0.10}).}
+
+\item{mosaic_feather_prop}{Fraction (between 0 and 1) of the overlap zone over which the
+tiles of a mosaic are cross-faded when \code{mosaic_blend = "feather"} (default \code{0.5}, the
+central half of the zone; \code{1} fades across the whole zone). Small values (e.g. \code{0.1}) only soften the seams, so almost no object is
+drawn semi-transparent. Passed to \code{\link[=image_mosaic]{image_mosaic()}} as \code{feather_prop}. Defined after the
+other arguments for backward compatibility.}
 
 \item{...}{Additional arguments (supports alias \code{blurr = TRUE}, \code{blurr_sigma}, \code{noise_range}).}
 }

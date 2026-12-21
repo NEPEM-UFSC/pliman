@@ -1264,6 +1264,10 @@ pliman_clock_ms_cpp <- function() {
     .Call(`_pliman_pliman_clock_ms_cpp`)
 }
 
+pliman_clock_eval_cpp <- function(expr, env, times, keep_value) {
+    .Call(`_pliman_pliman_clock_eval_cpp`, expr, env, times, keep_value)
+}
+
 pliman_clock_info_cpp <- function() {
     .Call(`_pliman_pliman_clock_info_cpp`)
 }
@@ -1402,8 +1406,8 @@ mixup_images_raw_cpp <- function(img1_sexp, img2_sexp, lam = 0.5) {
     .Call(`_pliman_mixup_images_raw_cpp`, img1_sexp, img2_sexp, lam)
 }
 
-image_mosaic_cpp <- function(imgs, W_mos, H_mos, max_ch, cx1, cy1, cx2, cy2, can_x1, can_y1, can_x2, can_y2, sub_x1, sub_y1, sub_x2, sub_y2, blend_mode = 0L) {
-    .Call(`_pliman_image_mosaic_cpp`, imgs, W_mos, H_mos, max_ch, cx1, cy1, cx2, cy2, can_x1, can_y1, can_x2, can_y2, sub_x1, sub_y1, sub_x2, sub_y2, blend_mode)
+image_mosaic_cpp <- function(imgs, W_mos, H_mos, max_ch, cx1, cy1, cx2, cy2, can_x1, can_y1, can_x2, can_y2, sub_x1, sub_y1, sub_x2, sub_y2, blend_mode = 0L, feather_prop = 1.0) {
+    .Call(`_pliman_image_mosaic_cpp`, imgs, W_mos, H_mos, max_ch, cx1, cy1, cx2, cy2, can_x1, can_y1, can_x2, can_y2, sub_x1, sub_y1, sub_x2, sub_y2, blend_mode, feather_prop)
 }
 
 yolo_mosaic_labels_cpp <- function(k_lines_list, W_k, H_k, cx1, cy1, cx2, cy2, tx1, ty1, tx2, ty2, sub_x1, sub_y1, sub_x2, sub_y2, W_mos, H_mos, min_area_ratio = 0.10, is_pose_task = FALSE, task_known = FALSE) {
