@@ -106,6 +106,7 @@ object_coord <- function(img,
                          workers = NULL,
                          plot = TRUE,
                          verbose = TRUE){
+  .fix_path_args()
   if(inherits(img, "list")){
     if(!all(sapply(img, class) == "Image")){
       cli::cli_abort("All images must be of class {.cls Image}")
@@ -221,6 +222,7 @@ object_contour <- function(img,
                            workers = NULL,
                            plot = TRUE,
                            verbose = TRUE){
+  .fix_path_args()
   if(is.null(dir_original)){
     diretorio_original <- paste0("./")
   } else{
@@ -438,6 +440,7 @@ object_isolate <- function(img,
                            workers = NULL,
                            verbose = TRUE,
                            ...){
+  .fix_path_args()
   if(inherits(img, "list")){
     if(!all(sapply(img, class) == "Image")){
       cli::cli_abort("All images must be of class 'Image'")
@@ -492,6 +495,7 @@ object_id <- function(img,
                       workers = NULL,
                       verbose = TRUE,
                       ...){
+  .fix_path_args()
   if(inherits(img, "list")){
     if(!all(sapply(img, class) == "Image")){
       cli::cli_abort("All images must be of class 'Image'")
@@ -579,6 +583,7 @@ object_split <- function(img,
                          plot = TRUE,
                          verbose = TRUE,
                          ...){
+  .fix_path_args()
 
 
   img2 <- help_binary(img,
@@ -670,6 +675,7 @@ image_augment <- function(img,
                           parallel = FALSE,
                           verbose = TRUE,
                           workers = NULL){
+  .fix_path_args()
   if(is.null(dir_original)){
     diretorio_original <- paste0("./")
   } else{
@@ -929,6 +935,7 @@ object_export <- function(img,
                           parallel = FALSE,
                           workers = NULL,
                           verbose = TRUE){
+  .fix_path_args()
   if(is.null(pattern)){
     list_objects <- object_split(img = img,
                                  index = index,
@@ -1206,6 +1213,7 @@ object_export <- function(img,
 #' rgb <- object_rgb(img, labs[[1]])
 #' head(rgb)
 object_rgb <- function(img, labels){
+  .fix_path_args()
   dd <- help_get_rgb(img[,,1], img[,,2], img[,,3], labels)
   df2 <- data.frame(do.call(rbind,  lapply(dd, function(x){
     matrix(x, ncol = 4, byrow = TRUE)
@@ -1258,6 +1266,7 @@ object_to_color <- function(img,
                             color = "blue",
                             plot = TRUE,
                             ...){
+  .fix_path_args()
   if(isTRUE(pick_palettes) || (!is.null(background) & !is.null(foreground))){
     if(interactive()){
       plot(img)
@@ -1474,6 +1483,7 @@ object_scatter <- function(img,
                            cache = TRUE,
                            verbose = TRUE,
                            ...) {
+  .fix_path_args()
   cache_key <- NULL
   cache_dir <- tools::R_user_dir("pliman", which = "cache")
 

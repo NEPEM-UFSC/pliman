@@ -81,6 +81,7 @@
 #' pr <- yolo_dataset_proposals("apples_ds")
 #' count_ppi(pr)
 yolo_dataset_proposals <- function(dir, reviewed = NULL, iou_threshold = 0.5, class = NULL) {
+  .fix_path_args()
   f <- file.path(dir, "proposals.csv")
   if (!file.exists(f)) {
     cli::cli_abort(c("No {.file proposals.csv} in {.path {dir}}.",

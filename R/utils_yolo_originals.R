@@ -96,6 +96,7 @@ yolo_dataset_originals <- function(data,
                                    include_pattern = NULL,
                                    overwrite = FALSE,
                                    verbose = TRUE) {
+  .fix_path_args()
   src_dir <- .yolo_get_dir(data)
   if (!dir.exists(src_dir)) {
     cli::cli_abort("Source dataset directory not found: {.path {src_dir}}.")

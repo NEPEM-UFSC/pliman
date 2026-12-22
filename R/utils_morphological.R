@@ -95,6 +95,7 @@ image_erode <- function(img,
                         workers = NULL,
                         verbose = TRUE,
                         plot = FALSE) {
+  .fix_path_args()
 
   if (is.list(img)) {
     if (inherits(img, c("binary_list", "segment_list", "index_list",
@@ -211,6 +212,7 @@ image_dilate <- function(img,
                          workers = NULL,
                          verbose = TRUE,
                          plot = FALSE) {
+  .fix_path_args()
 
   if (is.list(img)) {
     if (inherits(img, c("binary_list", "segment_list", "index_list",
@@ -316,6 +318,7 @@ image_fill_hull <- function(img,
                             workers = NULL,
                             verbose = TRUE,
                             plot = FALSE) {
+  .fix_path_args()
 
   m_sz <- if (is.null(max_size)) -1.0 else as.numeric(max_size)
   n_dist <- if (is.null(min_neck_dist)) 0.0 else as.numeric(min_neck_dist)
@@ -401,6 +404,7 @@ image_fill_hull <- function(img,
 #' @return A filtered `Image` object or matrix.
 #' @export
 image_remove_reflection <- function(img, radius = 5, has_white_bg = TRUE) {
+  .fix_path_args()
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
     return(lapply(img, function(x) image_remove_reflection(x, radius = radius, has_white_bg = has_white_bg)))
   }
@@ -456,6 +460,7 @@ image_opening <- function(img,
                           workers = NULL,
                           verbose = TRUE,
                           plot = FALSE) {
+  .fix_path_args()
   .one_opening <- function(im) {
     if (isTRUE(return_exact)) {
       orig_mask <- im > 0.5
@@ -529,6 +534,7 @@ image_remove_small <- function(img,
                                rel_size = NULL,
                                watershed = TRUE,
                                plot = FALSE) {
+  .fix_path_args()
   .one_remove_small <- function(im) {
     mask <- im > 0.5
     labeled <- if (isTRUE(watershed)) image_watershed(mask) else image_bwlabel(mask)
@@ -612,6 +618,7 @@ image_closing <- function(img,
                           workers = NULL,
                           verbose = TRUE,
                           plot = FALSE) {
+  .fix_path_args()
   # Closing is a dilation followed by an erosion
   if (verbose && is.list(img)) {
     cli::cli_alert_info("Starting morphological closing (dilation followed by erosion).")

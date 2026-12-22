@@ -177,6 +177,7 @@ image_review_dl <- function(x,
                             col_next = "#FF1744",
                             output = NULL,
                             verbose = TRUE) {
+  .fix_path_args()
   # ------------------------------------------------------------------ input
   if (inherits(x, "image_review_dl")) {
     st0 <- x$state

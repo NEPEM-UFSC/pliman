@@ -71,6 +71,7 @@ yolo_benchmark <- function(model = "yolo26n",
                            sahi = FALSE,
                            conf_threshold = 0.25,
                            verbose = TRUE) {
+  .fix_path_args()
   engine <- match.arg(engine)
   n <- max(1L, as.integer(n))
   warmup <- max(0L, as.integer(warmup))

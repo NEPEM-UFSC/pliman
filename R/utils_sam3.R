@@ -464,10 +464,15 @@
 # locator() call, so the first corner of a box is not shown before the second click); the points are returned as an
 # n x 2 matrix (x, y) in attribute "points", for the SAM 3 click decoder to turn into
 # exemplar boxes. Boxes and points can be mixed.
+# `points = FALSE` (default): each corner is read by its own locator() call and the first
+# one is shown as a cross. Two clicks on (almost) the same spot, closer than 0.6% of the
+# image's larger side (at least 3 px), would make a box too small to be an exemplar: they
+# mark a point instead, returned in attribute "points" as above. A fast double-click may
+# lose its second click while the cross is drawn, hence `points = TRUE` for that.
 .sam3_draw_boxes <- function(img_w, img_h, col = "#00FF66", verbose = TRUE, points = FALSE) {
   out <- list()
   pts <- matrix(numeric(0), ncol = 2, dimnames = list(NULL, c("x", "y")))
-  same_spot <- 0.02 * max(img_w, img_h)
+  same_spot <- if (isTRUE(points)) 0.02 * max(img_w, img_h) else max(3, 0.006 * max(img_w, img_h))
   repeat {
     if (isTRUE(points)) {
       # Both clicks are read by one locator() call. The device accepts clicks only while
@@ -493,7 +498,7 @@
         break
       }
     }
-    if (isTRUE(points) && sqrt((p2$x - p1$x)^2 + (p2$y - p1$y)^2) < same_spot) {
+    if (sqrt((p2$x - p1$x)^2 + (p2$y - p1$y)^2) < same_spot) {
       px <- min(max(1, (p1$x + p2$x) / 2), img_w)
       py <- min(max(1, (p1$y + p2$y) / 2), img_h)
       pts <- rbind(pts, c(px, py))
@@ -506,7 +511,7 @@
     b <- c(max(1, min(p1$x, p2$x)), max(1, min(p1$y, p2$y)),
            min(img_w, max(p1$x, p2$x)), min(img_h, max(p1$y, p2$y)))
     if (b[3] - b[1] < 3 || b[4] - b[2] < 3) {
-      if (isTRUE(verbose)) cli::cli_alert_warning("Box too small (< 3 px), ignored.")
+      if (isTRUE(verbose)) cli::cli_alert_warning("Box too small (< 3 px), ignored. Click the same spot twice to mark a point.")
       next
     }
     graphics::rect(b[1], b[2], b[3], b[4], border = col, lwd = 2.5)
@@ -520,7 +525,7 @@
   } else {
     do.call(rbind, out)
   }
-  if (isTRUE(points)) attr(res, "points") <- pts
+  attr(res, "points") <- pts
   res
 }
 
@@ -936,7 +941,7 @@
     cli::cli_alert_info(paste0(if (dbl) {
       "Mark 1 or more exemplar object(s): double-click an object to mark it with a point, or click 2 opposite corners to draw a box around it"
     } else {
-      "Draw a box around 1 or more exemplar object(s): click 2 opposite corners per box"
+      "Draw a box around 1 or more exemplar object(s): click 2 opposite corners per box, or click the same spot twice to mark an object with a point"
     }, ". Press <Esc> or right-click when finished."))
     plot(as_image(mat))
     drawn <- .sam3_draw_boxes(dim(mat)[1], dim(mat)[2], verbose = verbose, points = dbl)

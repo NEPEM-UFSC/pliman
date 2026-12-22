@@ -490,6 +490,7 @@ onnx_available_providers <- function(engine = c("gpu", "cpu")) {
 #' f <- list.files(dirname(prefix), "\\.json$", full.names = TRUE)
 #' onnx_profile_summary(f[1])
 pliman_onnx_profiling <- function(enable = TRUE, dir = file.path(tempdir(), "pliman_ort_profile")) {
+  .fix_path_args()
   if (!isTRUE(enable)) {
     Sys.unsetenv("PLIMAN_ORT_PROFILE")
     return(invisible(NULL))
@@ -503,6 +504,7 @@ pliman_onnx_profiling <- function(enable = TRUE, dir = file.path(tempdir(), "pli
 #' @rdname pliman_onnx_profiling
 #' @export
 onnx_profile_summary <- function(file) {
+  .fix_path_args()
   if (!requireNamespace("jsonlite", quietly = TRUE)) {
     cli::cli_abort("Package {.pkg jsonlite} is required to read ONNX Runtime profiles.")
   }
@@ -577,6 +579,7 @@ onnx_profile_summary <- function(file) {
 pliman_onnx_graph_cache <- function(enable = NULL,
                                     dir = file.path(pliman_model_dir(), "ort_graph_cache"),
                                     clear = FALSE) {
+  .fix_path_args()
   prev <- nzchar(Sys.getenv("PLIMAN_ORT_OPT_CACHE", ""))
   if (isTRUE(clear)) {
     old <- list.files(dir, pattern = "\\.opt\\.onnx(\\.tmp[0-9]+)?$", full.names = TRUE)

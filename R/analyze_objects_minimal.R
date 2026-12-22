@@ -70,6 +70,7 @@ analyze_objects_minimal <- function(img,
                                     dir_original = NULL,
                                     dir_processed = NULL,
                                     verbose = TRUE){
+  .fix_path_args()
 
   lower_noise <- ifelse(isTRUE(reference_larger), lower_noise * 3, lower_noise)
   if (!object_size %in% c("small", "medium", "large", "elarge")) {

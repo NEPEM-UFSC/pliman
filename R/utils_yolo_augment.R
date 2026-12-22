@@ -627,6 +627,7 @@ yolo_dataset_flip <- function(data,
                               progress = TRUE,
                               as_job = FALSE,
                               ...) {
+  .fix_path_args()
   direction <- match.arg(direction)
   fh <- direction %in% c("horizontal", "both", "random")
   fv <- direction %in% c("vertical", "both", "random")
@@ -671,6 +672,7 @@ yolo_dataset_flip_h <- function(data,
                                 progress = TRUE,
                                 as_job = FALSE,
                                 ...) {
+  .fix_path_args()
   yolo_dataset_flip(
     data = data, direction = "horizontal", prop = prop, n = n, copies = copies,
     total_imgs = total_imgs, out_dir = out_dir, quality = quality, seed = seed,
@@ -692,6 +694,7 @@ yolo_dataset_flip_v <- function(data,
                                 progress = TRUE,
                                 as_job = FALSE,
                                 ...) {
+  .fix_path_args()
   yolo_dataset_flip(
     data = data, direction = "vertical", prop = prop, n = n, copies = copies,
     total_imgs = total_imgs, out_dir = out_dir, quality = quality, seed = seed,
@@ -740,6 +743,7 @@ yolo_dataset_rotate <- function(data,
                                 progress = TRUE,
                                 as_job = FALSE,
                                 ...) {
+  .fix_path_args()
   r_range <- if (is.numeric(angle) && length(angle) == 2L) angle else c(-45, 45)
   yolo_dataset_augment(
     data = data,
@@ -806,6 +810,7 @@ yolo_dataset_shear <- function(data,
                                progress = TRUE,
                                as_job = FALSE,
                                ...) {
+  .fix_path_args()
   sx <- if (!is.null(x)) x else shear
   sy <- if (!is.null(y)) y else shear
   yolo_dataset_augment(
@@ -869,6 +874,7 @@ yolo_dataset_perspective <- function(data,
                                      progress = TRUE,
                                      as_job = FALSE,
                                      ...) {
+  .fix_path_args()
   yolo_dataset_augment(
     data = data,
     out_dir = out_dir,
@@ -933,6 +939,7 @@ yolo_dataset_scale <- function(data,
                                progress = TRUE,
                                as_job = FALSE,
                                ...) {
+  .fix_path_args()
   yolo_dataset_augment(
     data = data,
     out_dir = out_dir,
@@ -986,6 +993,7 @@ yolo_dataset_brightness <- function(data,
                                     progress = TRUE,
                                     as_job = FALSE,
                                     ...) {
+  .fix_path_args()
   yolo_dataset_augment(
     data = data,
     out_dir = out_dir,
@@ -1035,6 +1043,7 @@ yolo_dataset_contrast <- function(data,
                                   progress = TRUE,
                                   as_job = FALSE,
                                   ...) {
+  .fix_path_args()
   yolo_dataset_augment(
     data = data,
     out_dir = out_dir,
@@ -1084,6 +1093,7 @@ yolo_dataset_noise <- function(data,
                                progress = TRUE,
                                as_job = FALSE,
                                ...) {
+  .fix_path_args()
   yolo_dataset_augment(
     data = data,
     out_dir = out_dir,
@@ -1133,6 +1143,7 @@ yolo_dataset_blur <- function(data,
                               progress = TRUE,
                               as_job = FALSE,
                               ...) {
+  .fix_path_args()
   yolo_dataset_augment(
     data = data,
     out_dir = out_dir,
@@ -1185,6 +1196,7 @@ yolo_dataset_bgr <- function(data,
                              progress = TRUE,
                              as_job = FALSE,
                              ...) {
+  .fix_path_args()
   yolo_dataset_augment(
     data = data,
     out_dir = out_dir,
@@ -1250,6 +1262,7 @@ yolo_dataset_cutout <- function(data,
                                 progress = TRUE,
                                 as_job = FALSE,
                                 ...) {
+  .fix_path_args()
   target <- match.arg(target)
   pos <- match.arg(pos)
   yolo_dataset_augment(
@@ -1317,6 +1330,7 @@ yolo_dataset_mosaic <- function(data,
                                 progress = TRUE,
                                 as_job = FALSE,
                                 ...) {
+  .fix_path_args()
   crop <- match.arg(crop)
   blend <- match.arg(blend)
   mos_val <- if (isTRUE(mosaic)) 1.0 else mosaic
@@ -1378,6 +1392,7 @@ yolo_dataset_mixup <- function(data,
                                progress = TRUE,
                                as_job = FALSE,
                                ...) {
+  .fix_path_args()
   mix_val <- if (isTRUE(mixup)) 1.0 else mixup
   yolo_dataset_augment(
     data = data,
@@ -1440,6 +1455,7 @@ yolo_dataset_cutmix <- function(data,
                                 progress = TRUE,
                                 as_job = FALSE,
                                 ...) {
+  .fix_path_args()
   cm_val <- if (isTRUE(cutmix)) 1.0 else cutmix
   yolo_dataset_augment(
     data = data,
@@ -1557,18 +1573,21 @@ yolo_dataset_cutmix <- function(data,
 #' yolo_dataset_shear("wood_log_seg", shear = 15, prop = 0.2)
 #' yolo_dataset_shear_undo("wood_log_seg")
 yolo_dataset_flip_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_(fliph|flipv)(_|$)", "flip", verbose = verbose)
 }
 
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_flip_h_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_fliph(_|$)", "flip_h", verbose = verbose)
 }
 
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_flip_v_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_flipv(_|$)", "flip_v", verbose = verbose)
 }
 
@@ -1583,6 +1602,7 @@ yolo_dataset_flipv_undo <- yolo_dataset_flip_v_undo
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_rotate_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_rot_?[0-9]+(_|$)", "rotate", verbose = verbose)
 }
 
@@ -1593,12 +1613,14 @@ yolo_dataset_rot_undo <- yolo_dataset_rotate_undo
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_shear_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_shear_x", "shear", verbose = verbose)
 }
 
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_perspective_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_persp_x", "perspective", verbose = verbose)
 }
 
@@ -1609,6 +1631,7 @@ yolo_dataset_persp_undo <- yolo_dataset_perspective_undo
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_scale_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_scale[0-9]+(_|$)", "scale", verbose = verbose)
 }
 
@@ -1619,30 +1642,35 @@ yolo_dataset_zoom_undo <- yolo_dataset_scale_undo
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_brightness_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_bright(_|$)", "brightness", verbose = verbose)
 }
 
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_contrast_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_contrast(_|$)", "contrast", verbose = verbose)
 }
 
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_noise_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_noise(_|$)", "noise", verbose = verbose)
 }
 
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_blur_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_blur(_|$)", "blur", verbose = verbose)
 }
 
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_bgr_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_bgr(_|$)", "bgr", verbose = verbose)
 }
 
@@ -1657,6 +1685,7 @@ yolo_dataset_swap_bgr_undo <- yolo_dataset_bgr_undo
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_cutout_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_cutout_", "cutout", verbose = verbose)
 }
 
@@ -1667,17 +1696,20 @@ yolo_dataset_erasing_undo <- yolo_dataset_cutout_undo
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_mosaic_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_mosaic(_|$)", "mosaic", verbose = verbose)
 }
 
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_mixup_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_mixup(_|$)", "mixup", verbose = verbose)
 }
 
 #' @rdname yolo_dataset_ops_undo
 #' @export
 yolo_dataset_cutmix_undo <- function(data = ".", verbose = TRUE) {
+  .fix_path_args()
   .yolo_aug_undo(data, "_aug[0-9]+.*_cutmix(_|$)", "cutmix", verbose = verbose)
 }

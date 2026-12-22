@@ -61,16 +61,19 @@
 #'                 overwrite = TRUE)
 #' list.files(dir)
 file_extension <- function(file){
+  .fix_path_args()
   tools::file_ext(file)
 }
 #' @export
 #' @name utils_file
 file_name <- function(file){
+  .fix_path_args()
   tools::file_path_sans_ext(basename(file))
 }
 #' @export
 #' @name utils_file
 file_dir <- function(file){
+  .fix_path_args()
   ex <-  ifelse(grepl(".", file, fixed = TRUE),
                 sapply(seq_along(file),
                        function(x){
@@ -106,6 +109,7 @@ manipulate_files <- function(pattern,
                              overwrite = FALSE,
                              remove_original = FALSE,
                              verbose = TRUE){
+  .fix_path_args()
   check_dir <- is.null(dir)
   if(check_dir){
     dir <- paste0("./")

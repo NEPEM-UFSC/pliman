@@ -208,8 +208,9 @@
 #' when \code{prompt = NULL}), each image goes through three steps:
 #' \enumerate{
 #'   \item \strong{Exemplars.} Draw a box around 1 to 5 typical objects (2 opposite corners
-#'     per box) and press \code{<Esc>}. With \code{double_click = TRUE}, two clicks on the same
-#'     spot mark an object with a point instead (boxes and points can be mixed). \code{<Esc>}
+#'     per box) and press \code{<Esc>}, or click the same spot twice to mark an object with a
+#'     point instead (boxes and points can be mixed); with \code{double_click = TRUE} both
+#'     clicks are read at once, so that a fast double-click also marks a point. \code{<Esc>}
 #'     with no exemplar asks first: \code{<Enter>} uses the class name as the text prompt,
 #'     \code{z} enlarges an area (2 clicks) to draw the exemplars in it, \code{r} draws again.
 #'   \item \strong{Proposals.} SAM 3 segments every instance of the concept on the image.
@@ -288,10 +289,11 @@
 #'     or by a short English noun phrase (`prompt` as text, one per class). The drawn boxes
 #'     are SAM 3 exemplars as they are, with no SAM 2.1 pass. In interactive sessions the
 #'     exemplars are drawn on every image (`<Esc>` with no box uses the class name as the
-#'     text prompt). With `double_click = TRUE` (passed in `...`, or
-#'     `options(pliman.sam3_double_click = TRUE)`; off by default), two clicks on the same
-#'     spot (closer than 2% of the image's larger side) mark an exemplar with a point
-#'     instead of a box: the SAM 3 click decoder turns it into the object's box, and boxes
+#'     text prompt). Two clicks on the same spot (closer than 0.6% of the image's larger
+#'     side) mark an exemplar with a point instead of a box; with `double_click = TRUE`
+#'     (passed in `...`, or `options(pliman.sam3_double_click = TRUE)`; off by default) both
+#'     clicks are read at once (a fast double-click, closer than 2%, also works, but the
+#'     first corner of a box is not shown before the second click). For a point, the SAM 3 click decoder turns it into the object's box, and boxes
 #'     and points can be mixed. A point needs no precise corners, but the box comes from
 #'     the decoder (on flax capsules, box IoU 0.81 with the reference; it may include a
 #'     strong shadow), so draw a box when the object's extent is ambiguous.
@@ -527,8 +529,10 @@
 #' @param ... Additional arguments passed directly to [analyze_objects()] when
 #'   `model = NULL` and `annotations = "auto"` (e.g. `index = "B"`, `watershed = TRUE`, `tolerance = 1`).
 #'   For `model = "sam3"` or `"efficientsam3"`:
-#'   * `double_click`: logical; two clicks on the same spot mark an exemplar with a point
-#'     (default `getOption("pliman.sam3_double_click", FALSE)`).
+#'   * `double_click`: logical; read both clicks of an exemplar at once, so that a fast
+#'     double-click marks it with a point (default
+#'     `getOption("pliman.sam3_double_click", FALSE)`; without it, two separate clicks on
+#'     the same spot also mark a point).
 #'   * `memory_size`: number of exemplar crops carried to the next images (default
 #'     `getOption("pliman.sam3_memory")`, else 0 in interactive sessions without `revise_tiles` and 3 otherwise).
 #'
@@ -664,6 +668,7 @@ yolo_dataset_export <- function(img,
                                 negative_prototypes = TRUE,
                                 revise_tiles = FALSE,
                                 ...) {
+  .fix_path_args()
   dots <- list(...)
   tile_opt <- .tile_option(revise_tiles)
   if ("as_job" %in% names(dots)) as_job <- isTRUE(dots$as_job)
@@ -1771,7 +1776,8 @@ yolo_dataset_export <- function(img,
             cli::cli_alert_info(paste0(
               "Image {i}/{num_imgs} ({base_name}) - Class {cl_idx}/{length(class_names)} ({.val {curr_cl_name}}): ",
               "draw a box around 1 to 5 exemplar instances (2 opposite corners each",
-              if (sam3_dbl) "; or double-click an instance to mark it with a point" else "",
+              if (sam3_dbl) "; or double-click an instance to mark it with a point"
+              else "; or click the same spot twice to mark an instance with a point",
               "), <Esc> when done",
               if (is.null(sam3_memory_list[[cl_idx]])) " (<Esc> with no box uses the text {.val {curr_cl_name}})."
               else " (<Esc> with no box uses the exemplar memory)."))
@@ -3005,6 +3011,7 @@ yolo_dataset_preview <- function(dir = "yolo_dataset",
                                  height = NULL,
                                  dpi = 300,
                                  ...) {
+  .fix_path_args()
   dots <- list(...)
   if (!missing(bbox)) show_bbox <- bbox
   if (!missing(polygon)) show_polygon <- polygon
@@ -3810,6 +3817,7 @@ yolo_dataset_review <- function(dir = "yolo_dataset",
                               sam3_tiles = "auto",
                               revise_tiles = FALSE,
                               ...) {
+  .fix_path_args()
   dots <- list(...)
   if (!is.null(which) && is.null(image)) image <- which
   if (!is.null(dots$which) && is.null(image)) image <- dots$which
@@ -6220,6 +6228,7 @@ yolo_dataset_add_background <- function(dir = "yolo_dataset",
                                         prefix = "bg_",
                                         as_job = FALSE,
                                         verbose = TRUE) {
+  .fix_path_args()
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
     if (!requireNamespace("rstudioapi", quietly = TRUE) || !rstudioapi::isAvailable()) {
@@ -6657,6 +6666,7 @@ yolo_dataset_add_background_undo <- function(data = ".",
                                              prefix = "bg_",
                                              pattern = NULL,
                                              verbose = TRUE) {
+  .fix_path_args()
   dir_path <- tryCatch(.yolo_get_dir(data), error = function(e) {
     if (is.list(data)) {
       if (!is.null(data$dir) && is.character(data$dir) && nzchar(data$dir[1])) {
@@ -6889,6 +6899,7 @@ yolo_background_synth <- function(dir = NULL,
                                   preview = FALSE,
                                   as_job = FALSE,
                                   verbose = TRUE) {
+  .fix_path_args()
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
     if (is.null(dir)) {
@@ -7702,6 +7713,7 @@ yolo_background_synth_clean <- function(data,
                                         prefix = "synth_bg_",
                                         pattern = NULL,
                                         verbose = TRUE) {
+  .fix_path_args()
   dir_path <- tryCatch(.yolo_get_dir(data), error = function(e) {
     if (is.list(data)) {
       if (!is.null(data$dir) && is.character(data$dir) && nzchar(data$dir[1])) {
@@ -7899,6 +7911,7 @@ yolo_dataset_classify <- function(src_dir,
                                   seed = 42,
                                   overwrite = FALSE,
                                   verbose = TRUE) {
+  .fix_path_args()
   if (missing(src_dir) || is.null(src_dir) || !nzchar(src_dir[1])) {
     cli::cli_abort("The {.arg src_dir} argument must be provided (path to the directory containing class subfolders).")
   }
@@ -8233,6 +8246,7 @@ yolo_dataset_from_ndjson <- function(file,
                                      zip = FALSE,
                                      overwrite = FALSE,
                                      verbose = TRUE) {
+  .fix_path_args()
   # Handle remote URL
   if (is.character(file) && length(file) == 1L && grepl("^https?://", file, ignore.case = TRUE)) {
     if (isTRUE(verbose)) cli::cli_alert_info("Downloading NDJSON file from URL {.url {file}}...")
@@ -8760,6 +8774,7 @@ yolo_export <- function(model,
                         opset = 17L,
                         half = FALSE,
                         auto_install = TRUE) {
+  .fix_path_args()
   orig_results_dir <- NULL
   if (is.list(model)) {
     orig_results_dir <- model$results_dir %||% NULL
@@ -9146,6 +9161,7 @@ yolo_train <- function(data = "yolo_dataset",
                        workers = if (.Platform$OS.type == "windows") 0L else 4L,
                        auto_install = TRUE,
                        ...) {
+  .fix_path_args()
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
     if (!requireNamespace("rstudioapi", quietly = TRUE) || !rstudioapi::isAvailable()) {
@@ -10242,6 +10258,7 @@ yolo_train <- function(data = "yolo_dataset",
 yolo_results <- function(model = NULL,
                          results_dir = NULL,
                          output_dir = NULL) {
+  .fix_path_args()
   if (is.null(output_dir)) {
     output_dir <- pliman_model_dir()
   } else {
@@ -11627,6 +11644,7 @@ yolo_train_workflow <- function(data,
                                 verbose = TRUE,
                                 labels = NULL,
                                 ...) {
+  .fix_path_args()
   task <- match.arg(task)
   prompt_mode <- match.arg(prompt_mode)
   if (!is.null(labels)) interactive <- FALSE
@@ -11948,6 +11966,7 @@ yolo_checkpoint_recover <- function(path = NULL,
                                    dest_dir = "recovered_yolo_checkpoint",
                                    export_onnx = FALSE,
                                    imgsz = 640) {
+  .fix_path_args()
   cli::cli_h2("YOLO Checkpoint Recovery (pliman)")
   search_dirs <- character(0)
   if (!is.null(path) && nzchar(path)) {

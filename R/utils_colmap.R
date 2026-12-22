@@ -382,6 +382,7 @@ colmap_sfm <- function(images,
                        show_colmap_output = FALSE,
                        colmap_path = NULL,
                        verbose = TRUE) {
+  .fix_path_args()
   camera_model <- match.arg(camera_model)
   matching <- match.arg(matching)
   feature_type <- match.arg(feature_type)
@@ -827,6 +828,7 @@ colmap_dense <- function(sfm,
                          num_threads = -1,
                          verbose = TRUE,
                          show_colmap_output = FALSE) {
+  .fix_path_args()
   colmap_path <- find_colmap()
   if (is.null(colmap_path)) {
     stop("COLMAP executable not found. Please install official GPU binaries with install_colmap().")
@@ -1034,6 +1036,7 @@ colmap_mesh <- function(sfm,
                         num_threads = -1,
                         verbose = TRUE,
                         show_colmap_output = FALSE) {
+  .fix_path_args()
   type <- match.arg(type)
 
   # For Poisson, dense normals are required; for Delaunay, sparse runs in seconds (~12s)
@@ -1625,6 +1628,7 @@ gs_from_photos <- function(images,
                            verbose = TRUE,
                            filter_outliers = TRUE,
                            ...) {
+  .fix_path_args()
   matching <- match.arg(matching)
 
   if (isTRUE(verbose)) {

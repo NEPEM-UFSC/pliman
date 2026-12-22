@@ -633,6 +633,7 @@ help_get_renir <- function(RE_sexp, NIR_sexp, labels_sexp) {
 #' @return A named list containing `aligned`, `matrices`, `statuses`, and `crop_box`.
 #' @export
 align_stack_cpp <- function(images, ref_idx = 0L, method = "ecc", crop = TRUE, levels = 3L, max_iter = 50L, eps = 1e-4, verbose = TRUE) {
+  .fix_path_args()
     .Call(`_pliman_align_stack_cpp`, images, ref_idx, method, crop, levels, max_iter, eps, verbose)
 }
 
@@ -650,6 +651,7 @@ align_stack_cpp <- function(images, ref_idx = 0L, method = "ecc", crop = TRUE, l
 #' @return A fused `Image` object.
 #' @export
 fuse_laplacian_cpp <- function(images, blend = "soft", radius = 3L, power = 6.0) {
+  .fix_path_args()
     .Call(`_pliman_fuse_laplacian_cpp`, images, blend, radius, power)
 }
 
@@ -861,6 +863,7 @@ erosao_conservativa <- function(img, raio_erosao = 3L, raio_dilatacao = 3L, form
 #' @return Corrected grayscale matrix.
 #' @export
 remove_reflection_cpp <- function(img, radius = 5L, has_white_bg = TRUE) {
+  .fix_path_args()
     .Call(`_pliman_remove_reflection_cpp`, img, radius, has_white_bg)
 }
 

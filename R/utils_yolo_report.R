@@ -105,6 +105,7 @@ yolo_dataset_report <- function(data,
                                 theme = c("dark", "light"),
                                 verbose = TRUE,
                                 ...) {
+  .fix_path_args()
   dots <- list(...)
   if (!is.null(dots$box_lwd)) lwd <- dots$box_lwd
   if (!is.null(dots$linewidth)) lwd <- dots$linewidth

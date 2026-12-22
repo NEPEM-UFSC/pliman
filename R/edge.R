@@ -33,6 +33,7 @@ object_edge <- function(img,
                         threshold = "Otsu",
                         thinning = FALSE,
                         plot = TRUE){
+  .fix_path_args()
   
   gray <- image_index(img,
                       "GRAY",
@@ -125,6 +126,7 @@ object_veins <- function(img,
                          overlay = TRUE,
                          col = "red",
                          plot = TRUE) {
+  .fix_path_args()
   
 
   .overlay_veins <- function(im, vmap_data, color = "red") {

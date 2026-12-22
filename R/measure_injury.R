@@ -38,6 +38,7 @@ measure_injury <- function(img = NULL,
                            parallel = FALSE,
                            workers = NULL,
                            verbose = TRUE) {
+  .fix_path_args()
 
   # helper to process one image
   process_image <- function(image_path) {

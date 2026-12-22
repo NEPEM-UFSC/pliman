@@ -74,6 +74,7 @@ pick_count <- function(img,
                        size = 0.8,
                        plot = TRUE,
                        verbose = TRUE){
+  .fix_path_args()
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[1], vieweropt)]
   if (isTRUE(interactive())) {
@@ -145,6 +146,7 @@ pick_coords <- function(img,
                         external_device = FALSE,
                         size = 0.8,
                         verbose = TRUE) {
+  .fix_path_args()
 
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[1], vieweropt)]
@@ -223,6 +225,7 @@ pick_rgb <- function(img,
                      size = 0.8,
                      plot = TRUE,
                      verbose = TRUE){
+  .fix_path_args()
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[1], vieweropt)]
   if (isTRUE(interactive())) {
@@ -317,6 +320,7 @@ pick_palette <- function(img,
                          plot = TRUE,
                          palette = TRUE,
                          verbose = TRUE){
+  .fix_path_args()
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[1], vieweropt)]
   if (isTRUE(interactive())) {
@@ -427,6 +431,7 @@ pick_rgb_area <- function(img,
                           size = 0.8,
                           plot = TRUE,
                           verbose = TRUE){
+  .fix_path_args()
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[1], vieweropt)]
   if (isTRUE(interactive())) {

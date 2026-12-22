@@ -109,6 +109,7 @@ video_mosaic <- function(video,
                          output = NULL,
                          plot = FALSE,
                          verbose = TRUE) {
+  .fix_path_args()
   orientation <- match.arg(orientation)
   if (!is.character(video) || length(video) != 1L || !file.exists(video)) {
     cli::cli_abort("{.arg video} must be the path of an existing video file.")

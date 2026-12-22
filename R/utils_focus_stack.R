@@ -221,6 +221,7 @@ align_stack <- function(images,
                         max_frames = NULL,
                         verbose = TRUE,
                         ...) {
+  .fix_path_args()
   method <- match.arg(method)
   if (method == "orb") {
     # Map legacy "orb" to native sub-pixel "ecc"
@@ -322,6 +323,7 @@ fuse_multifocus <- function(images,
                             device_id = -1L,
                             verbose = TRUE,
                             ...) {
+  .fix_path_args()
   dots <- list(...)
   if (!missing(model) && missing(method) && model %in% c("laplacian", "ifcnn")) {
     method <- model
@@ -511,6 +513,7 @@ process_focus_stack <- function(images,
                                 return_aligned = FALSE,
                                 verbose = TRUE,
                                 ...) {
+  .fix_path_args()
   align_method <- match.arg(align_method)
   engine <- match.arg(engine)
 

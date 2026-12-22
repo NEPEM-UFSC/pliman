@@ -311,6 +311,7 @@ analyze_objects <- function(img,
                             dir_original = NULL,
                             dir_processed = NULL,
                             verbose = TRUE){
+  .fix_path_args()
 
   t0 <- Sys.time()
   format_time <- function(t_start) {

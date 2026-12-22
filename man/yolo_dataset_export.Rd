@@ -100,10 +100,11 @@ click decoder, on the same image features; by SAM 2.1 when the click decoder is 
 or by a short English noun phrase (\code{prompt} as text, one per class). The drawn boxes
 are SAM 3 exemplars as they are, with no SAM 2.1 pass. In interactive sessions the
 exemplars are drawn on every image (\verb{<Esc>} with no box uses the class name as the
-text prompt). With \code{double_click = TRUE} (passed in \code{...}, or
-\code{options(pliman.sam3_double_click = TRUE)}; off by default), two clicks on the same
-spot (closer than 2\% of the image's larger side) mark an exemplar with a point
-instead of a box: the SAM 3 click decoder turns it into the object's box, and boxes
+text prompt). Two clicks on the same spot (closer than 0.6\% of the image's larger
+side) mark an exemplar with a point instead of a box; with \code{double_click = TRUE}
+(passed in \code{...}, or \code{options(pliman.sam3_double_click = TRUE)}; off by default) both
+clicks are read at once (a fast double-click, closer than 2\%, also works, but the
+first corner of a box is not shown before the second click). For a point, the SAM 3 click decoder turns it into the object's box, and boxes
 and points can be mixed. A point needs no precise corners, but the box comes from
 the decoder (on flax capsules, box IoU 0.81 with the reference; it may include a
 strong shadow), so draw a box when the object's extent is ambiguous.
@@ -409,8 +410,10 @@ cut, so leave it off for large objects.}
 \code{model = NULL} and \code{annotations = "auto"} (e.g. \code{index = "B"}, \code{watershed = TRUE}, \code{tolerance = 1}).
 For \code{model = "sam3"} or \code{"efficientsam3"}:
 \itemize{
-\item \code{double_click}: logical; two clicks on the same spot mark an exemplar with a point
-(default \code{getOption("pliman.sam3_double_click", FALSE)}).
+\item \code{double_click}: logical; read both clicks of an exemplar at once, so that a fast
+double-click marks it with a point (default
+\code{getOption("pliman.sam3_double_click", FALSE)}; without it, two separate clicks on
+the same spot also mark a point).
 \item \code{memory_size}: number of exemplar crops carried to the next images (default
 \code{getOption("pliman.sam3_memory")}, else 0 in interactive sessions without \code{revise_tiles} and 3 otherwise).
 }}
@@ -475,8 +478,9 @@ With \code{model = "sam3"} and \code{interactive = TRUE} (default in interactive
 when \code{prompt = NULL}), each image goes through three steps:
 \enumerate{
 \item \strong{Exemplars.} Draw a box around 1 to 5 typical objects (2 opposite corners
-per box) and press \code{<Esc>}. With \code{double_click = TRUE}, two clicks on the same
-spot mark an object with a point instead (boxes and points can be mixed). \code{<Esc>}
+per box) and press \code{<Esc>}, or click the same spot twice to mark an object with a
+point instead (boxes and points can be mixed); with \code{double_click = TRUE} both
+clicks are read at once, so that a fast double-click also marks a point. \code{<Esc>}
 with no exemplar asks first: \code{<Enter>} uses the class name as the text prompt,
 \code{z} enlarges an area (2 clicks) to draw the exemplars in it, \code{r} draws again.
 \item \strong{Proposals.} SAM 3 segments every instance of the concept on the image.

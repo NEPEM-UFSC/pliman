@@ -249,7 +249,8 @@ test_that("options(pliman.sam3_precision) picks the graphs, strictly when asked"
 
 test_that(".sam3_draw_boxes reads 2 corners per box, clips them and stops at <Esc>", {
   clicks <- list(list(x = 110, y = 80), list(x = 10, y = 20),   # corners in any order
-                 list(x = 50, y = 50), list(x = 51, y = 51),    # < 3 px: ignored
+                 list(x = 50, y = 50), list(x = 51, y = 51),    # same spot twice: a point
+                 list(x = 60, y = 20), list(x = 61, y = 90),    # 1 px wide: ignored
                  list(x = 300, y = 5), list(x = 150, y = 400),  # clipped to 200 x 300
                  NULL)                                          # <Esc>
   k <- 0L
@@ -261,11 +262,15 @@ test_that(".sam3_draw_boxes reads 2 corners per box, clips them and stops at <Es
   expect_equal(nrow(b), 2L)
   expect_equal(unlist(b[1, ]), c(xmin = 10, ymin = 20, xmax = 110, ymax = 80))
   expect_equal(unlist(b[2, ]), c(xmin = 150, ymin = 5, xmax = 200, ymax = 300))
+  pts <- attr(b, "points")
+  expect_equal(nrow(pts), 1L)
+  expect_equal(unname(pts[1, ]), c(50.5, 50.5))
   # <Esc> at once: an empty data frame with the box columns
   local_mocked_bindings(locator = function(n = 1, ...) NULL, .package = "graphics")
   e <- pliman:::.sam3_draw_boxes(200, 300, verbose = FALSE)
   expect_equal(nrow(e), 0L)
   expect_named(e, c("xmin", "ymin", "xmax", "ymax"))
+  expect_equal(nrow(attr(e, "points")), 0L)
 })
 
 test_that(".sam3_draw_boxes in double-click mode reads both clicks in one locator() call", {

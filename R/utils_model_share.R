@@ -193,6 +193,7 @@ pliman_model_share <- function(model,
                                auto_install = TRUE,
                                verbose = TRUE,
                                ...) {
+  .fix_path_args()
   task <- match.arg(task)
   repo_type <- match.arg(repo_type)
   t0 <- Sys.time()

@@ -2190,6 +2190,7 @@ mosaic_export <- function(mosaic,
                           datatype = NULL,
                           overwrite = FALSE,
                           ...){
+  .fix_path_args()
   cels <- sample(1:terra::ncell(mosaic), 2000)
   a <- na.omit(unlist(terra::extract(mosaic, cels)))
   a <- a[!is.infinite(a)]
@@ -2289,6 +2290,7 @@ mosaic_aggregate <- function(mosaic,
                              file = NULL,
                              overwrite = FALSE,
                              in_memory = TRUE){
+  .fix_path_args()
   outsize <- compute_outsize(pct)
   td <- tempdir()
   is_in_mem <- terra::inMemory(mosaic)[[1]]
@@ -2686,6 +2688,7 @@ mosaic_index <- function(mosaic,
                          output = c("memory", "disk"),
                          workers = 1,
                          verbose = TRUE){
+  .fix_path_args()
 
   indices <- c(r = r, g = g, b = b, re = re, nir = nir, swir = swir, tir = tir)
   ind <- read.csv(file=system.file("indexes.csv", package = "pliman", mustWork = TRUE), header = T, sep = ";")
@@ -3783,6 +3786,7 @@ sentinel_to_tif <- function(layers = NULL,
                             path = ".",
                             destination,
                             spat_res = 10){
+  .fix_path_args()
 
   if(is.null(layers)){
     files <- list.files(path = path, pattern = "B")
@@ -4640,6 +4644,7 @@ mosaic_clip <- function(mosaic,
                         exact = FALSE,
                         parallel = FALSE,
                         workers = NULL) {
+  .fix_path_args()
   odir <- if (is.null(out_dir)) "./" else {
     if (grepl("[/\\\\]", out_dir)) out_dir else file.path(".", out_dir)
   }

@@ -142,6 +142,7 @@ image_rename_ocr <- function(dir = ".",
                              dir_models = pliman_model_dir(),
                              verbose = TRUE,
                              ...) {
+  .fix_path_args()
   text_pos <- match.arg(text_pos)
   case <- match.arg(case)
   conflict <- match.arg(conflict)
@@ -449,6 +450,7 @@ image_rename_ocr <- function(dir = ".",
 #'   # Undo the most recent rename in the current folder:
 #'   # image_rename_undo()
 image_rename_undo <- function(log = NULL, dir = ".", verbose = TRUE) {
+  .fix_path_args()
   if (is.null(log)) {
     log_files <- list.files(path = dir, pattern = "^\\.pliman_rename_log_.*\\.rds$", full.names = TRUE, all.files = TRUE)
     if (length(log_files) == 0L) {

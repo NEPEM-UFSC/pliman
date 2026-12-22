@@ -65,6 +65,7 @@ make_mask <- function(img,
                       rel_pos_x = 0.5,
                       rel_pos_y = 0.5,
                       plot = TRUE){
+  .fix_path_args()
   
   min_dim <- min(dim(img)[1:2])
   if(nrow(brush) > min_dim){
@@ -133,6 +134,7 @@ image_segment_mask <- function(img,
                                col_background = "white",
                                plot = TRUE,
                                ...){
+  .fix_path_args()
   
   mask <- make_mask(img,
                     brush = make_brush(size = size, shape = shape, ...),

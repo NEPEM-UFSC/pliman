@@ -50,6 +50,7 @@ image_shp <- function(img,
                       col_text = "red",
                       size_text = 1,
                       plot = TRUE){
+  .fix_path_args()
   viewopt <- c("base", "mapview")
   viewopt <- viewopt[pmatch(viewer[[1]], viewopt)]
   if(isTRUE(interactive)){
@@ -176,6 +177,7 @@ object_split_shp <- function(img,
                              viewer = get_pliman_viewer(),
                              only_shp = FALSE,
                              ...){
+  .fix_path_args()
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[1], vieweropt)]
   shps <- image_shp(img, nrow, ncol,
@@ -262,6 +264,7 @@ object_export_shp <- function(img,
                               workers = NULL,
                               verbose = TRUE,
                               viewer = pliman::get_pliman_viewer()) {
+  .fix_path_args()
 
 
   if (is.null(pattern)) {
@@ -518,6 +521,7 @@ image_align <- function(img,
                         align = c("vertical", "horizontal"),
                         viewer = get_pliman_viewer(),
                         plot = TRUE){
+  .fix_path_args()
   
   alignopt <- c("vertical", "horizontal")
   alignopt <- alignopt[pmatch(align[1], alignopt)]
@@ -667,6 +671,7 @@ analyze_objects_shp <- function(img,
                                 verbose = TRUE,
                                 invert = FALSE,
                                 ...){
+  .fix_path_args()
   if(isTRUE(prepare)){
     img <- image_prepare(img, viewer = viewer)
   } else{
@@ -1381,6 +1386,7 @@ measure_disease_shp <- function(img,
                                 workers = NULL,
                                 verbose = TRUE,
                                 ...){
+  .fix_path_args()
   if(isTRUE(prepare)){
     img <- image_prepare(img, viewer = viewer)
   }

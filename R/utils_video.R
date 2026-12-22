@@ -69,6 +69,7 @@ video_split <- function(video,
                         digits = 6,
                         backend = c("auto", "native", "av"),
                         verbose = TRUE) {
+  .fix_path_args()
   format <- match.arg(format)
   backend <- match.arg(backend)
 
@@ -458,6 +459,7 @@ frame_to_img <- function(video,
                          output_dir = NULL,
                          verbose = FALSE,
                          ...) {
+  .fix_path_args()
   if (!is.character(video) || length(video) != 1L || !file.exists(video)) {
     cli::cli_abort("Video file {.path {video}} does not exist.")
   }
@@ -1660,6 +1662,7 @@ video_detect_dl <- function(video = 0,
                             depth_alpha = 1,
                             depth_palette = "Inferno",
                             ...) {
+  .fix_path_args()
   tracker_given <- !missing(tracker) || !missing(tracker_control)
   if (!is.null(bitrate) && (!is.numeric(bitrate) || length(bitrate) != 1L || !is.finite(bitrate) || bitrate <= 0)) {
     cli::cli_abort("{.arg bitrate} must be a positive number (megabits per second), e.g. {.code bitrate = 40}.")

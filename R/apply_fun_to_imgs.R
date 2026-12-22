@@ -52,6 +52,7 @@ apply_fun_to_imgs <- function(pattern,
                                workers = 3,
                                verbose = TRUE,
                                as_job = FALSE){
+  .fix_path_args()
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
     if (!requireNamespace("rstudioapi", quietly = TRUE) || !rstudioapi::isAvailable()) {

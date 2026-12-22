@@ -86,6 +86,7 @@ yolo_model_test <- function(model,
                             parallel = FALSE,
                             verbose = TRUE,
                             ...) {
+  .fix_path_args()
   split <- match.arg(split)
   t0 <- Sys.time()
 

@@ -376,6 +376,7 @@ image_combine <- function(...,
                           height = NULL,
                           units = c("px", "in", "cm", "mm"),
                           dpi = 300) {
+  .fix_path_args()
   units <- match.arg(units)
   if (missing(col)) {
     col <- if (isTRUE(badge)) "white" else "black"
@@ -861,6 +862,7 @@ image_mosaic <- function(...,
                          verbose = TRUE,
                          min_alpha = 0.15,
                          feather_prop = 0.5) {
+  .fix_path_args()
   crop_region <- match.arg(crop_region)
   blend <- match.arg(blend)
 
@@ -1527,6 +1529,7 @@ image_import <- function(img,
                          nrow = NULL,
                          ncol = NULL,
                          auto_orient = TRUE){
+  .fix_path_args()
   # Reads one file and, for JPEGs, turns it upright following its EXIF orientation
   read_one <- function(f) {
     im <- .read_image_file(f, ...)
@@ -1652,6 +1655,7 @@ image_export <- function(img,
                          extension = NULL,
                          subfolder = NULL,
                          ...){
+  .fix_path_args()
   if(inherits(img, c("binary_list", "index_list",
                        "img_mat_list", "palette_list"))){
     img <- lapply(img, function(x){x[[1]]})
@@ -1801,6 +1805,7 @@ image_to_jpg <- function(path = ".",
                          recursive = FALSE,
                          parallel = FALSE,
                          verbose = TRUE) {
+  .fix_path_args()
   quality <- as.integer(quality)[1]
   if (is.na(quality) || quality < 1L || quality > 100L) quality <- 95L
 
@@ -1984,6 +1989,7 @@ image_to_jpeg <- image_to_jpg
 #' @export
 #' @name utils_image
 image_input <- function(img, ...){
+  .fix_path_args()
   if(inherits(img, "character")){
     image_import(img, ...)
   } else if(inherits(img, "array") || inherits(img, "matrix")){
@@ -2026,6 +2032,7 @@ image_list <- function(path = ".",
                        pattern = "\\.(jpe?g|png|tiff?|bmp|webp)$",
                        full.names = TRUE,
                        recursive = FALSE) {
+  .fix_path_args()
   if (!is.character(path) || length(path) != 1L || !dir.exists(path)) {
     cli::cli_abort("Folder {.file {path}} not found.")
   }
@@ -2041,6 +2048,7 @@ image_list <- function(path = ".",
 #' @export
 #' @name utils_image
 image_pliman <- function(img, plot = FALSE){
+  .fix_path_args()
   path <- system.file("tmp_images", package = "pliman")
   files <- list.files(path)
   if(!missing(img)){
@@ -2197,6 +2205,7 @@ image_autocrop <- function(img,
                            workers = NULL,
                            verbose = TRUE,
                            plot = FALSE){
+  .fix_path_args()
   if(is.list(img)){
     if(inherits(img, c("binary_list", "segment_list", "index_list",
                          "img_mat_list", "palette_list"))){
@@ -2270,6 +2279,7 @@ image_crop <- function(img,
                        workers = NULL,
                        verbose = TRUE,
                        plot = FALSE){
+  .fix_path_args()
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[1], vieweropt)]
   if(is.list(img)){
@@ -2384,6 +2394,7 @@ image_dimension <- function(img,
                             parallel = FALSE,
                             workers = NULL,
                             verbose = TRUE) {
+  .fix_path_args()
   if (is.character(img)) {
     if (length(img) == 1L) {
       im <- tryCatch(image_import(img, plot = FALSE), error = function(e) NULL)
@@ -2470,6 +2481,7 @@ image_rotate <- function(img,
                          workers = NULL,
                          verbose = TRUE,
                          plot = TRUE) {
+  .fix_path_args()
 
   if (!is.null(bg_color)) {
     bg_col <- bg_color
@@ -2598,6 +2610,7 @@ image_perspective <- function(img,
                               workers = NULL,
                               verbose = TRUE,
                               plot = TRUE) {
+  .fix_path_args()
 
   focal_fac <- if (is.null(focal_distance) || focal_distance <= 0) 1.0 else focal_distance
 
@@ -2700,6 +2713,7 @@ image_horizontal <- function(img,
                              workers = NULL,
                              verbose = TRUE,
                              plot = FALSE) {
+  .fix_path_args()
 
 
   if (is.list(img)) {
@@ -2797,6 +2811,7 @@ image_vertical <- function(img,
                            workers = NULL,
                            verbose = TRUE,
                            plot = FALSE) {
+  .fix_path_args()
 
 
   if (is.list(img)) {
@@ -2893,6 +2908,7 @@ image_hreflect <- function(img,
                            workers = NULL,
                            verbose = TRUE,
                            plot = FALSE) {
+  .fix_path_args()
 
 
   # -- inner helper: reflect one Image object ---------------------------------
@@ -2962,6 +2978,7 @@ image_vreflect <- function(img,
                            workers = NULL,
                            verbose = TRUE,
                            plot = FALSE) {
+  .fix_path_args()
 
 
   # -- inner helper: reflect one Image object ---------------------------------
@@ -3075,6 +3092,7 @@ image_resize <- function(img,
                          workers = NULL,
                          verbose = TRUE,
                          plot = FALSE) {
+  .fix_path_args()
 
 
   filter <- match.arg(filter)
@@ -3185,6 +3203,7 @@ image_trim <- function(img,
                        workers = NULL,
                        verbose = TRUE,
                        plot = FALSE) {
+  .fix_path_args()
 
 
   # define bordas
@@ -3347,6 +3366,7 @@ image_scramble <- function(img,
                            flip_tiles = TRUE,
                            seed = NULL,
                            plot = FALSE) {
+  .fix_path_args()
   mode <- match.arg(mode)
   if (length(grid) == 1L) {
     grid_r <- as.integer(grid[1L])
@@ -3411,6 +3431,7 @@ image_skeleton <- function(img,
                            verbose = TRUE,
                            plot = FALSE,
                            ...) {
+  .fix_path_args()
 
 
   if (is.list(img)) {
@@ -3518,6 +3539,7 @@ image_thinning <- function(img,
                            verbose = TRUE,
                            plot = FALSE,
                            ...) {
+  .fix_path_args()
 
 
   if (is.list(img)) {
@@ -3661,6 +3683,7 @@ image_thinning_guo_hall <- function(img,
                                     verbose = TRUE,
                                     plot = FALSE,
                                     ...) {
+  .fix_path_args()
 
 
   if (is.list(img)) {
@@ -3788,6 +3811,7 @@ image_skeleton_mat <- function(img,
                                verbose = TRUE,
                                plot = FALSE,
                                ...) {
+  .fix_path_args()
   if (is.list(img) && !is_image(img)) {
     if (inherits(img, c("binary_list", "segment_list", "index_list",
                         "img_mat_list", "palette_list"))) {
@@ -3872,6 +3896,7 @@ image_filter <- function(img,
                          workers = NULL,
                          verbose = TRUE,
                          plot = FALSE) {
+  .fix_path_args()
 
   size <- as.integer(size)
   if (size < 1L) {
@@ -3976,6 +4001,7 @@ image_blur <- function(img,
                        workers = NULL,
                        verbose = TRUE,
                        plot = FALSE){
+  .fix_path_args()
 
   if (is.list(img)) {
     if (inherits(img, c("binary_list", "segment_list", "index_list",
@@ -4053,6 +4079,7 @@ image_contrast <- function(img,
                            workers = NULL,
                            verbose = TRUE,
                            plot = FALSE) {
+  .fix_path_args()
 
   contrast_fun <- function(im) {
     cpp_clahe(im, nx = nx, ny = ny, clip_limit = clip_limit, nbins = bins)
@@ -4157,6 +4184,7 @@ image_brightness <- function(img,
                              workers = NULL,
                              verbose = TRUE,
                              plot = FALSE) {
+  .fix_path_args()
   .one <- function(im) {
     arr <- image_data(im, type = "normalized")
     cm <- attr(im, "colormode") %||% "Color"
@@ -4257,6 +4285,7 @@ image_noise <- function(img,
                         workers = NULL,
                         verbose = TRUE,
                         plot = FALSE) {
+  .fix_path_args()
   type <- match.arg(type)
   type_int <- if (type == "gaussian") 1L else if (type == "salt_pepper") 2L else 3L
   i_seed <- if (!is.null(seed)) as.integer(seed[1]) else 0L
@@ -4484,6 +4513,7 @@ image_binary <- function(img,
                          parallel = FALSE,
                          workers = NULL,
                          verbose = TRUE) {
+  .fix_path_args()
 
   # remove_reflection: fill internal holes in binary (reflections appear as holes inside grains).
   # Uses min_neck_dist to avoid filling inter-grain spaces.
@@ -4728,6 +4758,7 @@ image_index <- function(img,
                         workers = NULL,
                         verbose = TRUE,
                         ...){
+  .fix_path_args()
 
   return_classopt <- c("terra", "image", "ebimage")
   return_classopt <- return_classopt[pmatch(return_class[1], return_classopt)]
@@ -5042,6 +5073,7 @@ image_segment <- function(img,
                           parallel = FALSE,
                           workers = NULL,
                           verbose = TRUE){
+  .fix_path_args()
 
   threshold <- threshold[[1]]
   if(inherits(img, "img_segment")){
@@ -5224,6 +5256,7 @@ image_segment_iter <- function(img,
                                parallel = FALSE,
                                workers = NULL,
                                ...){
+  .fix_path_args()
 
   if(is.list(img)){
     if(!all(sapply(img, class) == "Image")){
@@ -5465,6 +5498,7 @@ image_segment_kmeans <-   function (img,
                                     dilate = FALSE,
                                     fill_hull = FALSE,
                                     plot = TRUE){
+  .fix_path_args()
 
   imm <- img[, , bands, drop = FALSE]
   if(length(dim(imm)) < 3){
@@ -5575,6 +5609,7 @@ image_segment_manual <-  function(img,
                                   resize = TRUE,
                                   edge = 5,
                                   plot = TRUE){
+  .fix_path_args()
 
   vals <- c("free", "circle", "rectangle")
   shape <- vals[[pmatch(shape[1], vals)]]
@@ -5742,6 +5777,7 @@ image_to_mat <- function(img,
                          parallel = FALSE,
                          workers = NULL,
                          verbose = TRUE){
+  .fix_path_args()
 
   if(is.list(img)){
     if(!all(sapply(img, class) == "Image")){
@@ -5855,6 +5891,7 @@ image_palette <- function (img,
                            parallel = FALSE,
                            workers = NULL,
                            verbose = TRUE) {
+  .fix_path_args()
 
   if(is.null(dir_original)){
     diretorio_original <- paste0("./")
@@ -6228,6 +6265,7 @@ image_expand <- function(img,
                          random = FALSE,
                          filter = NULL,
                          plot = TRUE){
+  .fix_path_args()
 
   if(!is.null(edge)){
     left <- edge
@@ -6335,6 +6373,7 @@ image_expand <- function(img,
 #' square <- image_square(img)
 #' dim(square)
 image_square <- function(img, plot = TRUE, ...){
+  .fix_path_args()
   len <- dim(img)
   n <- max(len[1], len[2])
   if (len[1] > len[2]) {
@@ -6460,6 +6499,7 @@ cm_to_pixels <- function(cm, dpi){
 #' @name utils_dpi
 #' @export
 npixels <- function(img){
+  .fix_path_args()
   if(!inherits(img, "Image")){
     cli::cli_abort("Image must be of class 'Image'.")
   }
@@ -6472,6 +6512,7 @@ dpi <- function(img,
                 viewer = get_pliman_viewer(),
                 downsample = NULL,
                 max_pixels = 1000000){
+  .fix_path_args()
   if(isTRUE(interactive())){
     pix <- distance(img, viewer = viewer, downsample = downsample, max_pixels = max_pixels)
     known <- as.numeric(readline("known distance (cm): "))
@@ -6485,6 +6526,7 @@ distance <- function(img,
                      viewer = get_pliman_viewer(),
                      downsample = NULL,
                      max_pixels = 1000000){
+  .fix_path_args()
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[1], vieweropt)]
   if(isTRUE(interactive())){
@@ -6955,6 +6997,7 @@ help_imageindex <- function(img,
 #' prepare_to_shp(img)
 prepare_to_shp <- function(img,
                            align = "vertical"){
+  .fix_path_args()
 
   aligned <- image_align(img, viewer = "base")
   cropped <- image_crop(aligned, viewer = "base", plot = TRUE)
@@ -6992,6 +7035,7 @@ prepare_to_shp <- function(img,
 #' @export
 #'
 image_alpha <- function(img, mask) {
+  .fix_path_args()
   if (attr(img, "colormode") != "Color") {
     cli::cli_abort("Input image must be in RGB format.")
   }
@@ -7051,6 +7095,7 @@ image_alpha <- function(img, mask) {
 #' image_label(img, max_gap = 2)
 #' image_label(img, max_gap = 3)
 image_label <- function(img, max_gap = 0){
+  .fix_path_args()
   help_label(img, max_gap = max_gap) |> as_image()
 }
 
@@ -7072,6 +7117,7 @@ image_label <- function(img, max_gap = 0){
 #' @seealso [image_canny_edge()], [object_contour()]
 #' @export
 image_contour_line <- function(img, index = "GRAY", Q = 2.0){
+  .fix_path_args()
   cli::cli_abort(c(
     "{.fn image_contour_line} is defunct since pliman 4.0.0.",
     "i" = "The AGPL-licensed sub-pixel contour detector it used was removed so that pliman stays under GPL (>= 3).",
@@ -7100,6 +7146,7 @@ image_canny_edge <- function(img,
                              s = 5,
                              low_thr = 10,
                              high_thr = 20) {
+  .fix_path_args()
   ind <- image_index(img, index, plot = FALSE)[[1]]
   d <- dim(ind)
   w <- d[1L]
@@ -7159,6 +7206,7 @@ image_line_segment <- function(img,
                                union_ang_th = 7,
                                union_use_NFA = FALSE,
                                union_log_eps = 0.0) {
+  .fix_path_args()
   cli::cli_abort(c(
     "{.fn image_line_segment} is defunct since pliman 4.0.0.",
     "i" = "The Line Segment Detector (LSD) code is AGPL-licensed and was removed so that pliman stays under GPL (>= 3).",
@@ -7370,6 +7418,7 @@ get_card_colors <- function(img,
                             plot = TRUE,
                             verbose = TRUE,
                             ...) {
+  .fix_path_args()
   stat <- match.arg(stat)
   dots <- list(...)
 
@@ -8056,6 +8105,7 @@ image_correction <- function(img,
                              lambda = 1e-4,
                              plot = FALSE,
                              verbose = TRUE) {
+  .fix_path_args()
   model <- match.arg(model)
 
   if (is.null(card_colors) && is.null(k_mat)) {
@@ -8246,6 +8296,7 @@ image_correction_pick <- function(img,
                                   color_chips = 24,
                                   model = c("ccm", "affine", "white_balance", "cubic", "root_polynomial"),
                                   lambda = 1e-4) {
+  .fix_path_args()
   model <- match.arg(model)
 
   if (is.null(known_colors)) {
@@ -8328,6 +8379,7 @@ check_filter_order <- function(filter_order, verbose, erode, dilate, opening, cl
 #' @return An integer matrix containing 1 (foreground) and 0 (background).
 #' @export
 predict_binary_glm <- function(model, img) {
+  .fix_path_args()
   co <- stats::coef(model)
   co[is.na(co)] <- 0
 

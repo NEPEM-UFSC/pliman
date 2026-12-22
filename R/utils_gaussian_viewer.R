@@ -120,6 +120,7 @@ gs_viewer <- function(splat = NULL,
                       focus_subject = TRUE,
                       min_opacity = 0.2,
                       max_points = 2e6) {
+  .fix_path_args()
   mode_user_specified <- !missing(mode)
   # COLMAP reconstructions have an arbitrary scale: lengths are shown in model
   # units until the user calibrates them (GS Studio > Measure > Scale).

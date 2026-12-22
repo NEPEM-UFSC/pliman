@@ -65,6 +65,7 @@ yolo_dataset_anonymize <- function(dataset,
                                    engine = "gpu",
                                    verbose = TRUE,
                                    ...) {
+  .fix_path_args()
   person_region <- match.arg(person_region)
   method <- match.arg(method)
   kernel_size <- max(4L, as.integer(kernel_size))

@@ -558,6 +558,7 @@ image_panoptic_dl <- function(img,
                               thing_ids = NULL,
                               preprocess = NULL,
                               ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   type <- match.arg(type)
   engine <- match.arg(engine)

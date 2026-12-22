@@ -55,6 +55,7 @@ yolo_error_analysis <- function(test_res = NULL,
                                 plot = TRUE,
                                 verbose = TRUE,
                                 ...) {
+  .fix_path_args()
   # 1. Resolve test results
   if (is.null(test_res)) {
     if (is.null(model) || is.null(data)) {
@@ -542,6 +543,7 @@ yolo_explain <- function(img,
                          plot = TRUE,
                          verbose = TRUE,
                          ...) {
+  .fix_path_args()
   perturb_type <- match.arg(perturb_type)
   target_region <- match.arg(target_region)
   grid_size <- max(8L, as.integer(grid_size))

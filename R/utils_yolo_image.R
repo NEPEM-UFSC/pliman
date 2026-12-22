@@ -99,6 +99,7 @@ yolo_dataset_image <- function(dir = "yolo_dataset",
                                simplify = TRUE,
                                verbose = TRUE,
                                ...) {
+  .fix_path_args()
   dots <- list(...)
   if (missing(dir) && !is.null(dots$data)) dir <- dots$data
   if (is.null(which) && !is.null(dots$images)) which <- dots$images
@@ -197,6 +198,7 @@ yolo_train_img <- function(data = ".",
                            simplify = TRUE,
                            seed = NULL,
                            ...) {
+  .fix_path_args()
   yolo_dataset_image(dir = data, split = "train", n = n, random = random, pattern = pattern,
                      resize = resize, plot = plot, nrow = nrow, ncol = ncol,
                      simplify = simplify, seed = seed, verbose = FALSE, ...)
@@ -215,6 +217,7 @@ yolo_val_img <- function(data = ".",
                          simplify = TRUE,
                          seed = NULL,
                          ...) {
+  .fix_path_args()
   yolo_dataset_image(dir = data, split = "val", n = n, random = random, pattern = pattern,
                      resize = resize, plot = plot, nrow = nrow, ncol = ncol,
                      simplify = simplify, seed = seed, verbose = FALSE, ...)
@@ -233,6 +236,7 @@ yolo_test_img <- function(data = ".",
                           simplify = TRUE,
                           seed = NULL,
                           ...) {
+  .fix_path_args()
   yolo_dataset_image(dir = data, split = "test", n = n, random = random, pattern = pattern,
                      resize = resize, plot = plot, nrow = nrow, ncol = ncol,
                      simplify = simplify, seed = seed, verbose = FALSE, ...)

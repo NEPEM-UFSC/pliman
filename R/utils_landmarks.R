@@ -60,6 +60,7 @@ landmarks <- function(img,
                       viewer = get_pliman_viewer(),
                       scale = NULL,
                       calibrate = FALSE){
+  .fix_path_args()
   if (isTRUE(interactive())) {
     if(isTRUE(calibrate)){
       scale <- calibrate(img)
@@ -336,6 +337,7 @@ landmarks_add <- function(x,
 #' # scale ~118
 #' # 118 * 2.54 ~300 DPI
 calibrate <- function(img, viewer = get_pliman_viewer()){
+  .fix_path_args()
   viewopt <- c("base", "mapview")
   viewopt <- viewopt[pmatch(viewer[[1]], viewopt)]
   if(viewopt == "base"){

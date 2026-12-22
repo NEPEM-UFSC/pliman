@@ -44,6 +44,7 @@ image_watershed <- function(img,
                             rel_size = NULL,
                             fill_hull = FALSE,
                             max_size = NULL) {
+  .fix_path_args()
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
     if (inherits(img, c("binary_list", "segment_list", "index_list", "img_mat_list", "palette_list"))) {
       img <- lapply(img, function(x) x[[1L]])
@@ -262,6 +263,7 @@ object_label <- function(img,
                          ncol = NULL,
                          nrow = NULL,
                          verbose = TRUE){
+  .fix_path_args()
 
   img2 <- image_binary(img,
                        index = index,

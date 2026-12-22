@@ -192,6 +192,7 @@ model_to_int8 <- function(model = NULL,
                           weight_type = c("QUInt8", "QInt8"),
                           overwrite = FALSE,
                           verbose = TRUE) {
+  .fix_path_args()
   weight_type <- match.arg(weight_type)
   dir <- pliman_model_dir(dir)
 
@@ -448,6 +449,7 @@ yolo_export_fp16 <- function(model,
                              simplify = TRUE,
                              opset = 17L,
                              verbose = TRUE) {
+  .fix_path_args()
   # Resolve model path
   actual_path <- if (file.exists(model)) {
     normalizePath(model, winslash = "/", mustWork = TRUE)
@@ -657,6 +659,7 @@ model_to_fp16 <- function(model = NULL,
                           dir = pliman_model_dir(),
                           overwrite = FALSE,
                           verbose = TRUE) {
+  .fix_path_args()
   dir <- pliman_model_dir(dir)
 
   if (is.null(model)) {
@@ -861,6 +864,7 @@ yolo_export_engine <- function(model,
                                device = 0,
                                workspace = 4,
                                verbose = TRUE) {
+  .fix_path_args()
   actual_path <- if (file.exists(model)) {
     normalizePath(model, winslash = "/", mustWork = TRUE)
   } else {

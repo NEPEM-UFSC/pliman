@@ -267,6 +267,7 @@ measure_disease <- function(img,
                             dir_processed = NULL,
                             return_masks = FALSE,
                             verbose = TRUE){
+  .fix_path_args()
   #
   if(!missing(img) & !missing(pattern)){
     cli::cli_abort("Only one of {.arg img} or {.arg pattern} arguments can be used.")
@@ -1059,6 +1060,7 @@ measure_disease_iter <- function(img,
                                  show = "rgb",
                                  index = "NGRDI",
                                  ...){
+  .fix_path_args()
   if(by_leaf){
     has_background <- FALSE
   }

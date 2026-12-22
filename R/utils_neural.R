@@ -16,6 +16,7 @@
 #' @examples
 #' pliman_model_dir()
 pliman_model_dir <- function(dir = NULL) {
+  .fix_path_args()
   if (!is.null(dir)) {
     if (exists("default_model_dir", envir = .onnx_meta_cache, inherits = FALSE) &&
         identical(dir, .onnx_meta_cache$default_model_dir)) {
@@ -948,6 +949,7 @@ pliman_models_base_url <- function() {
 #' pliman_available_models()
 #' pliman_available_models(refresh = TRUE)
 pliman_available_models <- function(dir = pliman_model_dir(), refresh = FALSE) {
+  .fix_path_args()
   base_url <- pliman_models_base_url()
   hf_yolo_url <- base_url
   models_info <- list(
@@ -1718,6 +1720,7 @@ pliman_download_model <- function(model = "u2netp",
                                   force = FALSE,
                                   refresh = FALSE,
                                   verbose = TRUE) {
+  .fix_path_args()
   dir <- pliman_model_dir(dir)
   # Fast path: resolved paths are cached for the session, so inference helpers that call
   # this on every image return without touching the model catalogue.
@@ -2058,6 +2061,7 @@ pliman_remove_model <- function(model = NULL,
                                 dir = pliman_model_dir(),
                                 force = FALSE,
                                 verbose = TRUE) {
+  .fix_path_args()
   if ((is.null(model) || length(model) == 0L) && (is.null(pattern) || !nzchar(pattern[1]))) {
     cli::cli_abort("Please specify either {.arg model} (e.g., {.val 'u2netp'}, {.val 'yolo26n.pt'}, or {.val 'all'}) or a {.arg pattern}.")
   }
@@ -2263,6 +2267,7 @@ pliman_delete_model <- pliman_remove_model
 #' @examples
 #' pliman_onnx_dir()
 pliman_onnx_dir <- function(dir = NULL) {
+  .fix_path_args()
   if (!is.null(dir)) {
     dir <- normalizePath(dir, winslash = "/", mustWork = FALSE)
     if (!dir.exists(dir)) {
@@ -2314,6 +2319,7 @@ pliman_download_onnx <- function(version = "1.20.1",
                                  dir = pliman_onnx_dir(),
                                  force = FALSE,
                                  engine = c("gpu", "cpu", "cuda")) {
+  .fix_path_args()
   engine <- match.arg(engine)
   os <- tolower(Sys.info()[["sysname"]])
 
@@ -2679,6 +2685,7 @@ onnx_setup <- function(models = c("u2netp", "yolo26s", "dinov2"),
                        engine = c("auto", "gpu", "cpu"),
                        test = TRUE,
                        verbose = TRUE) {
+  .fix_path_args()
   engine <- match.arg(engine)
   old_timeout <- getOption("timeout")
   on.exit(options(timeout = old_timeout), add = TRUE)
@@ -2920,6 +2927,7 @@ pliman_configure_dl <- function(models = c("u2netp", "yolo26s", "dinov2"),
                                 engine = c("auto", "gpu", "cpu"),
                                 test = TRUE,
                                 verbose = TRUE) {
+  .fix_path_args()
   onnx_setup(models = models, dir = dir, force = force, engine = engine, test = test, verbose = verbose)
 }
 
@@ -2931,6 +2939,7 @@ pliman_setup_onnx <- function(models = c("u2netp", "yolo26s", "dinov2"),
                               engine = c("auto", "gpu", "cpu"),
                               test = TRUE,
                               verbose = TRUE) {
+  .fix_path_args()
   onnx_setup(models = models, dir = dir, force = force, engine = engine, test = test, verbose = verbose)
 }
 
@@ -2942,6 +2951,7 @@ setup_onnx <- function(models = c("u2netp", "yolo26s", "dinov2"),
                        engine = c("auto", "gpu", "cpu"),
                        test = TRUE,
                        verbose = TRUE) {
+  .fix_path_args()
   onnx_setup(models = models, dir = dir, force = force, engine = engine, test = test, verbose = verbose)
 }
 
@@ -3656,6 +3666,7 @@ image_binary_dl <- function(img,
                             plot = TRUE,
                             dir = pliman_model_dir(),
                             ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   engine <- match.arg(engine)
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
@@ -3769,6 +3780,7 @@ image_remove_bg_dl <- function(img,
                                plot = TRUE,
                                dir = pliman_model_dir(),
                                ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   engine <- match.arg(engine)
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
@@ -6684,6 +6696,7 @@ plot_yolo_heatmap <- function(img,
                               title = NULL,
                               plot = TRUE,
                               ...) {
+  .fix_path_args()
   base_mat <- NULL
   if (is.null(heatmap)) {
     if (is.list(img) && !inherits(img, c("Image", "image")) && !is.null(img$heatmap)) {
@@ -6967,9 +6980,9 @@ plot_yolo_heatmap <- function(img,
 #'     concept is given by exemplar boxes (`c(xmin, ymin, xmax, ymax)`, a 4-column matrix or a
 #'     data frame with `xmin`, `ymin`, `xmax`, `ymax` and optionally `positive`, `FALSE` for
 #'     negative exemplars; with `prompt = NULL` or `"exemplar"` in an interactive session, draw
-#'     them on the plot: 2 opposite corners per box, `<Esc>` when done; with
-#'     `double_click = TRUE` in `...`, or `options(pliman.sam3_double_click = TRUE)`, two clicks
-#'     on the same spot mark an exemplar with a point instead), by exemplar points
+#'     them on the plot: 2 opposite corners per box, `<Esc>` when done; two clicks on the same
+#'     spot mark an exemplar with a point instead, and with `double_click = TRUE` in `...`, or
+#'     `options(pliman.sam3_double_click = TRUE)`, a fast double-click does too), by exemplar points
 #'     (`prompt = c(x, y)` or a 2-column matrix, as with `"persam"`; each point is turned into
 #'     the object's box by SAM 2.1), or by a short English noun phrase in `prompt` (several
 #'     concepts separated by commas). `negative_points` (in `...`)
@@ -7292,6 +7305,7 @@ image_segment_dl <- function(img,
                              units = c("px", "in", "cm", "mm"),
                              dpi = 300,
                              ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   # `output`: run the analysis without it and save the overlay of the result
   if (!is.null(output)) {
@@ -8505,6 +8519,7 @@ image_remove_bg <- function(img,
                             plot = TRUE,
                             dir = pliman_model_dir(),
                             ...) {
+  .fix_path_args()
   image_remove_bg_dl(img = img,
                      model = model,
                      threshold = threshold,
@@ -8836,6 +8851,7 @@ image_depth_dl <- function(img,
                            dir = pliman_model_dir(),
                            views_per_pass = NULL,
                            ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   engine <- match.arg(engine)
   model_str <- if (is.character(model)) .resolve_model_name(model[1]) else "depth-anything-v2"
@@ -9100,6 +9116,7 @@ image_features_dl <- function(img,
                               plot = TRUE,
                               dir = pliman_model_dir(),
                               ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   engine <- match.arg(engine)
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
@@ -9378,6 +9395,7 @@ image_detect_dl <- function(img,
                             units = c("px", "in", "cm", "mm"),
                             dpi = 300,
                             ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   # `output`: run the analysis without it and save the overlay of the result
   if (!is.null(output)) {
@@ -10305,6 +10323,7 @@ image_compare_dl <- function(x,
                              plot = TRUE,
                              verbose = TRUE,
                              ...) {
+  .fix_path_args()
   mode <- match.arg(mode)
   if (mode == "union") mode <- "all"
 
@@ -10943,6 +10962,7 @@ image_pose_dl <- function(img,
                           dir = pliman_model_dir(),
                           imgsz = NULL,
                           ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   dots <- list(...)
   if (is.null(imgsz)) {
@@ -11137,6 +11157,7 @@ image_classify_dl <- function(img,
                               verbose = TRUE,
                               dir = pliman_model_dir(),
                               ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   engine <- match.arg(engine)
   use_gpu <- (engine == "gpu")
@@ -11405,6 +11426,7 @@ image_stardist_dl <- function(img,
                               plot = TRUE,
                               dir = pliman_model_dir(),
                               ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   type <- match.arg(type)
   engine <- match.arg(engine)
@@ -11529,6 +11551,7 @@ image_superres_dl <- function(img,
                               plot = TRUE,
                               dir = pliman_model_dir(),
                               ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   engine <- match.arg(engine)
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
@@ -11775,6 +11798,7 @@ image_embed_dl <- function(img,
                            verbose = FALSE,
                            dir = pliman_model_dir(),
                            ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   engine <- match.arg(engine)
   if (is.list(img) && !inherits(img, c("Image", "image"))) {
@@ -11862,6 +11886,7 @@ text_embed_dl <- function(text,
                           verbose = FALSE,
                           dir = pliman_model_dir(),
                           ...) {
+  .fix_path_args()
   engine <- match.arg(engine)
   if (!is.character(text) || length(text) == 0L) {
     stop("text must be a non-empty character vector.")
@@ -11998,6 +12023,7 @@ image_detect_world <- function(img,
                                verbose = TRUE,
                                dir = pliman_model_dir(),
                                ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   dots <- list(...)
   if ("label_size" %in% names(dots)) cex <- dots$label_size
@@ -12238,6 +12264,7 @@ image_generate_dl <- function(prompt,
                               auto_install = TRUE,
                               verbose = TRUE,
                               ...) {
+  .fix_path_args()
   if (!is.character(prompt) || length(prompt) == 0L || !nzchar(prompt[1])) {
     stop("prompt must be a non-empty character string.")
   }
@@ -12399,6 +12426,7 @@ image_inpaint_dl <- function(img,
                              auto_install = TRUE,
                              verbose = TRUE,
                              ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   if (!is.character(prompt) || length(prompt) == 0L || !nzchar(prompt[1])) {
     stop("prompt must be a non-empty character string.")
@@ -12572,6 +12600,7 @@ image_restore_dl <- function(img,
                              plot = TRUE,
                              dir = pliman_model_dir(),
                              ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   method <- match.arg(method)
   engine <- match.arg(engine)

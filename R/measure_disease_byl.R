@@ -75,6 +75,7 @@ measure_disease_byl <- function(img,
                                 show_features = FALSE,
                                 verbose = TRUE,
                                 ...){
+  .fix_path_args()
   
 
   if(is.null(dir_original)){

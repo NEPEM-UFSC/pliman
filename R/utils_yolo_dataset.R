@@ -387,6 +387,7 @@ yolo_dataset_audit <- function(data,
                                check_leakage = TRUE,
                                leak_threshold = 4L,
                                verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -915,6 +916,7 @@ yolo_dataset_dedup <- function(data,
                                quarantine_dir = NULL,
                                num_threads = 0L,
                                verbose = TRUE) {
+  .fix_path_args()
   action <- match.arg(action)
   target_split <- match.arg(target_split)
   dir_path <- .yolo_get_dir(data)
@@ -1098,6 +1100,7 @@ yolo_dataset_merge <- function(datasets,
                                parallel = TRUE,
                                num_threads = 0,
                                verbose = TRUE) {
+  .fix_path_args()
   if (length(datasets) < 2L) {
     cli::cli_abort("At least 2 datasets must be provided in {.arg datasets} to merge.")
   }
@@ -1856,6 +1859,7 @@ yolo_dataset_augment <- function(data,
                                  cutmix_min_area = 0.10,
                                  mosaic_feather_prop = 0.5,
                                  ...) {
+  .fix_path_args()
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
     if (!requireNamespace("rstudioapi", quietly = TRUE) || !rstudioapi::isAvailable()) {
@@ -3147,6 +3151,7 @@ yolo_dataset_aug <- yolo_dataset_augment
 #' # 2. Undo augmented variants and return to pristine state
 #' ds_clean <- yolo_dataset_augment_undo("dataset_complex")
 yolo_dataset_augment_undo <- function(data, verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -3286,6 +3291,7 @@ yolo_dataset_permute <- function(data,
                                  as_job = FALSE,
                                  verbose = TRUE,
                                  progress = TRUE) {
+  .fix_path_args()
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
     if (!requireNamespace("rstudioapi", quietly = TRUE) || !rstudioapi::isAvailable()) {
@@ -3523,6 +3529,7 @@ yolo_dataset_relocate <- yolo_dataset_permute
 #' @return An invisible `yolo_dataset` object pointing to the cleaned dataset.
 #' @export
 yolo_dataset_permute_undo <- function(data, verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -3665,6 +3672,7 @@ yolo_dataset_scramble <- function(data,
                                   seed = 42,
                                   as_job = FALSE,
                                   verbose = TRUE) {
+  .fix_path_args()
   mode <- match.arg(mode)
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
@@ -3930,6 +3938,7 @@ yolo_dataset_shuffle <- yolo_dataset_scramble
 #' library(pliman)
 #' yolo_dataset_scramble_undo("my_dataset")
 yolo_dataset_scramble_undo <- function(data, prefix = "scramble_", verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -4041,6 +4050,7 @@ yolo_dataset_filter <- function(data,
                                 copy = TRUE,
                                 overwrite = FALSE,
                                 verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -4201,6 +4211,7 @@ yolo_dataset_convert <- function(input,
                                  seed = 42,
                                  overwrite = FALSE,
                                  verbose = TRUE) {
+  .fix_path_args()
   format <- match.arg(format)
   out_dir_norm <- normalizePath(out_dir[1], winslash = "/", mustWork = FALSE)
 
@@ -4503,6 +4514,7 @@ yolo_dataset_to_segment <- function(data,
                                     verbose = TRUE,
                                     method = c("auto", "sam", "threshold"),
                                     ...) {
+  .fix_path_args()
   dots <- list(...)
   if ("box_margin" %in% names(dots)) box_margin <- as.numeric(dots$box_margin[1])
   if ("margin" %in% names(dots)) box_margin <- as.numeric(dots$margin[1])
@@ -4911,6 +4923,7 @@ yolo_dataset_seg_to_det <- function(data,
                                     copy = TRUE,
                                     overwrite = FALSE,
                                     verbose = TRUE) {
+  .fix_path_args()
   dir_path <- normalizePath(.yolo_get_dir(data), winslash = "/", mustWork = FALSE)
   if (!dir.exists(dir_path)) {
     cli::cli_abort("Source dataset directory {.path {dir_path}} does not exist.")
@@ -5196,6 +5209,7 @@ yolo_dataset_split <- function(data,
                                copy = TRUE,
                                overwrite = FALSE,
                                verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   if (!dir.exists(dir_path)) cli::cli_abort("Dataset directory {.path {dir_path}} does not exist.")
 
@@ -5632,6 +5646,7 @@ yolo_dataset_copypaste <- function(data,
                                    as_job = FALSE,
                                    verbose = TRUE,
                                    progress = TRUE) {
+  .fix_path_args()
   if (isTRUE(clean)) {
     yolo_dataset_copypaste_clean(data, verbose = FALSE)
   }
@@ -5985,6 +6000,7 @@ yolo_dataset_paste <- yolo_dataset_copypaste
 #' @return An invisible `yolo_dataset` object pointing to the cleaned dataset.
 #' @export
 yolo_dataset_copypaste_undo <- function(data, verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -6079,6 +6095,7 @@ yolo_dataset_balance <- function(data,
                                  as_job = FALSE,
                                  verbose = TRUE,
                                  ...) {
+  .fix_path_args()
   strategy <- match.arg(strategy)
   dir_path <- .yolo_get_dir(data)
   if (!dir.exists(dir_path)) cli::cli_abort("Dataset directory {.path {dir_path}} does not exist.")
@@ -6319,6 +6336,7 @@ yolo_dataset_balance <- function(data,
 #'
 #' stats <- yolo_dataset_stats("dataset_flores_yolo")
 yolo_dataset_stats <- function(data, verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -6548,6 +6566,7 @@ yolo_dataset_tiling <- function(data = NULL,
                                 ...,
                                 parallel = FALSE,
                                 workers = NULL) {
+  .fix_path_args()
   if (is.null(data)) {
     if (!is.null(path)) {
       data <- path
@@ -7292,6 +7311,7 @@ print.yolo_dataset_tiled <- function(x, ...) {
 #' # 2. Undo tiles and return to pre-tiled state
 #' ds_clean <- yolo_dataset_tiling_undo("dataset_complex")
 yolo_dataset_tiling_undo <- function(data, verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   task <- .yolo_detect_task(dir_path)
   classes <- .yolo_get_classes(dir_path)
@@ -7387,6 +7407,7 @@ yolo_dataset_undo <- function(data = ".",
                               purge_empty = TRUE,
                               force = FALSE,
                               verbose = TRUE) {
+  .fix_path_args()
   dir_path <- tryCatch(.yolo_get_dir(data), error = function(e) {
     if (is.character(data) && length(data) == 1L) normalizePath(data, winslash = "/", mustWork = FALSE) else "."
   })
@@ -7751,6 +7772,7 @@ yolo_dataset_backup_delete <- function(data = ".",
                                        recursive = TRUE,
                                        confirm = interactive(),
                                        verbose = TRUE) {
+  .fix_path_args()
   dir_path <- tryCatch(.yolo_get_dir(data), error = function(e) {
     if (is.character(data) && length(data) == 1L) normalizePath(data, winslash = "/", mustWork = FALSE) else "."
   })
@@ -8042,6 +8064,7 @@ yolo_dataset_zip <- function(data,
                              include_review = FALSE,
                              overwrite = TRUE,
                              verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   if (is.null(dir_path) || !nzchar(dir_path) || !dir.exists(dir_path)) {
     cli::cli_abort("Dataset directory {.path {data}} does not exist.")
@@ -8151,6 +8174,7 @@ yolo_dataset_unzip <- function(file,
                                overwrite = TRUE,
                                as_dataset = TRUE,
                                verbose = TRUE) {
+  .fix_path_args()
   if (missing(file) || is.null(file) || !nzchar(as.character(file)[1])) {
     cli::cli_abort("Please provide the path to the {.file .zip} file.")
   }
@@ -8625,6 +8649,7 @@ yolo_dataset_resize <- function(data,
                                 as_job = FALSE,
                                 parallel = FALSE,
                                 workers = NULL) {
+  .fix_path_args()
 
   mode <- match.arg(mode)
   filter <- match.arg(filter)
@@ -9288,6 +9313,7 @@ yolo_dataset_describe <- function(data,
                                   sample_dims = 50,
                                   plot = FALSE,
                                   verbose = TRUE) {
+  .fix_path_args()
   dir_path <- .yolo_get_dir(data)
   if (!dir.exists(dir_path)) {
     cli::cli_abort("Source dataset directory {.path {dir_path}} does not exist.")
@@ -10357,6 +10383,7 @@ image_rename <- function(dir = ".",
                          copy = FALSE,
                          dry_run = FALSE,
                          verbose = TRUE) {
+  .fix_path_args()
   uuid_position <- match.arg(uuid_position)
 
   # Extract directory path if a yolo_dataset or list is passed
@@ -10692,6 +10719,7 @@ yolo_dataset_rename <- function(dir = ".",
                                 copy = FALSE,
                                 dry_run = FALSE,
                                 verbose = TRUE) {
+  .fix_path_args()
   image_rename(
     dir = dir,
     pattern = pattern,

@@ -82,6 +82,7 @@
 #'   pt_details$sha256
 #' }
 yolo_model_details <- function(model, verbose = TRUE, ...) {
+  .fix_path_args()
   if (missing(model) || is.null(model) || !is.character(model) || length(model) == 0L || !nzchar(model[1])) {
     cli::cli_abort("Please supply a valid model path or pre-trained model name to {.fn yolo_model_details}.")
   }

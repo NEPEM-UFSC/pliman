@@ -52,6 +52,7 @@ image_view <- function(img,
                        color_regions = custom_palette(),
                        quantiles = c(0, 1),
                        ...){
+  .fix_path_args()
   check_mapview(c("mapview", if (isTRUE(edit)) "mapedit"))
   viewopt <- c("rgb", "index")
   viewopt <- viewopt[pmatch(show[[1]], viewopt)]
@@ -293,6 +294,7 @@ plot_index <- function(img = NULL,
                        ncol = NULL,
                        nrow = NULL,
                        aspect_ratio = NA){
+  .fix_path_args()
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[1], vieweropt)]
   check_mapview("mapview", viewer = vieweropt)
@@ -626,6 +628,7 @@ image_prepare <- function(img,
                           viewer = get_pliman_viewer(),
                           downsample = NULL,
                           max_pixels = 1000000){
+  .fix_path_args()
   vieweropt <- c("base", "mapview")
   vieweropt <- vieweropt[pmatch(viewer[1], vieweropt)]
   check_mapview(c("mapview", "mapedit"), viewer = vieweropt)

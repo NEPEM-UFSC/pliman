@@ -733,6 +733,7 @@ shapefile_input <- function(shapefile,
 #' @name utils_shapefile
 #' @export
 shapefile_export <- function(shapefile, filename, ...) {
+  .fix_path_args()
   if (inherits(shapefile, "list")) {
     shapefile <- shapefile_input(shapefile, info = FALSE)
   }
@@ -994,6 +995,7 @@ shapefile_surface <- function(model,
                               ylab = "Latitude (UTM)",
                               col = custom_palette(c("darkred", "yellow", "forestgreen"), n = 100),
                               ...) {
+  .fix_path_args()
 
   check_and_install_package("fields")
 

@@ -419,6 +419,7 @@ image_detect_sahi <- function(img,
                               units = c("px", "in", "cm", "mm"),
                               dpi = 300,
                               ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   # `output`: run the analysis without it and save the overlay of the result
   if (!is.null(output)) {
@@ -927,6 +928,7 @@ image_segment_sahi <- function(img,
                                units = c("px", "in", "cm", "mm"),
                                dpi = 300,
                                ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   # `output`: run the analysis without it and save the overlay of the result
   if (!is.null(output)) {

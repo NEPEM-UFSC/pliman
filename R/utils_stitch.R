@@ -47,6 +47,7 @@ image_stitch <- function(images,
                          plot = FALSE,
                          return_details = FALSE,
                          verbose = TRUE) {
+  .fix_path_args()
 
   direction <- match.arg(direction)
 

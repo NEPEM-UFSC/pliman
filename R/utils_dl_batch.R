@@ -265,6 +265,7 @@ image_detect_dl_batch <- function(data,
                                   imgsz = NULL,
                                   as_job = FALSE,
                                   ...) {
+  .fix_path_args()
   # Handle RStudio Background Job dispatch
   if (isTRUE(as_job)) {
     if (!requireNamespace("rstudioapi", quietly = TRUE) || !rstudioapi::isAvailable()) {
@@ -816,6 +817,7 @@ image_detect_sahi_batch <- function(data,
                                     verbose = TRUE,
                                     as_job = FALSE,
                                     ...) {
+  .fix_path_args()
   # Handle RStudio Background Job dispatch
   if (isTRUE(as_job)) {
     if (!requireNamespace("rstudioapi", quietly = TRUE) || !rstudioapi::isAvailable()) {
@@ -1333,6 +1335,7 @@ image_segment_dl_batch <- function(data,
                                    imgsz = NULL,
                                    as_job = FALSE,
                                    ...) {
+  .fix_path_args()
   # Handle RStudio Background Job dispatch
   if (isTRUE(as_job)) {
     if (!requireNamespace("rstudioapi", quietly = TRUE) || !rstudioapi::isAvailable()) {

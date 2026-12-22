@@ -1006,6 +1006,7 @@ yolo_fewshot_fit <- function(img,
                              plot = TRUE,
                              verbose = TRUE,
                              ...) {
+  .fix_path_args()
   dots <- list(...)
   if ("show_labels" %in% names(dots)) show_class <- isTRUE(dots$show_labels)
   if ("show_scores" %in% names(dots)) show_conf <- isTRUE(dots$show_scores)
@@ -2277,6 +2278,7 @@ yolo_fewshot_predict <- function(model,
                                  upper_size = NULL,
                                  size_mode = c("relative", "absolute"),
                                  ...) {
+  .fix_path_args()
   dots <- list(...)
   if ("lower_size" %in% names(dots)) lower_size <- dots$lower_size
   if ("upper_size" %in% names(dots)) upper_size <- dots$upper_size
@@ -2825,6 +2827,7 @@ yolo_dataset_autolabel <- function(input_dir,
                                    seed = 42,
                                    verbose = TRUE,
                                    ...) {
+  .fix_path_args()
   # 0. Support for RStudio Background Jobs (as_job = TRUE)
   if (isTRUE(as_job)) {
     if (!requireNamespace("rstudioapi", quietly = TRUE) || !rstudioapi::isAvailable()) {

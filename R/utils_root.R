@@ -155,6 +155,7 @@ root_analyze <- function(img,
                          plot_type = "all",
                          verbose = TRUE,
                          ...) {
+  .fix_path_args()
 
   # Calibrate pixel size from DPI if provided
   if (!is.null(dpi)) {

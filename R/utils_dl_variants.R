@@ -163,6 +163,7 @@ pliman_build_model_variant <- function(variant = c("sam2.1-encoder-int8", "sam2.
                                        overwrite = FALSE,
                                        dino_fp16_url = NULL,
                                        verbose = TRUE) {
+  .fix_path_args()
   if (is.null(dino_fp16_url)) {
     dino_fp16_url <- paste0(
       "https://huggingface.co/onnx-community/",

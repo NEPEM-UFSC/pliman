@@ -30,6 +30,7 @@ image <- function(data = raw(),
                   gamma = 1.0,
                   storage = c("raw", "double", "integer", "logical"),
                   ...) {
+  .fix_path_args()
   storage <- match.arg(storage)
   as_image(data, colormode = colormode, colspace = colspace, gamma = gamma, storage = storage, ...)
 }
@@ -43,6 +44,7 @@ as_image <- function(data,
                      storage = c("raw", "double", "integer", "logical"),
                      dim = NULL,
                      ...) {
+  .fix_path_args()
   dots <- list(...)
   if (is.null(dim) && !is.null(dots$dim)) dim <- dots$dim
 
@@ -588,6 +590,7 @@ hist.image <- function(x, nbins = 256, plot = TRUE, col = NULL, main = NULL, xla
 #' @return A transposed `image` object with swapped row/column dimensions.
 #' @export
 image_transpose <- function(img) {
+  .fix_path_args()
   if (is.null(dim(img))) {
     cli::cli_abort("Data provided to {.fn image_transpose} must have dimensions (array or matrix).")
   }

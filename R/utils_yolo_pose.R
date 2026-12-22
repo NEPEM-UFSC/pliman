@@ -92,6 +92,7 @@ yolo_dataset_label_pose <- function(dir = ".",
                                     pt_cex = 1.8,
                                     line_lwd = 2.0,
                                     verbose = TRUE) {
+  .fix_path_args()
   if (!base::interactive()) {
     cli::cli_abort("yolo_dataset_label_pose() requires an interactive R session with graphics display.")
   }
@@ -652,6 +653,7 @@ yolo_dataset_pose_preview <- function(dir = ".",
                                       height = NULL,
                                       dpi = 300,
                                       ...) {
+  .fix_path_args()
   dots <- list(...)
   if (!is.null(dots$bbox)) show_bbox <- isTRUE(dots$bbox)
   if (!is.null(dots$points)) show_points <- isTRUE(dots$points)

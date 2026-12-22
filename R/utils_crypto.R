@@ -27,6 +27,7 @@ NULL
 #' sha256("model.onnx", file = TRUE)
 #' }
 sha256 <- function(x, file = NULL) {
+  .fix_path_args()
   if (is.raw(x)) {
     return(rcpp_sha256(x))
   }
@@ -59,6 +60,7 @@ sha256 <- function(x, file = NULL) {
 #' b64 <- base64_encode("image.jpg", file = TRUE)
 #' }
 base64_encode <- function(x, file = NULL) {
+  .fix_path_args()
   if (is.raw(x)) {
     return(rcpp_base64_encode(x))
   }

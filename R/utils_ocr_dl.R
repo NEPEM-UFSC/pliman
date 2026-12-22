@@ -394,6 +394,7 @@ image_ocr_dl <- function(img,
                          rec_batch = 8L,
                          keep_empty = FALSE,
                          ...) {
+  .fix_path_args()
   img <- .dl_read_img(img)
   engine <- match.arg(engine)
   language <- if (missing(language) || is.null(language)) "latin" else match.arg(language)

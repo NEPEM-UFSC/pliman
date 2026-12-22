@@ -53,6 +53,7 @@ dl_extract_phenotypes <- function(data,
                                   host_class = "leaf",
                                   lesion_class = "lesion",
                                   verbose = TRUE) {
+  .fix_path_args()
   # Resolve bounding boxes and labels
   df_boxes <- if (is.data.frame(data)) {
     data

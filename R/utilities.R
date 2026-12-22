@@ -690,6 +690,7 @@ ggplot_color <- function(n = 1){
 #' set_wd_here()
 #' open_wd_here()
 set_wd_here <- function(path = NULL) {
+  .fix_path_args()
   if (!requireNamespace("rstudioapi", quietly = TRUE)) {
     if (interactive()) {
       inst <- switch(menu(c("Yes", "No"),
@@ -741,6 +742,7 @@ set_wd_here <- function(path = NULL) {
 #' @export
 #' @name utils_wd
 get_wd_here <- function(path = NULL) {
+  .fix_path_args()
   if (!requireNamespace("rstudioapi", quietly = TRUE)) {
     if (interactive()) {
       inst <- switch(menu(c("Yes", "No"),
@@ -771,6 +773,7 @@ get_wd_here <- function(path = NULL) {
 #' @export
 #' @name utils_wd
 open_wd_here <- function(path = get_wd_here()) {
+  .fix_path_args()
   if (!requireNamespace("utils", quietly = TRUE)) {
     if (interactive()) {
       inst <- switch(menu(c("Yes", "No"),
@@ -798,6 +801,7 @@ open_wd_here <- function(path = get_wd_here()) {
 #' @export
 #' @name utils_wd
 open_wd <- function(path = getwd()) {
+  .fix_path_args()
   if (!requireNamespace("utils", quietly = TRUE)) {
     if (interactive()) {
       inst <- switch(menu(c("Yes", "No"),
@@ -1003,6 +1007,7 @@ entropy <- function(x){
 #' file2 <- "Grãos - contagem_f68bca60-c8cf-4272-9448-3f8891a97cd.jpg"
 #' get_uuid(file)
 get_uuid <- function(filename) {
+  .fix_path_args()
   patterns <- "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
   uuidtext <- regmatches(filename, regexpr(patterns, filename))
   texts <- unname(
@@ -1081,6 +1086,7 @@ get_uuid <- function(filename) {
 #'   ccc(real, predicted)
 #'
 ccc <- function(data, real, predito, na.rm = TRUE) {
+  .fix_path_args()
   if (dplyr::is.grouped_df(data)) {
     data |>
       dplyr::group_modify(~ccc(.x, {{real}}, {{predito}}, na.rm = na.rm)) |>

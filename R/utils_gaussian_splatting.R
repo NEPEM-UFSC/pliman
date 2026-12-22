@@ -430,6 +430,7 @@ gs_measure <- function(splat, target_class = -1) {
 #' @return Invisibly returns the file path.
 #' @export
 gs_export_ply <- function(splat, file) {
+  .fix_path_args()
   if (!inherits(splat, "gaussian_splat")) {
     stop("'splat' must be an object of class 'gaussian_splat'.")
   }
@@ -656,6 +657,7 @@ gs_import_metashape <- function(file,
                                 initial_scale = NULL,
                                 initial_opacity = 0.99,
                                 subsample = NULL) {
+  .fix_path_args()
   format <- match.arg(format)
   if (!file.exists(file)) {
     stop("File not found: ", file)
@@ -1302,6 +1304,7 @@ gs_fit <- function(images,
                    seed = 42,
                    as_job = FALSE,
                    optimize_cameras = NULL) {
+  .fix_path_args()
   device <- match.arg(device)
   reinit <- match.arg(reinit)
   force(densify_until)
@@ -2251,6 +2254,7 @@ gs_from_depth <- function(images,
                           views_per_pass = NULL,
                           cameras = NULL,
                           scene_radius = NULL) {
+  .fix_path_args()
   engine <- match.arg(engine)
   if (!is.null(cameras)) {
     return(.gs_from_depth_colmap(
@@ -2790,6 +2794,7 @@ gs_from_video <- function(video,
                           verbose = TRUE,
                           views_per_pass = NULL,
                           ...) {
+  .fix_path_args()
   backend <- match.arg(backend)
   engine <- match.arg(engine)
   t_start <- proc.time()
