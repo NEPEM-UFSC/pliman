@@ -111,6 +111,7 @@ reference:
       - utils_file
       - pipe
       - leading_zeros
+      - pliman_path
 
   - title: "Utilities for shape files"
     desc: "Provides utilities for creating and analyzing image shape files"
@@ -348,6 +349,7 @@ reference:
       - plot.image_segment_dl
       - plot.image_panoptic_dl
       - plot.image_compare_dl
+      - overlay_dl
 
   - title: "Deep learning: tiling, batch and video"
     desc: "High-resolution tiled inference (SAHI), parallel batch processing and real-time video/camera inference with tracking."
@@ -357,6 +359,8 @@ reference:
       - image_segment_sahi
       - image_review_dl
       - image_review_dl_methods
+      - count_ppi
+      - count_ppi_sample
       - image_detect_dl_batch
       - image_detect_sahi_batch
       - image_segment_dl_batch
@@ -491,6 +495,7 @@ reference:
       - yolo_dataset_bgr
       - yolo_dataset_cutout
       - yolo_dataset_mosaic
+      - yolo_dataset_originals
       - yolo_dataset_mixup
       - yolo_dataset_cutmix
       - yolo_dataset_autolabel
@@ -511,6 +516,7 @@ reference:
       - yolo_dataset_permute_undo
       - yolo_dataset_pose_preview
       - yolo_dataset_preview
+      - yolo_dataset_proposals
       - yolo_dataset_image
       - yolo_dataset_report
       - yolo_dataset_resize
@@ -562,6 +568,7 @@ reference:
       - pliman_download_onnx
       - pliman_model_dir
       - pliman_model_share
+      - set_hf_token
       - pliman_models_base_url
       - pliman_onnx_dir
       - pliman_onnx_lib_path
