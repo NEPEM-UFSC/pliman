@@ -595,3 +595,74 @@ pliman_onnx_graph_cache <- function(enable = NULL,
   }
   invisible(prev)
 }
+
+#' Replay YOLO inference as a CUDA graph
+#'
+#' @description
+#' Opt-in speed-up for YOLO inference on NVIDIA GPUs with the CUDA execution provider,
+#' aimed at video ([video_detect_dl()]) and other loops that run the same model on images
+#' of a fixed size.
+#'
+#' A small detection model spends much of each frame launching its GPU kernels one by
+#' one from the CPU. With `enable = TRUE`, pliman records the whole model once as a
+#' CUDA graph (ONNX Runtime's `enable_cuda_graph`) and replays it with a single launch
+#' per frame. The frame is copied into a fixed GPU buffer and the outputs are copied
+#' back, so predictions are unchanged.
+#'
+#' * It applies only when the model runs on the `"cuda"` provider (see
+#'   [pliman_gpu_provider()] and the `provider` column of [pliman_session_info()]) and
+#'   has a single image input (not YOLO-World text prompts).
+#' * The first frame of each model/size runs normally and builds a second session
+#'   for the graph, so it takes longer and uses extra GPU memory (one more copy of
+#'   the model's weights).
+#' * If the graph cannot be used (some layer runs on the CPU, the CUDA runtime
+#'   library is not found, the input size changes, out of memory), inference falls back
+#'   to the normal path automatically. `pliman_cuda_graph_status()` reports why.
+#'
+#' `nhwc = TRUE` additionally asks the CUDA provider for channels-last convolution
+#' kernels (`prefer_nhwc`). They help mostly on GPUs with Tensor Cores (RTX 20xx and
+#' newer), especially with FP16 models ([yolo_export_fp16()]); on GTX 10xx/16xx
+#' cards expect little or no gain. Changing it builds new sessions.
+#'
+#' Speed-ups depend on the GPU, the driver and where the time goes. Compare
+#' `res$timings` of [video_detect_dl()], or [yolo_benchmark()], with and without the
+#' option on your own machine.
+#'
+#' @param enable Logical. `TRUE` enables CUDA graph replay, `FALSE` disables it, `NULL`
+#'   (default) keeps the current setting.
+#' @param nhwc Logical. Prefer channels-last (NHWC) kernels in the CUDA provider. `NULL`
+#'   (default) keeps the current setting.
+#' @return `pliman_cuda_graph()`: a list with the previous `enable` and `nhwc`
+#'   settings (invisibly when changing them). `pliman_cuda_graph_status()`: a list
+#'   with `enabled`, `nhwc`, `state` (`"idle"`, `"pending"`, `"active"` or
+#'   `"failed"`), `graph_runs` (frames served by the graph), `normal_runs` (frames
+#'   run the usual way), `build_ms` (time to build the graph session), `cudart` (CUDA
+#'   runtime library used for the copies) and `last_error`.
+#' @seealso [pliman_gpu_provider()], [video_detect_dl()], [yolo_benchmark()]
+#' @export
+#' @examplesIf interactive()
+#' pliman_gpu_provider("cuda")
+#' pliman_cuda_graph(TRUE)
+#' res <- video_detect_dl("video.mp4", engine = "gpu")
+#' res$timings
+#' pliman_cuda_graph_status()
+pliman_cuda_graph <- function(enable = NULL, nhwc = NULL) {
+  flag <- function(v) tolower(Sys.getenv(v, "0")) %in% c("1", "true", "t", "yes", "y")
+  prev <- list(enable = flag("PLIMAN_CUDA_GRAPH"), nhwc = flag("PLIMAN_CUDA_NHWC"))
+  if (is.null(enable) && is.null(nhwc)) return(prev)
+  if (!is.null(enable)) {
+    if (isTRUE(enable)) Sys.setenv(PLIMAN_CUDA_GRAPH = "1") else Sys.unsetenv("PLIMAN_CUDA_GRAPH")
+    # A graph recorded under the previous setting is released; counters restart.
+    if (!identical(isTRUE(enable), prev$enable)) yolo_cuda_graph_reset_cpp()
+  }
+  if (!is.null(nhwc)) {
+    if (isTRUE(nhwc)) Sys.setenv(PLIMAN_CUDA_NHWC = "1") else Sys.unsetenv("PLIMAN_CUDA_NHWC")
+  }
+  invisible(prev)
+}
+
+#' @rdname pliman_cuda_graph
+#' @export
+pliman_cuda_graph_status <- function() {
+  yolo_cuda_graph_status_cpp()
+}

@@ -1127,6 +1127,14 @@ yolo_prefetch_cpp <- function(img, model_path, lib_path, num_threads = 0L, use_g
     .Call(`_pliman_yolo_prefetch_cpp`, img, model_path, lib_path, num_threads, use_gpu, device_id, target_size)
 }
 
+yolo_cuda_graph_status_cpp <- function() {
+    .Call(`_pliman_yolo_cuda_graph_status_cpp`)
+}
+
+yolo_cuda_graph_reset_cpp <- function() {
+    invisible(.Call(`_pliman_yolo_cuda_graph_reset_cpp`))
+}
+
 yolo_prefetch_stats_cpp <- function() {
     .Call(`_pliman_yolo_prefetch_stats_cpp`)
 }
