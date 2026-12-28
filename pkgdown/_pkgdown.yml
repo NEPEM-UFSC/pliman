@@ -383,6 +383,7 @@ reference:
       - pliman_session_info
       - pliman_clear_sessions
       - pliman_gpu_provider
+      - pliman_cuda_graph
       - onnx_available_providers
       - pliman_onnx_profiling
       - pliman_onnx_graph_cache

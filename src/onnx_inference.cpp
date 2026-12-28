@@ -16,6 +16,7 @@
 #include <limits>
 #include <cstdio>
 #include <thread>
+#include <mutex>
 #include <sys/stat.h>
 
 #ifdef _OPENMP
@@ -558,17 +559,35 @@ static bool ort_append_status_ok(const OrtApi* ort, OrtStatus* st, std::string* 
   return false;
 }
 
+// PLIMAN_CUDA_NHWC=1 asks the CUDA provider for channels-last (NHWC) convolution kernels
+// (`prefer_nhwc`). They help on GPUs with Tensor Cores (RTX 20xx and newer), mostly with
+// FP16 models; builds compiled without NHWC support reject the key and the provider is
+// then attached without it.
+static bool env_flag_on(const char* name) {
+  const char* ev = std::getenv(name);
+  return ev != NULL && (ev[0] == '1' || ev[0] == 't' || ev[0] == 'T' || ev[0] == 'y' || ev[0] == 'Y');
+}
+
 static bool append_cuda_provider(const OrtApi* ort, OrtSessionOptions* opts, int cuda_dev,
-                                 std::string* err) {
+                                 std::string* err, bool cuda_graph = false) {
   if (g_ort_api_version < 13 || !ort_has_provider(ort, "CUDAExecutionProvider")) return false;
   OrtCUDAProviderOptionsV2* co = NULL;
   if (!ort_append_status_ok(ort, ort->CreateCUDAProviderOptions(&co), err) || co == NULL) return false;
   const std::string dev = std::to_string(cuda_dev < 0 ? 0 : cuda_dev);
   // kSameAsRequested keeps the BFC arena from doubling past what the model needs, which
   // matters on 4-6 GB cards running SAM + DINO side by side.
-  const char* keys[] = { "device_id", "arena_extend_strategy", "cudnn_conv_use_max_workspace" };
-  const char* vals[] = { dev.c_str(), "kSameAsRequested", "1" };
-  bool ok = ort_append_status_ok(ort, ort->UpdateCUDAProviderOptions(co, keys, vals, 3), err);
+  std::vector<const char*> keys, vals;
+  keys.push_back("device_id"); vals.push_back(dev.c_str());
+  keys.push_back("arena_extend_strategy"); vals.push_back("kSameAsRequested");
+  keys.push_back("cudnn_conv_use_max_workspace"); vals.push_back("1");
+  if (cuda_graph) { keys.push_back("enable_cuda_graph"); vals.push_back("1"); }
+  const bool nhwc = env_flag_on("PLIMAN_CUDA_NHWC");
+  if (nhwc) { keys.push_back("prefer_nhwc"); vals.push_back("1"); }
+  bool ok = ort_append_status_ok(ort, ort->UpdateCUDAProviderOptions(co, keys.data(), vals.data(), keys.size()), err);
+  if (!ok && nhwc) {
+    keys.pop_back(); vals.pop_back();
+    ok = ort_append_status_ok(ort, ort->UpdateCUDAProviderOptions(co, keys.data(), vals.data(), keys.size()), err);
+  }
   if (ok) ok = ort_append_status_ok(ort, ort->SessionOptionsAppendExecutionProvider_CUDA_V2(opts, co), err);
   ort->ReleaseCUDAProviderOptions(co);
   return ok;
@@ -1163,9 +1182,12 @@ static inline float half_to_float(uint16_t h) {
   return f;
 }
 
+static void yolo_graph_clear();
+
 static void clear_onnx_sessions_internal() {
   if (g_ort_api == NULL) return;
   yolo_prefetch_discard();
+  yolo_graph_clear();
   encoder_cache_clear();
   g_io_shape_cache.clear();
   dense_zncc_clear_cache();
@@ -1406,6 +1428,7 @@ static CachedSession get_or_create_cached_session(
                     (use_gpu ? ("_gpu_" + std::to_string(actual_device_id)) : "_cpu");
   if (use_gpu && gpu_pref != "auto") key += "_" + gpu_pref;
   if (!profile_prefix.empty()) key += "_prof";
+  if (use_gpu && env_flag_on("PLIMAN_CUDA_NHWC")) key += "_nhwc";
   auto it = g_session_cache.find(key);
   if (it != g_session_cache.end()) {
     auto now_t = std::chrono::steady_clock::now();
@@ -7892,6 +7915,360 @@ static uint64_t raw_image_hash(SEXP img, size_t* nbytes, int dims_out[3]) {
   return hash_bytes64(RAW(img), n);
 }
 
+// ==============================================================================
+// CUDA GRAPH FOR FIXED-SHAPE YOLO INFERENCE (opt-in: PLIMAN_CUDA_GRAPH=1)
+//
+// Video inference runs the same model on a fixed [1, 3, S, S] input frame after frame.
+// With the CUDA execution provider, most of the time of such a small model is spent
+// launching kernels one by one from the CPU. ONNX Runtime can record the whole model as
+// a CUDA graph and replay it with a single launch (`enable_cuda_graph`), but only when
+// every run uses the same device buffers, which requires IOBinding.
+//
+// yolo_session_run() keeps the callers' contract (CPU input in, CPU outputs out):
+//   * the first eligible call runs normally and records the output shapes;
+//   * a dedicated session with `enable_cuda_graph=1` is created for the same model, with
+//     input/output tensors allocated once on the GPU and bound to it. It is separate from
+//     the regular cached session so that images, tiles or other sizes never replay a
+//     graph recorded for another shape;
+//   * later calls copy the frame into the bound GPU input (cudaMemcpy), replay the graph
+//     with RunWithBinding() and copy the outputs back into fresh CPU tensors.
+// ONNX Runtime 1.20 has no host<->device copy in its C API, so cudaMemcpy/cudaSetDevice
+// are resolved from the CUDA runtime library that the CUDA provider has already loaded.
+// Any mismatch (other input shape or type, other model, another provider) or failure
+// (graph capture refused because some node runs on the CPU, missing cudart, out of
+// memory) falls back to a normal Run; a failed configuration is not retried until the
+// sessions are cleared.
+// ==============================================================================
+
+typedef int (*CudaMemcpyFn)(void*, const void*, size_t, int);
+typedef int (*CudaSetDeviceFn)(int);
+
+struct CudaRuntimeFns {
+  bool tried = false;
+  CudaMemcpyFn memcpy_fn = NULL;
+  CudaSetDeviceFn set_device = NULL;
+  std::string lib;
+};
+static CudaRuntimeFns g_cudart;
+
+static bool load_cudart(std::string* err) {
+  if (g_cudart.tried) {
+    if (!g_cudart.memcpy_fn && err) *err = "CUDA runtime library (cudart) not found";
+    return g_cudart.memcpy_fn != NULL;
+  }
+  g_cudart.tried = true;
+#ifdef _WIN32
+  const char* names[] = { "cudart64_12.dll", "cudart64_13.dll", "cudart64_110.dll", "cudart64_11.dll" };
+  for (const char* nm : names) {
+    HMODULE h = GetModuleHandleA(nm);  // already loaded by the CUDA provider
+    if (!h) h = LoadLibraryA(nm);
+    if (!h) continue;
+    CudaMemcpyFn m = (CudaMemcpyFn)GetProcAddress(h, "cudaMemcpy");
+    CudaSetDeviceFn d = (CudaSetDeviceFn)GetProcAddress(h, "cudaSetDevice");
+    if (m && d) { g_cudart.memcpy_fn = m; g_cudart.set_device = d; g_cudart.lib = nm; break; }
+  }
+#else
+  const char* names[] = { "libcudart.so.12", "libcudart.so.13", "libcudart.so.11.0", "libcudart.so" };
+  for (const char* nm : names) {
+    void* h = dlopen(nm, RTLD_NOW | RTLD_NOLOAD);
+    if (!h) h = dlopen(nm, RTLD_NOW | RTLD_GLOBAL);
+    if (!h) continue;
+    CudaMemcpyFn m = (CudaMemcpyFn)dlsym(h, "cudaMemcpy");
+    CudaSetDeviceFn d = (CudaSetDeviceFn)dlsym(h, "cudaSetDevice");
+    if (m && d) { g_cudart.memcpy_fn = m; g_cudart.set_device = d; g_cudart.lib = nm; break; }
+  }
+#endif
+  if (!g_cudart.memcpy_fn && err) *err = "CUDA runtime library (cudart) not found";
+  return g_cudart.memcpy_fn != NULL;
+}
+
+static size_t ort_elem_size(ONNXTensorElementDataType t) {
+  switch (t) {
+  case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT: return 4;
+  case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16: return 2;
+  case ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE: return 8;
+  case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64: return 8;
+  case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32: return 4;
+  case ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8: return 1;
+  case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT8: return 1;
+  case ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL: return 1;
+  default: return 0;
+  }
+}
+
+// Shape, element type and byte size of a tensor; false for non-tensors or unknown types.
+static bool ort_tensor_info(const OrtApi* ort, const OrtValue* v, std::vector<int64_t>& dims,
+                            ONNXTensorElementDataType& type, size_t& bytes) {
+  OrtTensorTypeAndShapeInfo* info = NULL;
+  if (!v) return false;
+  OrtStatus* st = ort->GetTensorTypeAndShape(v, &info);
+  if (st) { ort->ReleaseStatus(st); return false; }
+  size_t nd = 0, count = 0;
+  bool ok = true;
+  ort_ignore_status(ort, ort->GetTensorElementType(info, &type));
+  ort_ignore_status(ort, ort->GetDimensionsCount(info, &nd));
+  dims.assign(nd, 0);
+  if (nd) ort_ignore_status(ort, ort->GetDimensions(info, dims.data(), nd));
+  st = ort->GetTensorShapeElementCount(info, &count);
+  if (st) { ort->ReleaseStatus(st); ok = false; }
+  ort->ReleaseTensorTypeAndShapeInfo(info);
+  const size_t es = ort_elem_size(type);
+  if (!ok || es == 0) return false;
+  for (int64_t d : dims) if (d <= 0) return false;
+  bytes = count * es;
+  return true;
+}
+
+struct YoloGraphState {
+  std::string key;
+  bool ready = false;
+  bool failed = false;
+  int device = 0;
+  OrtSession* session = NULL;
+  OrtSessionOptions* options = NULL;
+  OrtMemoryInfo* dev_mem = NULL;
+  OrtAllocator* dev_alloc = NULL;
+  OrtIoBinding* binding = NULL;
+  OrtValue* d_in = NULL;
+  size_t in_bytes = 0;
+  std::vector<OrtValue*> d_out;
+  std::vector<std::vector<int64_t> > out_dims;
+  std::vector<ONNXTensorElementDataType> out_types;
+  std::vector<size_t> out_bytes;
+  std::vector<std::string> out_names;
+  // Counters reported by yolo_cuda_graph_status_cpp().
+  uint64_t n_graph = 0;
+  uint64_t n_fallback = 0;
+  int n_builds = 0;
+  double build_ms = 0.0;
+  std::string last_error;
+};
+static YoloGraphState g_yolo_graph;
+static std::mutex g_yolo_graph_mutex;
+
+// Releases the GPU buffers and the dedicated session; keeps nothing but the counters.
+static void yolo_graph_release_locked(const OrtApi* ort, YoloGraphState& g) {
+  if (ort) {
+    if (g.binding) ort->ReleaseIoBinding(g.binding);
+    if (g.d_in) ort->ReleaseValue(g.d_in);
+    for (OrtValue* v : g.d_out) if (v) ort->ReleaseValue(v);
+    if (g.dev_alloc) ort->ReleaseAllocator(g.dev_alloc);
+    if (g.dev_mem) ort->ReleaseMemoryInfo(g.dev_mem);
+    if (g.session) ort->ReleaseSession(g.session);
+    if (g.options) ort->ReleaseSessionOptions(g.options);
+  }
+  g.binding = NULL; g.d_in = NULL; g.d_out.clear();
+  g.dev_alloc = NULL; g.dev_mem = NULL; g.session = NULL; g.options = NULL;
+  g.ready = false;
+  g.out_dims.clear(); g.out_types.clear(); g.out_bytes.clear(); g.out_names.clear();
+}
+
+static void yolo_graph_clear() {
+  std::lock_guard<std::mutex> lk(g_yolo_graph_mutex);
+  yolo_graph_release_locked(g_ort_api, g_yolo_graph);
+  g_yolo_graph.key.clear();
+  g_yolo_graph.failed = false;
+  g_yolo_graph.n_builds = 0;
+}
+
+static bool yolo_graph_fail(const OrtApi* ort, YoloGraphState& g, OrtStatus* st, const std::string& what) {
+  g.last_error = what;
+  if (st) { g.last_error += std::string(": ") + ort->GetErrorMessage(st); ort->ReleaseStatus(st); }
+  yolo_graph_release_locked(ort, g);
+  g.failed = true;
+  return false;
+}
+
+// Builds the dedicated graph session and its bound GPU buffers from a successful normal
+// run (its outputs give the shapes). Called with the mutex held; never throws, since it
+// may run on the prefetch worker thread.
+static bool yolo_graph_build_locked(const OrtApi* ort, YoloGraphState& g, const std::string& model_path,
+                                    int num_threads, int device, const char* in_name,
+                                    const std::vector<int64_t>& in_dims, ONNXTensorElementDataType in_type,
+                                    size_t in_bytes, const char* const* out_names, size_t n_out,
+                                    OrtValue* const* ref_outputs) {
+  auto t0 = std::chrono::steady_clock::now();
+  std::string err;
+  if (g_ort_env == NULL) return yolo_graph_fail(ort, g, NULL, "no ONNX Runtime environment");
+  if (!load_cudart(&err)) return yolo_graph_fail(ort, g, NULL, err);
+  g.device = device;
+  for (size_t i = 0; i < n_out; ++i) {
+    std::vector<int64_t> d; ONNXTensorElementDataType t; size_t b = 0;
+    if (!ort_tensor_info(ort, ref_outputs[i], d, t, b))
+      return yolo_graph_fail(ort, g, NULL, "output with dynamic or unsupported type");
+    g.out_dims.push_back(d); g.out_types.push_back(t); g.out_bytes.push_back(b);
+    g.out_names.push_back(out_names[i]);
+  }
+
+  OrtStatus* st = ort->CreateSessionOptions(&g.options);
+  if (st || !g.options) return yolo_graph_fail(ort, g, st, "CreateSessionOptions");
+  if (num_threads > 0) ort_ignore_status(ort, ort->SetIntraOpNumThreads(g.options, num_threads));
+  ort_ignore_status(ort, ort->SetInterOpNumThreads(g.options, 1));
+  ort_ignore_status(ort, ort->SetSessionGraphOptimizationLevel(g.options, ORT_ENABLE_ALL));
+  ort_ignore_status(ort, ort->SetSessionLogSeverityLevel(g.options, ORT_LOGGING_LEVEL_ERROR));
+  ort_ignore_status(ort, ort->SetSessionExecutionMode(g.options, ORT_SEQUENTIAL));
+  ort_ignore_status(ort, ort->DisableMemPattern(g.options));
+  if (!append_cuda_provider(ort, g.options, device, &err, true))
+    return yolo_graph_fail(ort, g, NULL, "CUDA provider with enable_cuda_graph: " + err);
+#ifdef _WIN32
+  std::wstring wpath = utf8_to_wide(model_path);
+  st = ort->CreateSession(g_ort_env, wpath.c_str(), g.options, &g.session);
+#else
+  st = ort->CreateSession(g_ort_env, model_path.c_str(), g.options, &g.session);
+#endif
+  if (st || !g.session) return yolo_graph_fail(ort, g, st, "graph session");
+
+  st = ort->CreateMemoryInfo("Cuda", OrtDeviceAllocator, device, OrtMemTypeDefault, &g.dev_mem);
+  if (st || !g.dev_mem) return yolo_graph_fail(ort, g, st, "CUDA memory info");
+  st = ort->CreateAllocator(g.session, g.dev_mem, &g.dev_alloc);
+  if (st || !g.dev_alloc) return yolo_graph_fail(ort, g, st, "CUDA allocator");
+  st = ort->CreateTensorAsOrtValue(g.dev_alloc, in_dims.data(), in_dims.size(), in_type, &g.d_in);
+  if (st || !g.d_in) return yolo_graph_fail(ort, g, st, "GPU input buffer");
+  g.in_bytes = in_bytes;
+  g.d_out.assign(n_out, (OrtValue*)NULL);
+  for (size_t i = 0; i < n_out; ++i) {
+    st = ort->CreateTensorAsOrtValue(g.dev_alloc, g.out_dims[i].data(), g.out_dims[i].size(),
+                                     g.out_types[i], &g.d_out[i]);
+    if (st || !g.d_out[i]) return yolo_graph_fail(ort, g, st, "GPU output buffer");
+  }
+  st = ort->CreateIoBinding(g.session, &g.binding);
+  if (st || !g.binding) return yolo_graph_fail(ort, g, st, "IoBinding");
+  st = ort->BindInput(g.binding, in_name, g.d_in);
+  if (st) return yolo_graph_fail(ort, g, st, "BindInput");
+  for (size_t i = 0; i < n_out; ++i) {
+    st = ort->BindOutput(g.binding, g.out_names[i].c_str(), g.d_out[i]);
+    if (st) return yolo_graph_fail(ort, g, st, "BindOutput");
+  }
+  g.ready = true;
+  g.build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  return true;
+}
+
+// One replay: frame to GPU, graph launch, outputs back to new CPU tensors.
+static OrtStatus* yolo_graph_run_locked(const OrtApi* ort, YoloGraphState& g, const OrtRunOptions* ro,
+                                        const void* host_in, OrtValue** outputs, std::string& err) {
+  if (g_cudart.set_device(g.device) != 0) { err = "cudaSetDevice failed"; return NULL; }
+  void* d_in_ptr = NULL;
+  OrtStatus* st = ort->GetTensorMutableData(g.d_in, &d_in_ptr);
+  if (st) return st;
+  int ce = g_cudart.memcpy_fn(d_in_ptr, host_in, g.in_bytes, 1 /* cudaMemcpyHostToDevice */);
+  if (ce != 0) { err = "cudaMemcpy to GPU failed (" + std::to_string(ce) + ")"; return NULL; }
+  st = ort->RunWithBinding(g.session, ro, g.binding);
+  if (st) return st;
+  if (g_ort_api_version >= 11) {
+    st = ort->SynchronizeBoundOutputs(g.binding);
+    if (st) return st;
+  }
+  OrtAllocator* cpu_alloc = NULL;
+  st = ort->GetAllocatorWithDefaultOptions(&cpu_alloc);
+  if (st) return st;
+  const size_t n_out = g.d_out.size();
+  for (size_t i = 0; i < n_out; ++i) {
+    OrtValue* h = NULL;
+    st = ort->CreateTensorAsOrtValue(cpu_alloc, g.out_dims[i].data(), g.out_dims[i].size(), g.out_types[i], &h);
+    if (st || !h) {
+      for (size_t k = 0; k < i; ++k) { ort->ReleaseValue(outputs[k]); outputs[k] = NULL; }
+      if (!st) err = "CPU output tensor";
+      return st;
+    }
+    void* hp = NULL; void* dp = NULL;
+    ort_ignore_status(ort, ort->GetTensorMutableData(h, &hp));
+    ort_ignore_status(ort, ort->GetTensorMutableData(g.d_out[i], &dp));
+    ce = g_cudart.memcpy_fn(hp, dp, g.out_bytes[i], 2 /* cudaMemcpyDeviceToHost */);
+    outputs[i] = h;
+    if (ce != 0) {
+      for (size_t k = 0; k <= i; ++k) { ort->ReleaseValue(outputs[k]); outputs[k] = NULL; }
+      err = "cudaMemcpy from GPU failed (" + std::to_string(ce) + ")";
+      return NULL;
+    }
+  }
+  return NULL;
+}
+
+struct YoloRunCtx {
+  const std::string* model_path = NULL;
+  int num_threads = 0;
+  int device_id = -1;
+  bool use_gpu = false;
+  const SessionMeta* meta = NULL;
+};
+
+// Drop-in replacement for ort->Run() on single-input YOLO models (see the notes above).
+static OrtStatus* yolo_session_run(const OrtApi* ort, OrtSession* session, const OrtRunOptions* ro,
+                                   const char* const* in_names, const OrtValue* const* inputs, size_t n_in,
+                                   const char* const* out_names, size_t n_out, OrtValue** outputs,
+                                   const YoloRunCtx& ctx) {
+  const bool eligible = env_flag_on("PLIMAN_CUDA_GRAPH") && ctx.use_gpu && ctx.model_path &&
+    ctx.meta && ctx.meta->provider == "cuda" && n_in == 1 && n_out > 0 && g_ort_api_version >= 13;
+  if (!eligible) return ort->Run(session, ro, in_names, inputs, n_in, out_names, n_out, outputs);
+
+  std::vector<int64_t> in_dims; ONNXTensorElementDataType in_type; size_t in_bytes = 0;
+  if (!ort_tensor_info(ort, inputs[0], in_dims, in_type, in_bytes))
+    return ort->Run(session, ro, in_names, inputs, n_in, out_names, n_out, outputs);
+  const int device = ctx.device_id >= 0 ? ctx.device_id : 0;
+  std::string key = *ctx.model_path + "|" + std::to_string(device) + "|" + std::to_string((int)in_type) +
+    "|" + std::to_string(env_flag_on("PLIMAN_CUDA_NHWC") ? 1 : 0);
+  for (int64_t d : in_dims) key += "x" + std::to_string(d);
+
+  std::lock_guard<std::mutex> lk(g_yolo_graph_mutex);
+  YoloGraphState& g = g_yolo_graph;
+  if (g.key == key && g.ready) {
+    void* host_in = NULL;
+    OrtStatus* st = ort->GetTensorMutableData(const_cast<OrtValue*>(inputs[0]), &host_in);
+    std::string err;
+    if (!st) st = yolo_graph_run_locked(ort, g, ro, host_in, outputs, err);
+    if (!st && err.empty()) { g.n_graph++; return NULL; }
+    yolo_graph_fail(ort, g, st, err.empty() ? std::string("graph run") : err);
+    for (size_t i = 0; i < n_out; ++i) outputs[i] = NULL;
+  }
+  g.n_fallback++;
+  OrtStatus* st = ort->Run(session, ro, in_names, inputs, n_in, out_names, n_out, outputs);
+  if (st != NULL || (g.key == key && g.failed)) return st;
+  if (g.key != key) {
+    // New model, size or device: forget the previous graph and build one for this shape.
+    // A caller alternating between sizes would rebuild the session at every switch, so
+    // building stops after a few attempts (until pliman_cuda_graph() resets it).
+    if (g.n_builds >= 4) {
+      g.last_error = "input shape keeps changing; CUDA graph disabled until reset";
+      return NULL;
+    }
+    g.n_builds++;
+    yolo_graph_release_locked(ort, g);
+    g.key = key;
+    g.failed = false;
+    yolo_graph_build_locked(ort, g, *ctx.model_path, ctx.num_threads, device, in_names[0],
+                            in_dims, in_type, in_bytes, out_names, n_out, outputs);
+  }
+  return NULL;
+}
+
+// [[Rcpp::export]]
+Rcpp::List yolo_cuda_graph_status_cpp() {
+  std::lock_guard<std::mutex> lk(g_yolo_graph_mutex);
+  const YoloGraphState& g = g_yolo_graph;
+  std::string state = g.ready ? "active" : (g.failed ? "failed" : (g.key.empty() ? "idle" : "pending"));
+  return Rcpp::List::create(
+    Rcpp::Named("enabled") = env_flag_on("PLIMAN_CUDA_GRAPH"),
+    Rcpp::Named("nhwc") = env_flag_on("PLIMAN_CUDA_NHWC"),
+    Rcpp::Named("state") = state,
+    Rcpp::Named("graph_runs") = (double)g.n_graph,
+    Rcpp::Named("normal_runs") = (double)g.n_fallback,
+    Rcpp::Named("build_ms") = g.build_ms,
+    Rcpp::Named("cudart") = g_cudart.lib,
+    Rcpp::Named("last_error") = g.last_error);
+}
+
+// [[Rcpp::export]]
+void yolo_cuda_graph_reset_cpp() {
+  yolo_graph_clear();
+  std::lock_guard<std::mutex> lk(g_yolo_graph_mutex);
+  g_yolo_graph.n_graph = 0;
+  g_yolo_graph.n_fallback = 0;
+  g_yolo_graph.n_builds = 0;
+  g_yolo_graph.build_ms = 0.0;
+  g_yolo_graph.last_error.clear();
+}
+
 // Starts inference of `img` (an interleaved [3, W, H] raw frame) in the background; see
 // the YoloPrefetch notes above. Returns FALSE, without starting anything, for inputs the
 // prefetch path does not cover (non-raw frames, models with extra inputs such as
@@ -7967,10 +8344,16 @@ bool yolo_prefetch_cpp(SEXP img,
   const char* const* out_names = meta->out_names.data();
   const size_t n_out = meta->out_names.size();
   OrtSession* session = cs.session;
-  pf.worker = std::thread([ort, session, in_names, out_names, n_out]() {
+  YoloRunCtx rctx;
+  rctx.model_path = &pf.model_path;  // owned by the slot, alive until the worker is joined
+  rctx.num_threads = num_threads;
+  rctx.device_id = device_id;
+  rctx.use_gpu = use_gpu;
+  rctx.meta = meta;
+  pf.worker = std::thread([ort, session, in_names, out_names, n_out, rctx]() {
     YoloPrefetch& p = g_yolo_prefetch;
-    p.status = ort->Run(session, p.run_options, in_names, (const OrtValue* const*)&p.in_tensor, 1,
-                        out_names, n_out, p.outputs.data());
+    p.status = yolo_session_run(ort, session, p.run_options, in_names, (const OrtValue* const*)&p.in_tensor, 1,
+                                out_names, n_out, p.outputs.data(), rctx);
   });
   return true;
 }
@@ -8242,9 +8625,15 @@ Rcpp::List run_yolo_cpp(
     pf_take->run_options = NULL;
     pf_take->session = NULL;
   } else {
-    status = ort->Run(
-      session, run_options, run_in_names.data(), (const OrtValue* const*)run_in_tensors.data(),
-      run_in_tensors.size(), out_names.data(), num_outputs, out_tensors.data()
+    YoloRunCtx rctx;
+    rctx.model_path = &model_path;
+    rctx.num_threads = num_threads;
+    rctx.device_id = device_id;
+    rctx.use_gpu = use_gpu;
+    rctx.meta = cs.meta;
+    status = yolo_session_run(
+      ort, session, run_options, run_in_names.data(), (const OrtValue* const*)run_in_tensors.data(),
+      run_in_tensors.size(), out_names.data(), num_outputs, out_tensors.data(), rctx
     );
   }
   auto t_after_run = std::chrono::high_resolution_clock::now();

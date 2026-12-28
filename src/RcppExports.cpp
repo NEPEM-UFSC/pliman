@@ -2955,6 +2955,25 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// yolo_cuda_graph_status_cpp
+Rcpp::List yolo_cuda_graph_status_cpp();
+RcppExport SEXP _pliman_yolo_cuda_graph_status_cpp() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(yolo_cuda_graph_status_cpp());
+    return rcpp_result_gen;
+END_RCPP
+}
+// yolo_cuda_graph_reset_cpp
+void yolo_cuda_graph_reset_cpp();
+RcppExport SEXP _pliman_yolo_cuda_graph_reset_cpp() {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    yolo_cuda_graph_reset_cpp();
+    return R_NilValue;
+END_RCPP
+}
 // yolo_prefetch_stats_cpp
 Rcpp::IntegerVector yolo_prefetch_stats_cpp();
 RcppExport SEXP _pliman_yolo_prefetch_stats_cpp() {
@@ -4507,6 +4526,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_pliman_get_onnx_model_inputs_cpp", (DL_FUNC) &_pliman_get_onnx_model_inputs_cpp, 5},
     {"_pliman_get_onnx_model_io_shape_cpp", (DL_FUNC) &_pliman_get_onnx_model_io_shape_cpp, 5},
     {"_pliman_yolo_prefetch_cpp", (DL_FUNC) &_pliman_yolo_prefetch_cpp, 7},
+    {"_pliman_yolo_cuda_graph_status_cpp", (DL_FUNC) &_pliman_yolo_cuda_graph_status_cpp, 0},
+    {"_pliman_yolo_cuda_graph_reset_cpp", (DL_FUNC) &_pliman_yolo_cuda_graph_reset_cpp, 0},
     {"_pliman_yolo_prefetch_stats_cpp", (DL_FUNC) &_pliman_yolo_prefetch_stats_cpp, 0},
     {"_pliman_yolo_prefetch_cancel_cpp", (DL_FUNC) &_pliman_yolo_prefetch_cancel_cpp, 0},
     {"_pliman_run_yolo_cpp", (DL_FUNC) &_pliman_run_yolo_cpp, 18},
